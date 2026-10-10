@@ -29,6 +29,8 @@ import { ActivityIntelligenceEngine } from "./activity-intelligence-engine.js";
 import { CameraVisionController } from "./camera-vision-controller.js";
 import { CameraAIAgent } from "./camera-ai-agent.js";
 import { runMigrations } from "./migrator.js";
+import { documentWorkTime } from "./document-work-time.js";
+import { recordSessionWorkTime } from "./session-work-time.js";
 import { CheckinOutbox, matchesSubmittedParticipant } from "./checkin-outbox.js";
 import { findPaginatedCheckinRecord, checkinVisitFromBooking, resolveCheckinBooking } from "./checkin-reservations.js";
 import { startAiWorkerSyncSupervisor } from "./ai-worker-supervisor.js";
@@ -1392,7 +1394,7 @@ app.delete("/work-time-entries/:id",auth,requireWorkTime,async(req,res)=>{
   res.status(204).end();
 });
 
-const documentInputFields=["employee","period","max_hours","work_entries","report_rows","locations"];
+const documentInputFields=["employee","period","max_hours","work_entries","report_rows","locations","report_summary","overflow_rows"];
 const requireDocumentManager=(req,res,next)=>["OWNER","ADMIN"].includes(req.user?.role)
   ? next() : res.status(403).json({error:"DOCUMENTS_FORBIDDEN"});
 const documentOutputFormats=["docx","pdf"];
@@ -1534,18 +1536,11 @@ async function documentContext(req,input){
       WHERE target.user_id=$1 AND EXISTS(SELECT 1 FROM user_locations admin WHERE admin.user_id=$2 AND admin.location_id=target.location_id)`,[employee.id,req.user.sub])).rowCount;
     if(!sharedLocation){const error=new Error("DOCUMENT_USER_FORBIDDEN");error.status=403;throw error;}
   }
-  const locationScope=req.user.role==="OWNER"?"TRUE":"e.location_id IN (SELECT location_id FROM user_locations WHERE user_id=$4)";
-  const entryValues=req.user.role==="OWNER"?[input.userId,input.from,input.to]:[input.userId,input.from,input.to,req.user.sub];
-  const entries=(await db.query(`SELECT e.id,e.arrived_at,e.left_at,e.note,l.id location_id,l.name location_name,
-      COALESCE(b.id::text,e.booking_snapshot->>'reference') booking_id,COALESCE(b.customer_name,e.booking_snapshot->>'customerName','Без брони') booking_customer,
-      COALESCE(b.product_name,e.booking_snapshot->>'productName') booking_product,COALESCE(r.name,e.booking_snapshot->>'roomName') room_name
-    FROM work_time_entries e JOIN locations l ON l.id=e.location_id LEFT JOIN bookings b ON b.id=e.booking_id LEFT JOIN rooms r ON r.id=b.room_id
-    WHERE e.user_id=$1 AND e.arrived_at<($3::date+interval '1 day') AND e.left_at>=$2::date AND ${locationScope} ORDER BY e.arrived_at`,entryValues)).rows.map(row=>({...row,hours:Number(((new Date(row.left_at)-new Date(row.arrived_at))/3_600_000).toFixed(2))}));
-  let total=0;const reportRows=[];for(const entry of entries){if(total+entry.hours>input.maxHours)continue;reportRows.push(entry);total+=entry.hours;}
+  const {entries,reportRows,overflowRows,summary}=await documentWorkTime(db,input,req.user);
   const signature=(await db.query("SELECT content_type,image_data FROM user_signatures WHERE user_id=$1",[employee.id])).rows[0];
   const locationIds=[...new Set(entries.map(entry=>entry.location_id))];
   const locationRows=(await db.query("SELECT id,name,timezone FROM locations WHERE id=ANY($1::uuid[])",[locationIds])).rows;
-  const all={employee:{id:employee.id,name:employee.display_name,email:employee.email},period:{from:input.from,to:input.to},max_hours:input.maxHours,work_entries:entries,report_rows:reportRows,locations:locationRows};
+  const all={employee:{id:employee.id,name:employee.display_name,email:employee.email},period:{from:input.from,to:input.to},max_hours:input.maxHours,work_entries:entries,report_rows:reportRows,locations:locationRows,report_summary:summary,overflow_rows:overflowRows};
   const employeeFullName=employee.display_name.trim().replace(/\s+/g," ");
   const [employeeFirstName="",...employeeLastNameParts]=employeeFullName.split(" ");
   const defaults={
@@ -1570,7 +1565,7 @@ app.post("/documents/scripts/:id/input-preview",auth,requireDocumentManager,asyn
   if(!parsed.success||parsed.data.from>parsed.data.to)return res.status(400).json({error:"INVALID_REPORT_RANGE"});
   const script=(await db.query("SELECT input_fields FROM document_scripts WHERE id=$1",[req.params.id])).rows[0];if(!script)return res.status(404).json({error:"SCRIPT_NOT_FOUND"});
   const {all}=await documentContext(req,parsed.data);
-  res.json(Object.fromEntries(script.input_fields.map(field=>[field,all[field]])));
+  res.json({...Object.fromEntries(script.input_fields.map(field=>[field,all[field]])),report_summary:all.report_summary});
 });
 app.post("/documents/generate",auth,requireDocumentManager,async(req,res)=>{
   const parsed=documentGenerationInput.extend({templateId:z.string().uuid(),scriptId:z.string().uuid()}).safeParse(req.body);
@@ -2976,6 +2971,7 @@ app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(re
     if((await client.query("SELECT 1 FROM sessions WHERE booking_id=$1",[imported.booking.id])).rowCount){await client.query("ROLLBACK");return res.status(409).json({error:"SESSION_ALREADY_RECORDED"});}
     const session=(await client.query(`INSERT INTO sessions(booking_id,room_id,game_id,status,started_at,ended_at,remaining_seconds,manual_player_count)
       VALUES($1,$2,$3,'FINISHED',$4,$5,0,$6) RETURNING *`,[imported.booking.id,imported.booking.room_id,input.gameId,input.startedAt,input.endedAt,input.playerCount])).rows[0];
+    const workTimeEntry=await recordSessionWorkTime(client,session.id,req.user.sub);
     await client.query(`INSERT INTO session_participants(session_id,person_id,participant_role,category_at_play,age_band_at_play)
       SELECT $1,person_id,participant_role,category_at_booking,age_band_at_booking FROM booking_participants WHERE booking_id=$2 ON CONFLICT DO NOTHING`,[session.id,imported.booking.id]);
     for(const deduction of input.deductions){
@@ -2987,7 +2983,7 @@ app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(re
       await client.query("INSERT INTO session_inventory_deductions(session_id,item_id,quantity) VALUES($1,$2,$3)",[session.id,item.id,deduction.quantity]);
     }
     await client.query("COMMIT");
-    await audit(req,"session.record","session",session.id,null,{...session,deductions:input.deductions});
+    await audit(req,"session.record","session",session.id,null,{...session,deductions:input.deductions,workTimeEntryId:workTimeEntry.id});
     const [details,user]=await Promise.all([
       db.query("SELECT r.name room_name,g.name game_name FROM rooms r JOIN games g ON g.id=$2 WHERE r.id=$1",[imported.booking.room_id,input.gameId]),
       db.query("SELECT display_name FROM users WHERE id=$1",[req.user.sub]),
@@ -3010,13 +3006,13 @@ app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(re
       sheetSync=await syncStoredSessionToGoogleSheets(session.id);
     }catch(error){console.error("Google Sheets session sync failed",session.id,error);sheetSync={configured:true,ok:false,status:"FAILED",error:error.code||String(error.message||error),details:String(error.message||error)};}
     if(sheetSync.configured&&!sheetSync.ok)return res.status(502).json({
-      ...session,sheetSync,error:sheetSync.error==="GOOGLE_SHEETS_IDENTIFIER_MISSING"?sheetSync.error:"GOOGLE_SHEETS_SYNC_FAILED",
+      ...session,sheetSync,workTimeEntryId:workTimeEntry.id,error:sheetSync.error==="GOOGLE_SHEETS_IDENTIFIER_MISSING"?sheetSync.error:"GOOGLE_SHEETS_SYNC_FAILED",
       message:sheetSync.error==="GOOGLE_SHEETS_IDENTIFIER_MISSING"
         ?"Сессия сохранена, но Google Sheets не подтвердила QC_ID. Повторите синхронизацию в разделе «Сессии»."
         :"Сессия сохранена, но Google Sheets не приняла запись. Повторите синхронизацию в разделе «Сессии».",
       details:sheetSync.details||""
     });
-    res.status(201).json({...session,sheetSync});
+    res.status(201).json({...session,sheetSync,workTimeEntryId:workTimeEntry.id});
   }catch(error){await client.query("ROLLBACK");throw error;}finally{client.release();}
 });
 
@@ -6600,6 +6596,11 @@ if(fs.existsSync(bundledScriptPath)){
     SET source_code=$1,input_fields=$2,file_name='monthly-work-time-report.py',updated_at=now()
     WHERE name='Monatlicher Arbeitszeitbericht Standard' AND created_by IS NULL
       AND source_code LIKE '%row["n"] = ", ".join(row.pop("notes"))%'`,[bundledDocumentScript,JSON.stringify(["report_rows","locations"])]);
+  // Upgrade only the exact previous system script, preserving custom edits.
+  await db.query(`UPDATE document_scripts
+    SET source_code=$1,input_fields=$2,file_name='monthly-work-time-report.py',updated_at=now()
+    WHERE name='Monatlicher Arbeitszeitbericht Standard' AND created_by IS NULL
+      AND md5(source_code)='0c02d1dd3d09b9e11f27a0cdb343830a'`,[bundledDocumentScript,JSON.stringify(["report_rows","locations"])]);
 }
 tuyaMessages.start();
 server.on("upgrade",async(req,socket,head)=>{

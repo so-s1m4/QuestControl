@@ -1740,9 +1740,8 @@ export class BookingsComponent {
     );
   }
   openSessionRecord(booking:ExternalBooking){
-    const bookingStart=new Date(`${booking.date}T${booking.startsAt.slice(0,5)}`),endDate=booking.endsAt.slice(0,5)<booking.startsAt.slice(0,5)?this.localDate(new Date(new Date(`${booking.date}T12:00:00`).getTime()+86400000)):booking.date,bookingEnd=new Date(`${endDate}T${booking.endsAt.slice(0,5)}`);
-    let recordingStart=new Date(bookingStart.getTime()-30*60_000),recordingEnd=new Date(bookingEnd.getTime()+30*60_000);const maxRecordingMs=2*60*60_000,recordingDuration=recordingEnd.getTime()-recordingStart.getTime();
-    if(recordingDuration>maxRecordingMs){const center=(recordingStart.getTime()+recordingEnd.getTime())/2;recordingStart=new Date(center-maxRecordingMs/2);recordingEnd=new Date(center+maxRecordingMs/2)}
+    const recordingStart=new Date(`${booking.date}T${booking.startsAt.slice(0,5)}`);
+    const recordingEnd=new Date(recordingStart.getTime()+60*60_000);
     const players=booking.checkedIn||booking.players;const pricing=booking.pricing||{pricePerPerson:players?booking.amountCents/100/players:0,discountAmount:0,discountReason:"",promoCode:"",total:booking.amountCents/100};
     this.recordBooking.set(booking);this.recordDraft={gameId:booking.gameId||this.gamesForZone(booking.zoneName).find(game=>game.name===booking.suggestedGameName)?.id||"",startedAt:this.localDateTime(recordingStart),endedAt:this.localDateTime(recordingEnd),playerCount:players,pricePerPerson:pricing.pricePerPerson,discountAmount:pricing.discountAmount,discountReason:pricing.discountReason,promoCode:pricing.promoCode};this.recordDeductions={};this.recordError.set("");this.gameSearch="";this.magnetEditorOpen.set(false);this.loadSessionInventory();
   }
