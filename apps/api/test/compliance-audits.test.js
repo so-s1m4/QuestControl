@@ -107,6 +107,67 @@ test("calendar addition clips month-end while a fixed anchor can retain its orig
   assert.equal(addAuditMonths("2028-01-31", 1), "2028-02-29");
 });
 
+test("a weekly audit starts in the first eligible local week and keeps one occurrence per week", async () => {
+  const h = await setup(async () => ({}));
+  try {
+    const result = await h.call("post", "/requirements", { body: {
+      locationId: location, title: "Quest boxes functional check", instructions: "Start every game",
+      expectedResult: "Record the result for every box", scheduleKind: "WEEKLY", reminderOffsetsDays: [1],
+      assigneeId: technician, evidenceTypes: ["COMMENT"],
+    } });
+    assert.equal(result.statusCode, 201);
+    assert.equal(result.body.weeklyDueDay, 5);
+    const requirementId = result.body.id;
+    // Start on a Saturday. The previous Friday must not become an overdue check.
+    await h.pg.query(
+      `UPDATE compliance_requirements SET activated_at=
+       (date_trunc('week',$2::date)-interval '16 days') AT TIME ZONE 'Europe/Vienna' WHERE id=$1`,
+      [requirementId, h.today],
+    );
+    await scheduleComplianceChecks(h.db);
+    await scheduleComplianceChecks(h.db);
+    const { rows: expected } = await h.pg.query(
+      `SELECT 'WEEKLY:'||week::date AS occurrence_key,week::date::text AS opens_on,
+         (week::date+4)::text AS due_date
+       FROM generate_series(date_trunc('week',$1::date)-interval '2 weeks',date_trunc('week',$1::date),interval '1 week') AS week
+       ORDER BY week`, [h.today],
+    );
+    const checks = () => h.pg.query(
+      `SELECT id,occurrence_key,opens_on::text,due_date::text,status,snapshot
+       FROM compliance_checks WHERE requirement_id=$1 ORDER BY due_date`, [requirementId],
+    );
+    const { rows } = await checks();
+    assert.deepEqual(rows.map(({ occurrence_key, opens_on, due_date }) => ({ occurrence_key, opens_on, due_date })), expected);
+    assert.ok(rows.every(row => row.status === "OPEN" && row.snapshot.weeklyDueDay === 5));
+    const submit = await h.call("post", "/checks/:id/submit", {
+      params: { id: rows.at(-1).id }, user: { sub: technician, role: "TECHNICIAN" },
+      body: { checkedOn: h.today, evidence: [{ type: "COMMENT", value: "All boxes completed the test." }] },
+    });
+    assert.equal(submit.body.status, "COMPLETED");
+    await h.worker.runOnce();
+    assert.equal((await checks()).rows.length, expected.length);
+    assert.ok(h.telegram.some(item => Number(item.chatId) === 101 && item.message.includes(result.body.title)));
+    const updated = await h.call("patch", "/requirements/:id", { params: { id: requirementId }, body: { weeklyDueDay: 7 } });
+    assert.equal(updated.body.weeklyDueDay, 7);
+    const { rows: [dates] } = await h.pg.query(
+      "SELECT (date_trunc('week',$1::date)::date+13)::text AS next_due", [h.today],
+    );
+    const { body } = await h.call("get", "/checks");
+    assert.equal(body.upcoming.find(row => row.requirementId === requirementId).dueDate, dates.next_due);
+
+    const monthly = await h.call("post", "/requirements", { body: {
+      locationId: location, title: "Former monthly schedule", instructions: "Run the test", expectedResult: "Test passed",
+    } });
+    await h.pg.query("UPDATE compliance_requirements SET activated_at=now()-interval '8 weeks' WHERE id=$1", [monthly.body.id]);
+    const converted = await h.call("patch", "/requirements/:id", {
+      params: { id: monthly.body.id }, body: { scheduleKind: "WEEKLY", reminderOffsetsDays: [1] },
+    });
+    assert.equal(converted.statusCode, 200);
+    await scheduleComplianceChecks(h.db);
+    assert.equal((await h.pg.query("SELECT id FROM compliance_checks WHERE requirement_id=$1 AND due_date<$2", [monthly.body.id, h.today])).rowCount, 0);
+  } finally { await h.pg.close(); }
+});
+
 test("an authorized manager can delete an extracted draft without affecting manually retired requirements", async () => {
   const draft = { title: "Parallel games staffing", instructions: "Count the available operators", expectedResult: "Enough operators" };
   const h = await setup(async () => ({ requirements: [draft], unreadableSections: [] }));

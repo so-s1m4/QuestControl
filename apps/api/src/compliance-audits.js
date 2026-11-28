@@ -36,7 +36,8 @@ const requirementFields = {
   instructions: safeText(longText),
   expectedResult: safeText(longText),
   evidenceTypes: z.array(evidenceTypes).min(1).max(5).transform(values => [...new Set(values)]).default(["COMMENT"]),
-  scheduleKind: z.enum(["MONTHLY", "INTERVAL", "FIXED"]).default("MONTHLY"),
+  scheduleKind: z.enum(["MONTHLY", "WEEKLY", "INTERVAL", "FIXED"]).default("MONTHLY"),
+  weeklyDueDay: z.number().int().min(1).max(7).optional(),
   intervalMonths: z.number().int().min(1).max(120).nullable().optional(),
   fixedDate: date.nullable().optional(),
   fixedWindowStart: date.nullable().optional(),
@@ -146,7 +147,19 @@ function laterDate(first, second) {
   return first > second ? first : second;
 }
 
-function getStandaloneDates(config, latestFixedDate) {
+function getWeeklyDates(config, activatedOn, lastWeek) {
+  const dueDay = (config.weeklyDueDay ?? 5) - 1;
+  const activationDay = (utc(activatedOn).getUTCDay() + 6) % 7;
+  const firstWeek = addDays(activatedOn, -activationDay + (dueDay < activationDay ? 7 : 0));
+  const week = lastWeek ? laterDate(firstWeek, addDays(lastWeek, 7)) : firstWeek;
+  const dueDate = addDays(week, dueDay);
+  const opensOn = laterDate(week, activatedOn);
+  const firstReminder = addDays(dueDate, -Math.max(0, ...config.reminderOffsetsDays));
+  return { week, dueDate, opensOn, scheduleFrom: firstReminder < opensOn ? firstReminder : opensOn };
+}
+
+function getStandaloneDates({ configuration: config, last_fixed: latestFixedDate, activated_on: activatedOn, last_week: lastWeek }) {
+  if (config.scheduleKind === "WEEKLY") return getWeeklyDates(config, activatedOn, lastWeek);
   const leadDays = Math.max(0, ...config.reminderOffsetsDays);
   if (config.scheduleKind === "INTERVAL" && config.lastCheckedOn && config.intervalMonths) {
     const dueDate = addAuditMonths(config.lastCheckedOn, config.intervalMonths);
@@ -191,7 +204,7 @@ function compareRequirements(before, after) {
 }
 
 function samePolicy(before, after) {
-  const properties = ["instructions", "expectedResult", "evidenceTypes", "scheduleKind", "intervalMonths", "fixedDate", "fixedWindowStart", "photoCriteria"];
+  const properties = ["instructions", "expectedResult", "evidenceTypes", "scheduleKind", "weeklyDueDay", "intervalMonths", "fixedDate", "fixedWindowStart", "photoCriteria"];
   return properties.every(property => {
     const value = config => Array.isArray(config[property]) ? [...config[property]].sort() : config[property] ?? null;
     return JSON.stringify(value(before)) === JSON.stringify(value(after));
@@ -200,6 +213,8 @@ function samePolicy(before, after) {
 
 function configurationForWrite(input, status) {
   const config = requirementConfig.parse(input);
+  if (config.scheduleKind === "WEEKLY") config.weeklyDueDay ??= 5;
+  else delete config.weeklyDueDay;
   if (config.scheduleKind === "INTERVAL" && !config.intervalMonths && status === "ACTIVE") {
     throw new AuditError(400, "INTERVAL_MONTHS_REQUIRED");
   }
@@ -261,8 +276,13 @@ function auditCheckScope(locationId, requestedMonth, today, user) {
 }
 
 const standalonePointer = `
+  to_char(COALESCE(r.activated_at,r.created_at) AT TIME ZONE l.timezone,'YYYY-MM-DD') AS activated_on,
   (SELECT max(c.due_date)::text FROM compliance_checks c JOIN compliance_requirements prior ON prior.id=c.requirement_id
     WHERE prior.series_id=r.series_id AND c.occurrence_key LIKE 'FIXED:%' AND c.status='COMPLETED') AS last_fixed,
+  CASE WHEN r.configuration->>'scheduleKind'='WEEKLY' THEN
+    (SELECT max(substr(c.occurrence_key,8)) FROM compliance_checks c JOIN compliance_requirements prior ON prior.id=c.requirement_id
+      WHERE prior.series_id=r.series_id AND c.occurrence_key LIKE 'WEEKLY:%' AND (prior.id=r.id OR c.status<>'SUPERSEDED'))
+  END AS last_week,
   EXISTS (SELECT 1 FROM compliance_checks c WHERE c.requirement_id=r.id AND c.audit_id IS NULL AND ${checkActive}) AS has_open,
   (SELECT max(a.month)::text FROM compliance_checks c JOIN compliance_monthly_audits a ON a.id=c.audit_id
     JOIN compliance_requirements prior ON prior.id=c.requirement_id
@@ -274,8 +294,7 @@ export async function scheduleComplianceChecks(db) {
   await transaction(db, async client => {
     await lockScheduler(client);
     const { rows } = await client.query(
-      `SELECT r.*, to_char(now() AT TIME ZONE l.timezone,'YYYY-MM-DD') AS today,
-        to_char(COALESCE(r.activated_at,r.created_at) AT TIME ZONE l.timezone,'YYYY-MM-01') AS activation_month, ${standalonePointer}
+      `SELECT r.*, to_char(now() AT TIME ZONE l.timezone,'YYYY-MM-DD') AS today, ${standalonePointer}
        FROM compliance_requirements r JOIN locations l ON l.id=r.location_id
        WHERE r.status='ACTIVE' ORDER BY r.id FOR UPDATE OF r`,
     );
@@ -284,14 +303,20 @@ export async function scheduleComplianceChecks(db) {
       let periods = [];
       if (config.scheduleKind === "MONTHLY") {
         const current = requirement.today.slice(0, 7) + "-01";
-        const firstMonth = requirement.last_month ? laterDate(addAuditMonths(requirement.last_month, 1), requirement.activation_month)
-          : requirement.activation_month;
+        const activationMonth = requirement.activated_on.slice(0, 7) + "-01";
+        const firstMonth = requirement.last_month ? laterDate(addAuditMonths(requirement.last_month, 1), activationMonth) : activationMonth;
         for (let start = firstMonth;
           start <= current; start = addAuditMonths(start, 1)) {
           periods.push({ auditMonth: start, opensOn: start, dueDate: addAuditMonths(start, 0, config.monthlyDueDay) });
         }
+      } else if (config.scheduleKind === "WEEKLY") {
+        let period = getStandaloneDates(requirement);
+        while (period.scheduleFrom <= requirement.today) {
+          periods.push(period);
+          period = getWeeklyDates(config, requirement.activated_on, period.week);
+        }
       } else if (!requirement.has_open) {
-        const dates = getStandaloneDates(config, requirement.last_fixed);
+        const dates = getStandaloneDates(requirement);
         if (dates && dates.scheduleFrom <= requirement.today) periods = [dates];
       }
 
@@ -304,7 +329,7 @@ export async function scheduleComplianceChecks(db) {
           [requirement.location_id, period.auditMonth],
         )).rows[0]?.id : null;
         if (period.auditMonth && !auditId) continue;
-        const occurrenceKey = `${config.scheduleKind}:${period.auditMonth ?? period.dueDate}`;
+        const occurrenceKey = `${config.scheduleKind}:${period.auditMonth ?? period.week ?? period.dueDate}`;
         await client.query(
           `INSERT INTO compliance_checks(requirement_id,location_id,audit_id,occurrence_key,snapshot,assignee_id,opens_on,due_date)
            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(requirement_id,occurrence_key) DO NOTHING`,
@@ -890,7 +915,9 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       }
       return (await client.query(
         `UPDATE compliance_requirements SET configuration=$2,status=$3,updated_at=now(),
-         activated_at=CASE WHEN $3='ACTIVE' AND status<>'ACTIVE' THEN now() ELSE activated_at END WHERE id=$1 RETURNING *`,
+         activated_at=CASE WHEN $3='ACTIVE' AND (status<>'ACTIVE' OR
+           ((configuration->>'scheduleKind'='WEEKLY') IS DISTINCT FROM ($2::jsonb->>'scheduleKind'='WEEKLY')))
+           THEN now() ELSE activated_at END WHERE id=$1 RETURNING *`,
         [requirementId, config, status],
       )).rows[0];
     });
@@ -1297,13 +1324,14 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       completedLate: check.checkedOn !== null && check.checkedOn > check.dueDate,
     }));
     const next = currentMonth ? (await db.query(
-      `SELECT r.*, ${standalonePointer} FROM compliance_requirements r WHERE r.location_id=$1 AND r.status='ACTIVE'
+      `SELECT r.*, ${standalonePointer} FROM compliance_requirements r JOIN locations l ON l.id=r.location_id
+       WHERE r.location_id=$1 AND r.status='ACTIVE'
        AND r.configuration->>'scheduleKind'<>'MONTHLY'
        AND (NOT $2::boolean OR COALESCE((r.configuration->>'assigneeId')::uuid,r.created_by)=$3)`,
       [input.locationId, restrictToUser, req.user.sub],
     )).rows : [];
-    const upcoming = next.filter(row => !row.has_open).flatMap(row => {
-      const dates = getStandaloneDates(row.configuration, row.last_fixed);
+    const upcoming = next.filter(row => !row.has_open || row.configuration.scheduleKind === "WEEKLY").flatMap(row => {
+      const dates = getStandaloneDates(row);
       const summary = {
         requirementId: row.id, title: row.configuration.title, lastCheckedOn: row.configuration.lastCheckedOn ?? null,
         zoneId: row.configuration.zoneId ?? null, zoneName: row.configuration.zoneName ?? null,
@@ -1344,12 +1372,12 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       return { ready: false, checks };
     }
     const upcoming = (await client.query(
-      `SELECT r.*, ${standalonePointer} FROM compliance_requirements r WHERE r.location_id=$1
+      `SELECT r.*, ${standalonePointer} FROM compliance_requirements r JOIN locations l ON l.id=r.location_id WHERE r.location_id=$1
        AND r.status='ACTIVE' AND r.configuration->>'scheduleKind'<>'MONTHLY'`, [monthlyAudit.location_id],
     )).rows;
     const nextMonth = addAuditMonths(monthlyAudit.month, 1);
-    const scheduledLater = upcoming.filter(row => !row.has_open).some(row => {
-      const due = getStandaloneDates(row.configuration, row.last_fixed)?.dueDate;
+    const scheduledLater = upcoming.filter(row => !row.has_open || row.configuration.scheduleKind === "WEEKLY").some(row => {
+      const due = getStandaloneDates(row)?.dueDate;
       return due && due >= monthlyAudit.month && due < nextMonth;
     });
     return { ready: !scheduledLater, checks };

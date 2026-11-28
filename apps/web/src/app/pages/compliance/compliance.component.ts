@@ -11,7 +11,7 @@ import { AuditCapturePanelComponent, type CaptureItem } from "./audit-capture-pa
 import { AuditPhoneLinkComponent } from "./audit-phone-link.component";
 
 type EvidenceType = "PHOTO" | "QR" | "READING" | "FILE" | "COMMENT";
-type ScheduleKind = "MONTHLY" | "INTERVAL" | "FIXED";
+type ScheduleKind = "MONTHLY" | "WEEKLY" | "INTERVAL" | "FIXED";
 type RequirementStatus = "DRAFT" | "ACTIVE" | "RETIRED";
 type Zone = { id: string; name: string; kind: string };
 type Zoned = { zoneId?: string | null; zoneName?: string | null };
@@ -26,7 +26,7 @@ type Requirement = Zoned & {
   id: string; versionId: string | null; title: string; sourceReference: string | null;
   instructions: string; expectedResult: string; evidenceTypes: EvidenceType[]; photoCriteria: string[];
   scheduleKind: ScheduleKind; intervalMonths: number | null; fixedDate: string | null;
-  fixedWindowStart: string | null; lastCheckedOn: string | null; monthlyDueDay: number;
+  fixedWindowStart: string | null; lastCheckedOn: string | null; monthlyDueDay: number; weeklyDueDay?: number;
   expectedQrCode: string | null; expectedAssetId?: string | null; assigneeId: string | null;
   escalationUserId: string | null; requiresReview: boolean; baselineEvidence: string | null;
   reminderTime: string; reminderOffsetsDays: number[]; repeatHours: number;
@@ -116,6 +116,7 @@ const errors: Record<string, string> = {
 };
 const emptyAudit = (): ChecksResponse => ({ audit: null, checks: [], upcoming: [], notifications: [] });
 const monthFormat = new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric" });
+const defaultWeeklyDueDay = 5;
 
 function today() {
   const now = new Date();
@@ -128,7 +129,8 @@ function blankRequirement(): Requirement {
     evidenceTypes: ["COMMENT"], photoCriteria: [], scheduleKind: "MONTHLY", intervalMonths: null,
     fixedDate: null, fixedWindowStart: null, lastCheckedOn: null, expectedQrCode: null, assigneeId: null,
     escalationUserId: null, requiresReview: false, baselineEvidence: null, reminderTime: "09:00",
-    reminderOffsetsDays: [7, 1], repeatHours: 6, escalateAfterDays: 2, monthlyDueDay: 31, status: "ACTIVE",
+    reminderOffsetsDays: [7, 1], repeatHours: 6, escalateAfterDays: 2, monthlyDueDay: 31,
+    weeklyDueDay: defaultWeeklyDueDay, status: "ACTIVE",
   };
 }
 
@@ -178,6 +180,7 @@ export class ComplianceComponent {
   readonly changes = signal<{ versionId: string; result: VersionChanges } | null>(null);
   readonly evidenceLabels = evidenceLabels;
   readonly evidenceTypes = Object.keys(evidenceLabels) as EvidenceType[];
+  readonly weeklyDays = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
   readonly selected = signal<Check | null>(null);
   readonly phoneLinked = signal(false);
   private readonly capturedEvidence = signal<{ checkId: string; items: CaptureItem[] } | null>(null);
@@ -495,6 +498,7 @@ export class ComplianceComponent {
       case "INTERVAL": return requirement.intervalMonths ? `Интервал в месяцах · ${requirement.intervalMonths}` : "Интервал не указан";
       case "FIXED": return [requirement.fixedWindowStart, requirement.fixedDate].filter(Boolean).join(" → ") || "Фиксированный срок";
       case "MONTHLY": return "Ежемесячно";
+      case "WEEKLY": return `Еженедельно · ${this.weeklyDays[(requirement.weeklyDueDay ?? defaultWeeklyDueDay) - 1].toLowerCase()}`;
     }
   }
 
@@ -603,7 +607,7 @@ export class ComplianceComponent {
   editRequirement(requirement?: Requirement) {
     const form = requirement ?? { ...blankRequirement(), zoneId: this.selectedZoneForNewRequirement() };
     this.error.set("");
-    this.edited.set({ ...form, evidenceTypes: [...form.evidenceTypes] });
+    this.edited.set({ ...form, evidenceTypes: [...form.evidenceTypes], weeklyDueDay: form.weeklyDueDay ?? defaultWeeklyDueDay });
     this.reminderDays = (form.reminderOffsetsDays || []).join(", ");
     this.photoCriteria = (form.photoCriteria || []).join("\n");
   }
@@ -675,7 +679,8 @@ export class ComplianceComponent {
     const payload = {
       ...fields, reminderOffsetsDays,
       photoCriteria: this.photoCriteria.split("\n").map(value => value.trim()).filter(Boolean),
-      intervalMonths: form.scheduleKind === "MONTHLY" ? null : form.intervalMonths,
+      intervalMonths: form.scheduleKind === "INTERVAL" || form.scheduleKind === "FIXED" ? form.intervalMonths : null,
+      weeklyDueDay: form.scheduleKind === "WEEKLY" ? form.weeklyDueDay ?? defaultWeeklyDueDay : undefined,
       fixedDate: form.scheduleKind === "FIXED" ? form.fixedDate || null : null,
       fixedWindowStart: form.scheduleKind === "FIXED" ? form.fixedWindowStart || null : null,
       lastCheckedOn: form.lastCheckedOn || null, baselineEvidence: form.baselineEvidence || null,

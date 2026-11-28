@@ -344,10 +344,16 @@
             </div>
           }
           <label>Правило срока<select name="scheduleKind" [(ngModel)]="form.scheduleKind">
-            <option value="MONTHLY">Ежемесячно</option><option value="INTERVAL">От фактической даты проверки</option><option value="FIXED">Фиксированная дата или окно</option>
+            <option value="MONTHLY">Ежемесячно</option><option value="WEEKLY">Еженедельно</option><option value="INTERVAL">От фактической даты проверки</option><option value="FIXED">Фиксированная дата или окно</option>
           </select></label>
           @if (form.scheduleKind === 'MONTHLY') {
             <label>День ежемесячной проверки<input type="number" name="monthlyDueDay" min="1" max="31" [(ngModel)]="form.monthlyDueDay" required></label>
+          } @else if (form.scheduleKind === 'WEEKLY') {
+            <label>День недели<select name="weeklyDueDay" [(ngModel)]="form.weeklyDueDay" required>
+              @for (day of weeklyDays; track day; let index = $index) {
+                <option [ngValue]="index + 1">{{ day }}</option>
+              }
+            </select></label>
           } @else {
             <label>{{ form.scheduleKind === 'INTERVAL' ? 'Интервал, месяцев' : 'Повторять каждые N месяцев (необязательно)' }}
               <input type="number" name="intervalMonths" min="1" max="120" [(ngModel)]="form.intervalMonths" [required]="form.scheduleKind === 'INTERVAL'"></label>
