@@ -30,7 +30,7 @@
         <button type="button" class="secondary" (click)="loadZones()">Обновить зоны</button>
       </div>
     }
-    @if (error() && !edited()) { <p class="feedback error" role="alert">{{ error() }}</p> }
+    @if (error() && !edited() && !deletionTarget()) { <p class="feedback error" role="alert">{{ error() }}</p> }
     @if (notice()) { <p class="feedback" role="status">{{ notice() }}</p> }
     @if (loading()) { <p role="status">Обновляем аудит…</p> }
   }
@@ -263,7 +263,11 @@
                   {{ draft.title }}</label>
                 @if (draft.sourceReference) { <span class="meta">{{ draft.sourceReference }}</span> }
                 <span class="meta">{{ zoneName(draft) }}</span>
-                <button type="button" class="text-button" (click)="editRequirement(draft)">Сверить и изменить</button>
+                <div class="draft-actions">
+                  <button type="button" class="text-button" (click)="editRequirement(draft)">Сверить и изменить</button>
+                  <button type="button" class="danger-outline" [disabled]="busy()" [attr.aria-label]="'Удалить требование «' + draft.title + '»'"
+                    (click)="confirmRequirementDeletion(draft)">Удалить</button>
+                </div>
               </div>
             }
             @if (getDrafts(version.id).length) {
@@ -287,9 +291,13 @@
       @for (group of requirementGroups(); track group.key) {
         <h3>{{ group.name }}</h3>
         @for (requirement of group.items; track requirement.id) {
-          <button type="button" class="list-row" (click)="editRequirement(requirement)">
-            <strong>{{ requirement.title }}</strong><span class="meta">{{ label(requirement.status) }} · {{ schedule(requirement) }}</span>
-          </button>
+          <div class="requirement-row">
+            <button type="button" class="list-row" (click)="editRequirement(requirement)">
+              <strong>{{ requirement.title }}</strong><span class="meta">{{ label(requirement.status) }} · {{ schedule(requirement) }}</span>
+            </button>
+            <button type="button" class="danger-outline" [disabled]="busy()" [attr.aria-label]="'Удалить требование «' + requirement.title + '»'"
+              (click)="confirmRequirementDeletion(requirement)">Удалить</button>
+          </div>
         }
       } @empty { <p>Здесь ещё нет требований.</p> }
     </section>
@@ -304,7 +312,7 @@
             <button type="button" class="secondary close-editor" aria-label="Закрыть редактор" autofocus
               [disabled]="busy()" (click)="closeRequirementEditor()">×</button>
           </div>
-          @if (error()) { <p class="feedback error" role="alert">{{ error() }}</p> }
+          @if (error() && !deletionTarget()) { <p class="feedback error" role="alert">{{ error() }}</p> }
         </header>
         <div class="form-grid requirement-editor-fields">
           <label>Название<input name="title" [(ngModel)]="form.title" required></label>
@@ -370,10 +378,32 @@
           </select></label>
         </div>
         <footer class="actions requirement-editor-actions">
+          @if (form.id) {
+            <button type="button" class="danger-outline" [disabled]="busy()" (click)="confirmRequirementDeletion(form)">Удалить</button>
+          }
           <button type="button" class="secondary" [disabled]="busy()" (click)="closeRequirementEditor()">Отмена</button>
           <button [disabled]="busy()">Сохранить</button>
         </footer>
       </form>
+    }
+  </dialog>
+  <dialog #deletionDialog class="requirement-dialog delete-confirmation" aria-labelledby="requirement-deletion-title"
+    aria-describedby="requirement-deletion-details" (cancel)="cancelRequirementDeletion($event)">
+    @if (deletionTarget(); as requirement) {
+      <div class="requirement-editor">
+        <header class="requirement-editor-header">
+          <h2 id="requirement-deletion-title">Удалить требование?</h2>
+        </header>
+        <div class="requirement-editor-fields" id="requirement-deletion-details">
+          <strong>{{ requirement.title }}</strong>
+          <p>Пункт исчезнет из каталога и будущих аудитов. История проверок сохранится.</p>
+          @if (error()) { <p class="feedback error" role="alert">{{ error() }}</p> }
+        </div>
+        <footer class="actions requirement-editor-actions">
+          <button type="button" class="secondary" [disabled]="busy()" (click)="cancelRequirementDeletion()" autofocus>Отмена</button>
+          <button type="button" class="danger" [disabled]="busy()" (click)="deleteRequirement(requirement)">Удалить</button>
+        </footer>
+      </div>
     }
   </dialog>
   @if (manager && tab === 'settings') {

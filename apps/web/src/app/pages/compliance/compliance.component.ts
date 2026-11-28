@@ -94,6 +94,7 @@ const errors: Record<string, string> = {
   REQUIRED_EVIDENCE_MISSING: "Добавьте все обязательные доказательства.",
   QR_MISMATCH: "QR-код не соответствует устройству из задания.",
   EVIDENCE_FILE_REQUIRED: "Приложите запрошенный файл или фотографию.",
+  REQUIREMENT_NOT_FOUND: "Требование уже удалено или недоступно. Обновите список.",
   DOCUMENT_EXTRACTION_FAILED: "Не удалось прочитать документ. Проверьте, открывается ли файл.",
   INVALID_AGENT_RESULT: "Агент вернул результат в неожиданном формате.",
   AGENT_UNAVAILABLE: "Агент временно недоступен. Обработка будет повторена.",
@@ -181,7 +182,9 @@ export class ComplianceComponent {
   readonly phoneLinked = signal(false);
   private readonly capturedEvidence = signal<{ checkId: string; items: CaptureItem[] } | null>(null);
   readonly edited = signal<Requirement | null>(null);
+  readonly deletionTarget = signal<Requirement | null>(null);
   private readonly requirementDialog = viewChild<ElementRef<HTMLDialogElement>>("requirementDialog");
+  private readonly deletionDialog = viewChild<ElementRef<HTMLDialogElement>>("deletionDialog");
   readonly manager = this.user?.role === "OWNER" || this.user?.role === "ADMIN";
   readonly reportRecipients = computed(() => this.assignees().filter(person => person.role === "OWNER" || person.role === "ADMIN"));
   readonly reportLabels = reportLabels;
@@ -215,11 +218,11 @@ export class ComplianceComponent {
 
   constructor() {
     afterRenderEffect(() => {
-      const dialog = this.requirementDialog()?.nativeElement;
-      const editing = this.edited();
-      if (!dialog) return;
-      if (editing && !dialog.open) dialog.showModal();
-      if (!editing && dialog.open) dialog.close();
+      const confirming = this.deletionTarget() !== null;
+      const deletion = this.deletionDialog()?.nativeElement;
+      if (!confirming) this.setDialogOpen(deletion, false);
+      this.setDialogOpen(this.requirementDialog()?.nativeElement, this.edited() !== null);
+      if (confirming) this.setDialogOpen(deletion, true);
     });
     this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe(params => {
       const zoneId = params.get("zoneId") || "";
@@ -297,6 +300,7 @@ export class ComplianceComponent {
   changeScope() {
     this.selected.set(null);
     this.edited.set(null);
+    this.deletionTarget.set(null);
     this.changes.set(null);
     this.documentId = "";
     this.reportRecipientId = "";
@@ -609,6 +613,37 @@ export class ComplianceComponent {
     if (this.busy()) return;
     this.edited.set(null);
     this.error.set("");
+  }
+
+  confirmRequirementDeletion(requirement: Requirement) {
+    if (!requirement.id || this.busy()) return;
+    this.error.set("");
+    this.deletionTarget.set(this.requirements().find(item => item.id === requirement.id) ?? requirement);
+  }
+
+  cancelRequirementDeletion(event?: Event) {
+    event?.preventDefault();
+    if (this.busy()) return;
+    this.deletionTarget.set(null);
+    this.error.set("");
+  }
+
+  async deleteRequirement(requirement: Requirement) {
+    if (this.deletionTarget()?.id !== requirement.id) return;
+    await this.perform(async () => {
+      await firstValueFrom(this.http.delete(api + `/requirements/${requirement.id}`));
+      this.requirements.update(items => items.filter(item => item.id !== requirement.id));
+      delete this.skippedDrafts[requirement.id];
+      if (this.selected()?.requirementId === requirement.id) this.selected.set(null);
+      if (this.edited()?.id === requirement.id) this.edited.set(null);
+      this.deletionTarget.set(null);
+    }, "Требование удалено из аудитов.");
+  }
+
+  private setDialogOpen(dialog: HTMLDialogElement | undefined, open: boolean) {
+    if (!dialog || dialog.open === open) return;
+    if (open) dialog.showModal();
+    else dialog.close();
   }
 
   toggleEvidence(form: Requirement, type: EvidenceType) {

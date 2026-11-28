@@ -2,12 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
-import { addAuditMonths, registerComplianceAudits } from "../src/compliance-audits.js";
+import { addAuditMonths, registerComplianceAudits, scheduleComplianceChecks } from "../src/compliance-audits.js";
 
 const migration = await readFile(new URL("../../../infra/postgres/migrations/042-compliance-audits.sql", import.meta.url), "utf8");
 const reportMigration = await readFile(new URL("../../../infra/postgres/migrations/045-compliance-audit-reports.sql", import.meta.url), "utf8");
 const captureMigration = await readFile(new URL("../../../infra/postgres/migrations/047-audit-mobile-capture.sql", import.meta.url), "utf8");
 const auditPairMigration = await readFile(new URL("../../../infra/postgres/migrations/048-audit-capture-pairs.sql", import.meta.url), "utf8");
+const removeRequirementMigration = await readFile(new URL("../../../infra/postgres/migrations/049-compliance-requirement-removal.sql", import.meta.url), "utf8");
 const zone = "00000000-0000-4000-8000-000000000014";
 const foreignZone = "00000000-0000-4000-8000-000000000015";
 const secondLocation = "00000000-0000-4000-8000-000000000016";
@@ -44,6 +45,7 @@ async function setup(runAi, reports = {}) {
   await pg.exec(reportMigration);
   await pg.exec(captureMigration);
   await pg.exec(auditPairMigration);
+  await pg.exec(removeRequirementMigration);
   await pg.exec("INSERT INTO roles VALUES('owner','OWNER'),('technician','TECHNICIAN'),('operator','OPERATOR'),('admin','ADMIN')");
   await pg.query("INSERT INTO users(id,role_id,display_name) VALUES($1,'owner','Owner'),($2,'technician','Technician'),($3,'operator','Operator'),($4,'admin','Admin')", [owner, technician, operator, admin]);
   await pg.query("INSERT INTO locations VALUES($1,'Vienna','Europe/Vienna'),($2,'Other','Europe/Vienna')", [location, secondLocation]);
@@ -83,7 +85,7 @@ async function setup(runAi, reports = {}) {
     runAi, sendNotification: async (chatId, message) => telegram.push({ chatId, message }), ...reports,
   });
   return {
-    pg, today, worker, telegram,
+    pg, db, today, worker, telegram,
     async call(method, path, { body = {}, params = {}, query = { locationId: location }, user = { sub: owner, role: "OWNER" }, headers = {} } = {}) {
       const response = {
         statusCode: 200, headers: {},
@@ -103,6 +105,116 @@ test("calendar addition clips month-end while a fixed anchor can retain its orig
   assert.equal(addAuditMonths("2026-08-31", 6), "2027-02-28");
   assert.equal(addAuditMonths("2026-08-31", 12), "2027-08-31");
   assert.equal(addAuditMonths("2028-01-31", 1), "2028-02-29");
+});
+
+test("an authorized manager can delete an extracted draft without affecting manually retired requirements", async () => {
+  const draft = { title: "Parallel games staffing", instructions: "Count the available operators", expectedResult: "Enough operators" };
+  const h = await setup(async () => ({ requirements: [draft], unreadableSections: [] }));
+  try {
+    const { body: { versionId } } = await h.call("post", "/documents", { body: {
+      ...pdf, locationId: location, kind: "LICENSE", title: "License",
+    } });
+    await h.worker.runOnce();
+    const { body: { requirements: [extracted] } } = await h.call("get", "/requirements");
+    assert.equal(extracted.status, "DRAFT");
+    const { body: archived } = await h.call("post", "/requirements", { body: { ...draft, locationId: location, status: "RETIRED" } });
+    const { rows: [foreign] } = await h.pg.query(
+      "INSERT INTO compliance_requirements(location_id,status,configuration) VALUES($1,'DRAFT',$2) RETURNING id", [secondLocation, draft],
+    );
+    const remove = (id, user) => h.call("delete", "/requirements/:id", { params: { id }, user });
+    const manager = { sub: admin, role: "ADMIN" };
+    assert.deepEqual((await remove(extracted.id, { sub: technician, role: "TECHNICIAN" })).body, { error: "COMPLIANCE_MANAGER_REQUIRED" });
+    assert.deepEqual((await remove(foreign.id, manager)).body, { error: "LOCATION_FORBIDDEN" });
+    const deleted = await remove(extracted.id, manager);
+    assert.equal(deleted.statusCode, 200);
+    assert.deepEqual(deleted.body, { disposition: "deleted" });
+    assert.equal((await remove(extracted.id, manager)).statusCode, 404);
+    assert.deepEqual((await h.call("get", "/requirements")).body.requirements.map(row => row.id), [archived.id]);
+    assert.deepEqual((await h.call("get", "/versions/:id/changes", { params: { id: versionId } })).body.added, []);
+    const activation = await h.call("post", "/versions/:id/activate", {
+      params: { id: versionId }, body: { requirementIds: [extracted.id] },
+    });
+    assert.deepEqual(activation.body, { error: "REQUIREMENT_VERSION_MISMATCH" });
+    assert.equal((await h.pg.query("SELECT id FROM compliance_requirements WHERE id=$1", [extracted.id])).rowCount, 0);
+    assert.equal((await h.pg.query("SELECT id FROM compliance_requirements WHERE id=$1", [foreign.id])).rowCount, 1);
+  } finally { await h.pg.close(); }
+});
+
+test("deletion cancels open audit work and reminders while retaining completed evidence and frozen reports", async () => {
+  let photoReviews = 0;
+  const rendered = [];
+  const h = await setup(async () => {
+    photoReviews++;
+    return { verdict: "ACCEPTED", explanation: "Evidence verified." };
+  }, { renderReport: async payload => { rendered.push(payload); return Buffer.from("%PDF-1.7\nfixture"); } });
+  try {
+    const { body: { versionId } } = await h.call("post", "/documents", { body: {
+      ...pdf, locationId: location, kind: "LICENSE", title: "License",
+    } });
+    const { body: requirement } = await h.call("post", "/requirements", { body: {
+      locationId: location, versionId, title: "Door condition", instructions: "Inspect the door", expectedResult: "Undamaged",
+      evidenceTypes: ["PHOTO"], assigneeId: technician, monthlyDueDay: 1, reminderTime: "00:00",
+    } });
+    const activate = () => h.call("post", "/versions/:id/activate", {
+      params: { id: versionId }, body: { requirementIds: [requirement.id] },
+    });
+    await activate();
+    const previousMonth = addAuditMonths(h.today.slice(0, 7) + "-01", -1).slice(0, 7);
+    await h.pg.query("UPDATE compliance_requirements SET activated_at=$2::date + time '12:00' WHERE id=$1", [requirement.id, previousMonth + "-01"]);
+    // Create the two months' checks without queuing extraction or reviewing evidence.
+    await scheduleComplianceChecks(h.db);
+    const list = month => h.call("get", "/checks", { query: { locationId: location, month } });
+    const { body: { audit: previousAudit, checks: [done] } } = await list(previousMonth);
+    const { body: { audit: currentAudit, checks: currentChecks } } = await list();
+    const open = currentChecks.find(check => check.id !== done.id);
+    const submit = check => h.call("post", "/checks/:id/submit", {
+      params: { id: check.id }, user: { sub: technician, role: "TECHNICIAN" },
+      body: { checkedOn: h.today, evidence: [photo] },
+    });
+    assert.equal((await submit(done)).body.status, "PENDING_AI");
+    await h.pg.query("UPDATE compliance_document_versions SET extraction_status='READY' WHERE id=$1", [versionId]);
+    await h.worker.runOnce();
+    assert.equal(photoReviews, 1);
+    const reportParams = { params: { id: previousAudit.id } };
+    assert.equal((await h.call("post", "/audits/:id/finalize", { ...reportParams, body: { recipientId: admin } })).statusCode, 202);
+    assert.equal((await submit(open)).body.status, "PENDING_AI");
+    const { rows: [proof] } = await h.pg.query(
+      `SELECT e.id FROM compliance_evidence e JOIN compliance_submissions s ON s.id=e.submission_id WHERE s.check_id=$1`, [open.id],
+    );
+    await h.pg.query(
+      `INSERT INTO compliance_notifications(check_id,audit_id,recipient_id,event_key,message,sent_at)
+       VALUES($1,NULL,$3,'fixture:check-pending','Reminder',NULL),
+             ($1,NULL,$3,'fixture:check-sent','Sent reminder',now()),
+             (NULL,$2,$3,'fixture:monthly-pending','Monthly reminder',NULL)`, [open.id, currentAudit.id, technician],
+    );
+    const requirementParams = { params: { id: requirement.id } };
+    const remove = () => h.call("delete", "/requirements/:id", requirementParams);
+    assert.deepEqual((await remove()).body, { disposition: "retired" });
+    assert.deepEqual((await remove()).body, { disposition: "retired" });
+    assert.deepEqual((await h.call("get", "/requirements")).body.requirements, []);
+    assert.equal((await h.call("patch", "/requirements/:id", { ...requirementParams, body: { status: "ACTIVE" } })).statusCode, 404);
+    assert.deepEqual((await activate()).body, { error: "REQUIREMENT_VERSION_MISMATCH" });
+    assert.deepEqual((await submit(open)).body, { error: "CHECK_NOT_ACCEPTING_SUBMISSIONS" });
+    const downloaded = await h.call("get", "/evidence/:id/file", { params: proof });
+    assert.equal(Buffer.from(downloaded.body).toString("base64"), photo.contentBase64);
+
+    // The canceled occurrence cannot block the previous period or reappear in the next audit.
+    await h.pg.query("UPDATE compliance_checks SET occurrence_key='canceled_fixture' WHERE id=$1", [open.id]);
+    await h.worker.runOnce();
+    assert.equal(photoReviews, 1);
+    assert.deepEqual((await list()).body.checks, []);
+    assert.equal((await h.pg.query("SELECT status FROM compliance_checks WHERE id=$1", [open.id])).rows[0].status, "SUPERSEDED");
+    const { body: { checks: [completed], audit: { report } } } = await list(previousMonth);
+    assert.equal(completed.id, done.id);
+    assert.equal(completed.status, "COMPLETED");
+    assert.equal(completed.submissions[0].evidence[0].verdict, "ACCEPTED");
+    assert.equal(report.status, "READY");
+    assert.equal(rendered[0].checks[0].documentTitle, "License");
+    assert.equal(rendered[0].checks[0].evidence[0].photoBase64, photo.contentBase64);
+    assert.equal((await h.pg.query("SELECT id FROM compliance_checks WHERE requirement_id=$1", [requirement.id])).rowCount, 2);
+    const { rows: notifications } = await h.pg.query("SELECT event_key FROM compliance_notifications WHERE event_key LIKE 'fixture:%'");
+    assert.deepEqual(notifications, [{ event_key: "fixture:check-sent" }]);
+  } finally { await h.pg.close(); }
 });
 
 test("a license check retains all proofs and agent verdicts, then schedules six months from the accepted check", async () => {

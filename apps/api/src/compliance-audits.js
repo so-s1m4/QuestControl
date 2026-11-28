@@ -249,6 +249,8 @@ function requireManager(req) {
 
 const checkActive = "(c.status NOT IN ('COMPLETED','SUPERSEDED'))";
 const visibleAuditChecks = `c.location_id=$1 AND (NOT $4::boolean OR c.assignee_id=$5)
+  AND (c.status<>'SUPERSEDED' OR NOT EXISTS(SELECT 1 FROM compliance_requirements r
+    WHERE r.id=c.requirement_id AND r.removed_at IS NOT NULL))
   AND ((c.due_date >= $2 AND c.due_date < $3) OR ($6::boolean AND c.due_date<$2 AND ${checkActive})
     OR ($6::boolean AND c.audit_id IS NULL AND ${checkActive}))`;
 
@@ -266,9 +268,11 @@ const standalonePointer = `
     JOIN compliance_requirements prior ON prior.id=c.requirement_id
     WHERE prior.series_id=r.series_id AND c.status<>'SUPERSEDED') AS last_month`;
 
+const lockScheduler = client => client.query("SELECT pg_advisory_xact_lock(hashtext('questcontrol-compliance-scheduler'))");
+
 export async function scheduleComplianceChecks(db) {
   await transaction(db, async client => {
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('questcontrol-compliance-scheduler'))");
+    await lockScheduler(client);
     const { rows } = await client.query(
       `SELECT r.*, to_char(now() AT TIME ZONE l.timezone,'YYYY-MM-DD') AS today,
         to_char(COALESCE(r.activated_at,r.created_at) AT TIME ZONE l.timezone,'YYYY-MM-01') AS activation_month, ${standalonePointer}
@@ -508,6 +512,11 @@ async function deliverNotifications(db, sendNotification) {
   );
   await Promise.all(rows.map(async entry => {
     try {
+      const pending = await db.query(
+        `SELECT 1 FROM compliance_notifications n LEFT JOIN compliance_checks c ON c.id=n.check_id
+         WHERE n.id=$1 AND n.claim_token=$2 AND (c.id IS NULL OR ${checkActive})`, [entry.id, claim],
+      );
+      if (!pending.rowCount) return;
       const sent = await sendNotification(entry.chat_id, entry.message);
       if (sent === false) throw new Error("Telegram unavailable");
       await db.query("UPDATE compliance_notifications SET sent_at=now(),claim_token=NULL WHERE id=$1 AND claim_token=$2", [entry.id, claim]);
@@ -712,7 +721,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       [version.document_id, version.version_number, version.active_version_id],
     )).rows[0]?.id ?? null;
     const { rows } = await db.query(
-      "SELECT * FROM compliance_requirements WHERE version_id IN ($1,$2) ORDER BY id",
+      "SELECT * FROM compliance_requirements WHERE version_id IN ($1,$2) AND removed_at IS NULL ORDER BY id",
       [version.id, baselineVersionId],
     );
     const { pairs, removed } = compareRequirements(
@@ -733,9 +742,10 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     const { requirementIds } = z.object({ requirementIds: z.array(id).max(300).transform(values => [...new Set(values)]) }).parse(req.body);
     const today = await requireLocation(req, version.location_id);
     await transaction(db, async client => {
+      await lockScheduler(client);
       const document = (await client.query("SELECT * FROM compliance_documents WHERE id=$1 FOR UPDATE", [version.document_id])).rows[0];
       const requirements = (await client.query(
-        "SELECT * FROM compliance_requirements WHERE version_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",
+        "SELECT * FROM compliance_requirements WHERE version_id=$1 AND id=ANY($2::uuid[]) AND removed_at IS NULL ORDER BY id FOR UPDATE",
         [version.id, requirementIds],
       )).rows;
       if (requirements.length !== requirementIds.length) throw new AuditError(400, "REQUIREMENT_VERSION_MISMATCH");
@@ -780,7 +790,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     const locationId = id.parse(req.query.locationId);
     await requireLocation(req, locationId);
     const { rows } = await db.query(
-      `SELECT * FROM compliance_requirements WHERE location_id=$1
+      `SELECT * FROM compliance_requirements WHERE location_id=$1 AND removed_at IS NULL
        ORDER BY CASE status WHEN 'ACTIVE' THEN 0 WHEN 'DRAFT' THEN 1 ELSE 2 END,created_at DESC`,
       [locationId],
     );
@@ -843,11 +853,11 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     requireManager(req);
     const requirementId = id.parse(req.params.id);
     const input = updateRequirementInput.parse(req.body);
-    const target = (await db.query("SELECT location_id FROM compliance_requirements WHERE id=$1", [requirementId])).rows[0];
+    const target = (await db.query("SELECT location_id FROM compliance_requirements WHERE id=$1 AND removed_at IS NULL", [requirementId])).rows[0];
     if (!target) throw new AuditError(404, "REQUIREMENT_NOT_FOUND");
     const today = await requireLocation(req, target.location_id);
     const row = await transaction(db, async client => {
-      const before = (await client.query("SELECT * FROM compliance_requirements WHERE id=$1 FOR UPDATE", [requirementId])).rows[0];
+      const before = (await client.query("SELECT * FROM compliance_requirements WHERE id=$1 AND removed_at IS NULL FOR UPDATE", [requirementId])).rows[0];
       if (!before) throw new AuditError(404, "REQUIREMENT_NOT_FOUND");
       const status = input.status ?? before.status;
       if (status === "ACTIVE" && before.version_id) {
@@ -886,6 +896,52 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     });
     await audit(req, "compliance.requirement.update", "compliance_requirement", row.id, null, { locationId: row.location_id, status: row.status });
     res.json(serializedRequirement(row));
+  }));
+
+  app.delete("/compliance/requirements/:id", ...route(async (req, res) => {
+    requireManager(req);
+    const requirementId = id.parse(req.params.id);
+    const result = await transaction(db, async client => {
+      await lockScheduler(client);
+      const requirement = (await client.query(
+        `SELECT location_id,removed_at,COALESCE((configuration->>'assigneeId')::uuid,created_by) AS recipient_id
+         FROM compliance_requirements WHERE id=$1 FOR UPDATE`, [requirementId],
+      )).rows[0];
+      if (!requirement) throw new AuditError(404, "REQUIREMENT_NOT_FOUND");
+      await requireLocation(req, requirement.location_id, client);
+      if (requirement.removed_at) return { disposition: "retired", requirement };
+
+      const hasChecks = (await client.query(
+        "SELECT 1 FROM compliance_checks WHERE requirement_id=$1 LIMIT 1", [requirementId],
+      )).rowCount > 0;
+      if (hasChecks) {
+        await client.query(
+          "UPDATE compliance_requirements SET status='RETIRED',removed_at=now(),updated_at=now() WHERE id=$1", [requirementId],
+        );
+        await client.query(
+          `UPDATE compliance_checks c SET status='SUPERSEDED' WHERE c.requirement_id=$1 AND ${checkActive}`, [requirementId],
+        );
+        await client.query(
+          `DELETE FROM compliance_notifications n USING compliance_checks c
+           WHERE n.check_id=c.id AND c.requirement_id=$1 AND n.sent_at IS NULL`, [requirementId],
+        );
+      } else {
+        await client.query("DELETE FROM compliance_requirements WHERE id=$1", [requirementId]);
+      }
+      await client.query(
+        `DELETE FROM compliance_notifications n USING compliance_monthly_audits a
+         WHERE n.audit_id=a.id AND a.location_id=$1 AND n.recipient_id=$2 AND n.sent_at IS NULL
+           AND NOT EXISTS(SELECT 1 FROM compliance_requirements r WHERE r.location_id=$1 AND r.status='ACTIVE'
+             AND COALESCE((r.configuration->>'assigneeId')::uuid,r.created_by)=$2)`,
+        [requirement.location_id, requirement.recipient_id],
+      );
+      return { disposition: hasChecks ? "retired" : "deleted", requirement };
+    });
+    if (!result.requirement.removed_at) {
+      await audit(req, "compliance.requirement.delete", "compliance_requirement", requirementId, null,
+        { locationId: result.requirement.location_id, disposition: result.disposition });
+    }
+    res.json({ disposition: result.disposition });
   }));
 
   async function lockCheck(client, checkId) {
@@ -1316,7 +1372,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     // Materialize checks due now before freezing the finished period.
     await scheduleComplianceChecks(db);
     const result = await transaction(db, async client => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtext('questcontrol-compliance-scheduler'))");
+      await lockScheduler(client);
       await client.query("SELECT id FROM compliance_monthly_audits WHERE id=$1 FOR UPDATE", [monthlyAudit.id]);
       const existing = (await client.query(
         `SELECT ${auditReportFields} FROM compliance_audit_reports WHERE audit_id=$1`, [monthlyAudit.id],
@@ -1477,7 +1533,11 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     const pending = [];
     if (!scheduling) {
       scheduling = true;
-      pending.push(scheduleComplianceChecks(db).then(() => queueNotifications(db))
+      pending.push(scheduleComplianceChecks(db).then(() => transaction(db, async client => {
+        // Serialize reminder creation with requirement deletion and its reminder cleanup.
+        await lockScheduler(client);
+        await queueNotifications(client);
+      }))
         .then(() => deliverNotifications(db, sendNotification))
         .then(() => db.query("DELETE FROM compliance_capture_sessions WHERE draft_expires_at<=now()"))
         .then(() => db.query("DELETE FROM compliance_audit_capture_pairs WHERE expires_at<=now()"))

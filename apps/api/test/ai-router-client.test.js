@@ -28,7 +28,8 @@ test("extracts document in the local runner and submits referenced text in bound
     title: "Проверка звука", sourceReference: "Страница 1", instructions: "Выполнить тест",
     expectedResult: "Чистый звук", evidenceTypes: ["READING"], scheduleKind: "INTERVAL", intervalMonths: 6,
   };
-  const documentText = Array.from({ length: 5000 }, (_, index) => `item-${index} `).join("");
+  const dutyQuote = "Alle sechs Monate wird die Tonanlage geprüft.";
+  const documentText = dutyQuote + "\n" + Array.from({ length: 5000 }, (_, index) => `item-${index} `).join("");
   const requests = [];
   const runAi = createQuestControlAi({ routerUrl, token, documentRunnerUrl, fetcher: async (url, options) => {
     const body = JSON.parse(options.body);
@@ -44,9 +45,13 @@ test("extracts document in the local runner and submits referenced text in bound
     assert.equal(body.operation, "extractRequirements");
     assert.equal(body.image, undefined);
     assert.equal(body.base64, undefined);
-    assert.ok(body.prompt.length < 11_000);
+    assert.ok(body.prompt.length < 12_000);
     assert.match(body.prompt, /Страница 1/);
-    return json({ requirements: [draft], unreadableSections: ["Неясен срок из приложения"] });
+    const batch = JSON.parse(body.prompt.split("\nData: ")[1]);
+    const requirements = batch.some(section => section.text.includes(dutyQuote)) ? [{
+      ...draft, auditBasis: { kind: "VERIFICATION_DUTY", dutyQuote, timingQuote: "Alle sechs Monate", timingReference: "Страница 1" },
+    }] : [];
+    return json({ requirements, unreadableSections: ["Неясен срок из приложения"] });
   } });
 
   const result = await runAi("extractRequirements", { filename: "license.pdf", mimeType: "application/pdf", base64: "AA==" });
@@ -79,22 +84,75 @@ test("preserves valid drafts and splits an overlong review note without losing i
     title: "Проверка звука", sourceReference: "Страница 3", instructions: "Проверить звук",
     expectedResult: "Звук без помех", evidenceTypes: ["READING"], scheduleKind: "MONTHLY",
   };
+  const dutyQuote = "Monatlich ist die Tonanlage zu prüfen.";
+  const grounded = {
+    ...draft, auditBasis: { kind: "VERIFICATION_DUTY", dutyQuote, timingQuote: "Monatlich", timingReference: "Страница 3" },
+  };
   const longNote = "а".repeat(145) + " " + "б".repeat(145);
   const invalid = {
-    ...draft, scheduleKind: "FIXED", fixedWindowStart: "2026-11-30", fixedDate: "2026-11-28",
+    ...grounded, scheduleKind: "FIXED", fixedWindowStart: "2026-11-30", fixedDate: "2026-11-28",
   };
   const run = (requirements, unreadableSections) => createQuestControlAi({ routerUrl, token, documentRunnerUrl,
     fetcher: async url => url.origin === documentRunnerUrl
-      ? Response.json({ sections: [{ reference: "Страница 3", text: "Тестовый документ" }], unreadableSections: [] })
+      ? Response.json({ sections: [{ reference: "Страница 3", text: dutyQuote }], unreadableSections: [] })
       : json({ requirements, unreadableSections }),
   })("extractRequirements", { mimeType: "application/pdf", base64: "AA==" });
 
-  const result = await run([draft, invalid], [longNote, { unexpected: true }]);
+  const result = await run([grounded, invalid], [longNote, { unexpected: true }]);
   assert.deepEqual(result.requirements, [{ ...draft, photoCriteria: [] }]);
   assert.match(result.unreadableSections[0], /Страница 3.*сверки/);
   assert.ok(result.unreadableSections.every(note => note.length <= 250));
   assert.equal(result.unreadableSections.slice(1).join(" "), longNote);
   await assert.rejects(run([invalid], []), { code: "AI_ROUTER_INVALID_RESULT" });
+});
+
+test("omits staffing rules for parallel games with no audit duty", async () => {
+  const staffingRule = "Bei parallelen Spielen sind zwei Operatoren gleichzeitig erforderlich.";
+  const runAi = createQuestControlAi({ routerUrl, token, documentRunnerUrl, fetcher: async (url, options) => {
+    if (url.origin === documentRunnerUrl) {
+      return Response.json({ sections: [{ reference: "Страница 1", text: staffingRule }], unreadableSections: [] });
+    }
+    const { prompt } = JSON.parse(options.body);
+    assert.ok(prompt.includes(staffingRule));
+    assert.match(prompt, /Omit ordinary operating rules, staffing counts during parallel games/);
+    assert.match(prompt, /A source-mandated documented or periodic review of staffing can qualify/);
+    return json({ requirements: [] });
+  } });
+  assert.deepEqual(await runAi("extractRequirements", { mimeType: "application/pdf", base64: "AA==" }), {
+    requirements: [], unreadableSections: [],
+  });
+});
+
+test("keeps a documented staffing review whose schedule continues on the next page", async () => {
+  const staffingRule = "Bei parallelen Spielen sind zwei Operatoren gleichzeitig erforderlich.";
+  const dutyQuote = "Der Personalnachweis für den Parallelbetrieb ist zu überprüfen und zu dokumentieren.";
+  const timingQuote = "alle sechs Monate";
+  const firstPage = staffingRule + "\n" + "x\n".repeat(2040) + dutyQuote.replace("überprüfen", "überprü-\nfen");
+  const secondPage = `Die Prüfung des Personalnachweises erfolgt ${timingQuote}.\n` + "x".repeat(6500);
+  const draft = {
+    title: "Проверка журнала персонала", sourceReference: "Страница 1", instructions: "Проверить и сохранить журнал",
+    expectedResult: "Журнал проверен", evidenceTypes: ["FILE"], scheduleKind: "INTERVAL", intervalMonths: 6,
+  };
+  const auditBasis = { kind: "RECORD_DUTY", dutyQuote, timingQuote, timingReference: "Страница 2" };
+  const runAi = createQuestControlAi({ routerUrl, token, documentRunnerUrl, fetcher: async (url, options) => {
+    if (url.origin === documentRunnerUrl) {
+      return Response.json({
+        sections: [{ reference: "Страница 1", text: firstPage }, { reference: "Страница 2", text: secondPage }],
+        unreadableSections: [],
+      });
+    }
+    const { prompt } = JSON.parse(options.body);
+    const [context, data] = prompt.split("\nData: ");
+    if (!JSON.parse(data).some(section => section.reference === "Страница 1")) return json({ requirements: [] });
+    assert.ok(context.includes(timingQuote));
+    return json({ requirements: [
+      { ...draft, auditBasis },
+      { ...draft, title: "Количество операторов", auditBasis: { ...auditBasis, dutyQuote: staffingRule, timingQuote: "alle vier Monate" } },
+    ] });
+  } });
+  const result = await runAi("extractRequirements", { mimeType: "application/pdf", base64: "AA==" });
+  assert.deepEqual(result.requirements, [{ ...draft, photoCriteria: [] }]);
+  assert.match(result.unreadableSections[0], /Страница 1.*сверки/);
 });
 
 test("reads the server catalog and routes saved choices independently", async () => {
