@@ -22,6 +22,7 @@ import { IntegrationsComponent } from "./pages/integrations/integrations.compone
 import { TelegramComponent } from "./pages/telegram/telegram.component";
 import { DocumentsComponent } from "./pages/documents/documents.component";
 import { ComplianceComponent } from "./pages/compliance/compliance.component";
+import { ComplianceCaptureComponent } from "./pages/compliance/capture/compliance-capture.component";
 export const routes: Routes = [
   { path: "login", component: LoginComponent },
   { path: "reception/checkin/:token", component: ReceptionCheckinComponent },
@@ -39,6 +40,7 @@ export const routes: Routes = [
   { path: "bookings", component: BookingsComponent, canActivate: [authGuard] },
   { path: "work-schedules", component: WorkSchedulesComponent, canActivate: [authGuard, workTimeGuard] },
   { path: "documents", component: DocumentsComponent, canActivate: [authGuard] },
+  { path: "compliance/capture", component: ComplianceCaptureComponent },
   { path: "compliance", component: ComplianceComponent, canActivate: [authGuard] },
   {
     path: "sessions",

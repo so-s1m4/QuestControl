@@ -7,6 +7,7 @@ import { ActivatedRoute, Router } from "@angular/router";
 import { firstValueFrom } from "rxjs";
 import { QrScannerComponent } from "../../shared/qr-scanner.component";
 import { LocationScopeService } from "../../core/location-scope.service";
+import { AuditCapturePanelComponent, type CaptureItem } from "./audit-capture-panel.component";
 
 type EvidenceType = "PHOTO" | "QR" | "READING" | "FILE" | "COMMENT";
 type ScheduleKind = "MONTHLY" | "INTERVAL" | "FIXED";
@@ -87,6 +88,8 @@ const deliveryLabels: Record<AuditReport["telegramStatus"], string> = {
 const errors: Record<string, string> = {
   INVALID_FILE_CONTENT: "Проверьте формат и содержимое файла.",
   INVALID_FILE_SIZE: "Размер вложений превышает лимит.",
+  EVIDENCE_FILES_TOO_LARGE: "Общий размер вложений должен быть до 6 МБ.",
+  CAPTURE_EVIDENCE_CHANGED: "Вложения с телефона изменились. Проверьте их и отправьте доказательства снова.",
   REQUIRED_EVIDENCE_MISSING: "Добавьте все обязательные доказательства.",
   QR_MISMATCH: "QR-код не соответствует устройству из задания.",
   EVIDENCE_FILE_REQUIRED: "Приложите запрошенный файл или фотографию.",
@@ -141,7 +144,7 @@ async function encode(file: File): Promise<Upload> {
 
 @Component({
   selector: "app-compliance",
-  imports: [DatePipe, FormsModule, QrScannerComponent],
+  imports: [DatePipe, FormsModule, QrScannerComponent, AuditCapturePanelComponent],
   templateUrl: "./compliance.component.html",
   styleUrl: "./compliance.component.css",
 })
@@ -172,6 +175,7 @@ export class ComplianceComponent {
   readonly evidenceLabels = evidenceLabels;
   readonly evidenceTypes = Object.keys(evidenceLabels) as EvidenceType[];
   readonly selected = signal<Check | null>(null);
+  private readonly capturedEvidence = signal<{ checkId: string; items: CaptureItem[] } | null>(null);
   readonly edited = signal<Requirement | null>(null);
   readonly manager = this.user?.role === "OWNER" || this.user?.role === "ADMIN";
   readonly reportRecipients = computed(() => this.assignees().filter(person => person.role === "OWNER" || person.role === "ADMIN"));
@@ -483,7 +487,9 @@ export class ComplianceComponent {
   }
 
   openCheck(check: Check) {
+    if (this.selected()?.id === check.id) return;
     this.selected.set(check);
+    this.capturedEvidence.set(null);
     this.checkedOn = today();
     this.evidence = check.requirement.evidenceTypes.map(type => ({ type }));
     this.reviewComment = "";
@@ -493,24 +499,44 @@ export class ComplianceComponent {
     return ["OPEN", "REWORK", "NONCOMPLIANT"].includes(check.status) && today() >= check.opensOn;
   }
 
+  supportsPhoneCapture(check: Check) {
+    return check.requirement.evidenceTypes.some(type => type === "PHOTO" || type === "QR" || type === "FILE");
+  }
+
+  updateCaptureItems(state: { checkId: string; items: CaptureItem[] }) {
+    if (this.selected()?.id === state.checkId) this.capturedEvidence.set(state);
+  }
+
+  captureItem(checkId: string, type: EvidenceType) {
+    const captured = this.capturedEvidence();
+    return captured?.checkId === checkId ? captured.items.find(item => item.type === type) : undefined;
+  }
+
   file(event: Event) {
     return (event.target as HTMLInputElement).files?.[0] || null;
   }
 
   async submitEvidence(check: Check) {
     if (!this.canSubmit(check)) return;
-    const total = this.evidence.reduce((size, item) => size + (item.file?.size || 0), 0);
+    const checkedOn = this.checkedOn;
+    const entries = this.evidence.map(item => ({ ...item, captured: this.captureItem(check.id, item.type) }));
+    const total = entries.reduce((size, item) => size + (item.file?.size || 0), 0);
     if (total > 6 * 1024 * 1024) { this.error.set("Общий размер вложений должен быть до 6 МБ."); return; }
-    if (this.evidence.some(item => !(item.value?.trim() || item.file))) {
+    if (entries.some(item => !(item.value?.trim() || item.file || item.captured))) {
       this.error.set("Заполните все обязательные поля и приложите доказательства.");
       return;
     }
     await this.perform(async () => {
-      const evidence = await Promise.all(this.evidence.map(async item => ({
-        type: item.type, ...(item.file ? await encode(item.file) : { value: item.value?.trim() }),
-      })));
-      await firstValueFrom(this.http.post(api + `/checks/${check.id}/submit`, { checkedOn: this.checkedOn, evidence }));
-      this.evidence = check.requirement.evidenceTypes.map(type => ({ type }));
+      const evidence = await Promise.all(entries.map(async ({ type, file, value, captured }) => {
+        if (file) return { type, ...await encode(file) };
+        if (value?.trim()) return { type, value: value.trim() };
+        return { type, captureEvidenceId: captured?.id };
+      }));
+      await firstValueFrom(this.http.post(api + `/checks/${check.id}/submit`, { checkedOn, evidence }));
+      if (this.selected()?.id === check.id) {
+        this.capturedEvidence.set(null);
+        this.evidence = check.requirement.evidenceTypes.map(type => ({ type }));
+      }
     }, "Доказательства отправлены.");
   }
 

@@ -213,7 +213,7 @@ export class AppComponent {
   private router = inject(Router);
   private http = inject(HttpClient);
   readonly locationScope = inject(LocationScopeService);
-  showLogout = signal(this.managementRoute(this.router.url));
+  showLogout = signal(this.managementRoute(window.location.pathname));
   mobileMenuOpen = signal(false);
   currentUrl = signal(this.router.url);
   managementOpen = signal(this.managementPath(this.router.url));
@@ -309,7 +309,8 @@ export class AppComponent {
   }
 
   private managementRoute(url: string) {
-    return url !== "/login" && !url.startsWith("/reception/checkin") && !url.startsWith("/watch/");
+    const path = url.split(/[?#]/, 1)[0];
+    return path !== "/login" && path !== "/compliance/capture" && !path.startsWith("/reception/checkin") && !path.startsWith("/watch/");
   }
 
   async installApp() {

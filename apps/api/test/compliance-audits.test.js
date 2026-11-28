@@ -6,6 +6,7 @@ import { addAuditMonths, registerComplianceAudits } from "../src/compliance-audi
 
 const migration = await readFile(new URL("../../../infra/postgres/migrations/042-compliance-audits.sql", import.meta.url), "utf8");
 const reportMigration = await readFile(new URL("../../../infra/postgres/migrations/045-compliance-audit-reports.sql", import.meta.url), "utf8");
+const captureMigration = await readFile(new URL("../../../infra/postgres/migrations/047-audit-mobile-capture.sql", import.meta.url), "utf8");
 const zone = "00000000-0000-4000-8000-000000000014";
 const foreignZone = "00000000-0000-4000-8000-000000000015";
 const secondLocation = "00000000-0000-4000-8000-000000000016";
@@ -40,6 +41,7 @@ async function setup(runAi, reports = {}) {
   await pg.exec(migration);
   await pg.exec(reportMigration);
   await pg.exec(reportMigration);
+  await pg.exec(captureMigration);
   await pg.exec("INSERT INTO roles VALUES('owner','OWNER'),('technician','TECHNICIAN'),('operator','OPERATOR'),('admin','ADMIN')");
   await pg.query("INSERT INTO users(id,role_id,display_name) VALUES($1,'owner','Owner'),($2,'technician','Technician'),($3,'operator','Operator'),($4,'admin','Admin')", [owner, technician, operator, admin]);
   await pg.query("INSERT INTO locations VALUES($1,'Vienna','Europe/Vienna'),($2,'Other','Europe/Vienna')", [location, secondLocation]);
@@ -70,7 +72,7 @@ async function setup(runAi, reports = {}) {
     },
   };
   const routes = new Map();
-  const app = Object.fromEntries(["get", "post", "patch"].map(method => [
+  const app = Object.fromEntries(["get", "post", "patch", "put", "delete"].map(method => [
     method, (path, ...handlers) => routes.set(method + path, handlers.at(-1)),
   ]));
   const telegram = [];
@@ -80,14 +82,16 @@ async function setup(runAi, reports = {}) {
   });
   return {
     pg, today, worker, telegram,
-    async call(method, path, { body = {}, params = {}, query = { locationId: location }, user = { sub: owner, role: "OWNER" } } = {}) {
+    async call(method, path, { body = {}, params = {}, query = { locationId: location }, user = { sub: owner, role: "OWNER" }, headers = {} } = {}) {
       const response = {
         statusCode: 200, headers: {},
         status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; },
         set(key, value) { this.headers[key] = value; return this; }, type(value) { return this.set("Content-Type", value); },
         attachment(value) { return this.set("Content-Disposition", value); }, send(value) { this.body = value; },
       };
-      await routes.get(method + "/compliance" + path)({ body, params, query, user }, response, error => { throw error; });
+      await routes.get(method + "/compliance" + path)(
+        { body, params, query, user, get: key => headers[key.toLowerCase()] }, response, error => { throw error; },
+      );
       return response;
     },
   };
@@ -245,6 +249,84 @@ test("manager can reassign and change reminders for an open check", async () => 
     assert.equal(reassigned.assigneeId, operator);
     assert.equal(reassigned.requirement.reminderTime, "17:23");
     assert.equal(reassigned.requirement.repeatHours, 2);
+  } finally { await h.pg.close(); }
+});
+
+test("phone capture delivers validated proof to its desktop draft and closes on submission", async () => {
+  const h = await setup(async () => ({ verdict: "REWORK", explanation: "Take a wider photo." }));
+  try {
+    const user = { sub: technician, role: "TECHNICIAN" };
+    const requirement = await h.call("post", "/requirements", { body: {
+      locationId: location, title: "Sound test", instructions: "Inspect the speaker", expectedResult: "Working sound",
+      evidenceTypes: ["PHOTO", "QR", "READING"], photoCriteria: ["Show the full speaker"],
+      assigneeId: technician, expectedQrCode: qr,
+    } });
+    assert.equal(requirement.statusCode, 201);
+    await h.worker.runOnce();
+    const { id } = (await h.call("get", "/checks", { user })).body.checks[0];
+    const desktop = (method, path = "", options = {}) => h.call(method, `/checks/:id/capture${path}`, { params: { id }, user, ...options });
+    const phone = (method, token, body) => h.call(method, "/capture", { headers: { authorization: `Capture ${token}` }, body });
+    assert.deepEqual((await desktop("get")).body, { items: [], expiresAt: null });
+    assert.equal((await desktop("post", "", { user: { sub: operator, role: "OPERATOR" } })).statusCode, 403);
+    assert.equal((await phone("get", "invalid")).statusCode, 410);
+
+    const { body: first } = await desktop("post");
+    assert.match(first.token, /^[A-Za-z0-9_-]{43}$/);
+    const stored = (await h.pg.query("SELECT token_hash FROM compliance_capture_sessions WHERE check_id=$1", [id])).rows[0];
+    assert.match(stored.token_hash, /^[a-f0-9]{64}$/);
+    assert.notEqual(stored.token_hash, first.token);
+    const opened = await phone("get", first.token);
+    assert.equal(opened.headers["Cache-Control"], "private, no-store");
+    assert.deepEqual(opened.body, { title: "Sound test", locationName: "Vienna", photoCriteria: ["Show the full speaker"],
+      evidenceTypes: ["PHOTO", "QR"], items: [], expiresAt: first.expiresAt });
+    assert.equal((await phone("put", first.token, { type: "FILE", ...pdf })).body.error, "CAPTURE_EVIDENCE_NOT_REQUIRED");
+    assert.equal((await phone("put", first.token, { type: "QR", value: "unknown" })).body.error, "INVALID_INVENTORY_QR");
+    const staged = (await phone("put", first.token, photo)).body.items[0];
+    const photoRequest = expectedId => ({ params: { id, type: "PHOTO" }, query: { expectedId } });
+    const file = await desktop("get", "/:type/file", photoRequest(staged.id));
+    assert.equal(file.headers["Content-Type"], "image/png");
+    assert.deepEqual(file.body, Buffer.from(photo.contentBase64, "base64"));
+    assert.deepEqual((await desktop("get", "", { user: { sub: admin, role: "ADMIN" } })).body.items, []);
+
+    await h.pg.query("UPDATE compliance_capture_sessions SET expires_at=now()-interval '1 second' WHERE check_id=$1", [id]);
+    assert.equal((await phone("get", first.token)).body.error, "CAPTURE_LINK_EXPIRED");
+    const { body: renewed } = await desktop("post");
+    assert.notEqual(renewed.token, first.token);
+    assert.equal(renewed.items[0].id, staged.id);
+    await h.pg.query("UPDATE users SET is_active=false WHERE id=$1", [technician]);
+    assert.equal((await phone("put", renewed.token, photo)).statusCode, 410);
+    await h.pg.query("UPDATE users SET is_active=true WHERE id=$1", [technician]);
+    const { body: replaced } = await phone("put", renewed.token, { ...photo, filename: "other.png" });
+    const newPhoto = replaced.items[0];
+    assert.notEqual(newPhoto.id, staged.id);
+    for (const [method, path] of [["get", "/:type/file"], ["delete", "/:type"]]) {
+      const stale = await desktop(method, path, photoRequest(staged.id));
+      assert.equal(stale.statusCode, 409);
+      assert.equal(stale.body.error, "CAPTURE_EVIDENCE_CHANGED");
+    }
+    const removed = await desktop("delete", "/:type", photoRequest(newPhoto.id));
+    assert.deepEqual(removed.body.items, []);
+    const { body: uploadedAgain } = await phone("put", renewed.token, { ...photo, filename: "other.png" });
+    const { body: complete } = await phone("put", renewed.token, { type: "QR", value: qr });
+    const newQr = complete.items.find(item => item.type === "QR");
+    const submit = (captureEvidenceId, actor = user) => h.call("post", "/checks/:id/submit", {
+      params: { id }, user: actor, body: { checkedOn: h.today, evidence: [
+        { type: "PHOTO", captureEvidenceId }, { type: "QR", captureEvidenceId: newQr.id }, { type: "READING", value: "80 dB" },
+      ] },
+    });
+    assert.equal((await submit(staged.id)).body.error, "CAPTURE_EVIDENCE_CHANGED");
+    assert.equal((await submit(uploadedAgain.items[0].id, { sub: admin, role: "ADMIN" })).body.error, "CAPTURE_EVIDENCE_CHANGED");
+    const submitted = await submit(uploadedAgain.items[0].id);
+    assert.equal(submitted.statusCode, 201);
+    assert.equal(submitted.body.status, "PENDING_AI");
+    assert.deepEqual((await desktop("get")).body, { items: [], expiresAt: null });
+    assert.equal((await phone("put", renewed.token, photo)).statusCode, 410);
+    await h.worker.runOnce();
+    const [check] = (await h.call("get", "/checks", { user })).body.checks;
+    assert.equal(check.status, "REWORK");
+    assert.equal(check.submissions[0].evidence.find(item => item.type === "PHOTO").filename, "other.png");
+    assert.equal((await submit(uploadedAgain.items[0].id)).body.error, "CAPTURE_EVIDENCE_CHANGED");
+    assert.equal((await phone("get", renewed.token)).statusCode, 410);
   } finally { await h.pg.close(); }
 });
 

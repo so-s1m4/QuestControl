@@ -1,0 +1,92 @@
+<main class="audit-capture">
+  <div class="capture-content">
+    @switch (status()) {
+      @case ('loading') {
+        <h1>Доказательства аудита</h1>
+        <p class="capture-state" role="status">Открываем проверку…</p>
+      }
+      @case ('expired') {
+        <h1>Ссылка больше недоступна</h1>
+        <p class="capture-state">Если проверка ещё открыта, получите новый QR-код на компьютере.</p>
+      }
+      @case ('unavailable') {
+        <h1>Не удалось открыть проверку</h1>
+        <p class="capture-state" role="alert">Проверьте интернет-соединение и повторите.</p>
+        <button class="secondary" type="button" (click)="retryConnection()">Повторить</button>
+      }
+      @case ('ready') {
+        @if (capture(); as current) {
+          <header>
+            <p class="location">{{ current.locationName }}</p>
+            <h1>{{ current.title }}</h1>
+            <p>Добавьте доказательства здесь и завершите проверку на компьютере.</p>
+          </header>
+          <div class="evidence-list">
+            @for (type of current.evidenceTypes; track type) {
+              @let item = receivedItem(type);
+              <section class="evidence-card" [attr.aria-labelledby]="'capture-' + type">
+                <div class="evidence-heading">
+                  <h2 [id]="'capture-' + type">{{ evidenceNames[type] }}</h2>
+                  @if (item) { <span class="received">Получено</span> }
+                </div>
+                @switch (type) {
+                  @case ('PHOTO') {
+                    @if (current.photoCriteria.length) {
+                      <p class="criteria-label">Что должно быть видно на фото</p>
+                      <ul class="criteria">
+                        @for (criterion of current.photoCriteria; track $index) { <li>{{ criterion }}</li> }
+                      </ul>
+                    }
+                    @if (photoPreview(); as preview) {
+                      <img class="photo-preview" [src]="preview" alt="Фотография, полученная на компьютере">
+                    }
+                    <div class="capture-actions">
+                      <label class="picker primary" [class.disabled]="pending()">
+                        <span>{{ item ? 'Переснять фото' : 'Сделать фото' }}</span>
+                        <input type="file" accept="image/*" capture="environment" [disabled]="pending() !== null" (change)="chooseFile('PHOTO', $event)">
+                      </label>
+                      <label class="picker secondary" [class.disabled]="pending()">
+                        <span>Выбрать фото</span>
+                        <input type="file" accept="image/*" [disabled]="pending() !== null" (change)="chooseFile('PHOTO', $event)">
+                      </label>
+                    </div>
+                  }
+                  @case ('QR') {
+                    @if (item && !replacingQr()) {
+                      <button type="button" class="secondary" [disabled]="pending() !== null" (click)="replacingQr.set(true)">Заменить QR-код</button>
+                    } @else if (!pending()) {
+                      <app-qr-scanner (scanned)="scan($event)" />
+                    }
+                  }
+                  @case ('FILE') {
+                    <label class="picker secondary" [class.disabled]="pending()">
+                      <span>{{ item ? 'Заменить файл' : 'Выбрать файл' }}</span>
+                      <input type="file" [disabled]="pending() !== null" (change)="chooseFile('FILE', $event)">
+                    </label>
+                  }
+                }
+                @if (item?.filename) { <p class="filename">{{ item?.filename }}</p> }
+                @if (pending() === type) { <p class="upload-status" role="status">Отправляем на компьютер…</p> }
+                @if (failure(); as failed) {
+                  @if (failed.type === type) {
+                    <p class="error" role="alert">{{ failed.message }}</p>
+                    @if (failed.retry; as evidence) {
+                      <button type="button" class="secondary" (click)="retryUpload(evidence)">Повторить отправку</button>
+                    }
+                  }
+                }
+              </section>
+            }
+          </div>
+          <p class="capture-progress" role="status">
+            @if (received() === current.evidenceTypes.length) {
+              Все доказательства получены. Продолжите проверку на компьютере.
+            } @else {
+              Получено {{ received() }} из {{ current.evidenceTypes.length }}.
+            }
+          </p>
+        }
+      }
+    }
+  </div>
+</main>
