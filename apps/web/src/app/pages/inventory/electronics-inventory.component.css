@@ -45,8 +45,11 @@
 .entry .overdue,.row .overdue { color:var(--danger) !important; }
 .edit-entry { padding:10px; background:var(--equipment-row); border:1px solid var(--line); border-radius:8px; }
 .detail-heading { display:flex; align-items:start; flex-wrap:wrap; justify-content:space-between; gap:9px; }
-.asset-form { grid-template-columns:repeat(3,minmax(0,1fr)) auto; align-items:end; }
+.category-tools label { flex:1 1 150px; max-width:240px; }
+.category-form { grid-template-columns:minmax(0,240px) auto; align-items:end; }
+.asset-form { grid-template-columns:repeat(4,minmax(0,1fr)) auto; align-items:end; }
 .assets { display:grid; gap:6px; }
+.assets .row :is(strong,small) { min-width:0; overflow-wrap:anywhere; }
 .asset-detail { display:grid; gap:9px; border-top:1px solid var(--line); padding-top:12px; justify-items:start; }
 .asset-detail .asset-form { width:100%; }
 .asset-detail .inline-actions { display:flex; }
@@ -62,7 +65,7 @@
 .alert { background:var(--equipment-alert); color:var(--equipment-alert-ink) !important; }
 @media (max-width:1070px) { .asset-form { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:740px) {
-  .asset-form { grid-template-columns:1fr; }
+  .asset-form,.category-form { grid-template-columns:1fr; }
   .row,.entry { flex-wrap:wrap; }
   .electronics button { min-height:40px; }
   .schedule-times { gap:5px; }

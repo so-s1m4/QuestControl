@@ -9,6 +9,7 @@ import { createDueInventoryCounts, parseInventoryQr, registerInventoryCounts } f
 
 const migration = name => readFile(new URL(`../../../infra/postgres/migrations/${name}.sql`, import.meta.url), "utf8");
 const standaloneMigration = "050-standalone-inventory-assets";
+const categoryMigration = "051-electronics-inventory-categories";
 const photo = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9]).toString("base64");
 
 async function createDatabase(t, { standalone = true } = {}) {
@@ -26,7 +27,10 @@ async function createDatabase(t, { standalone = true } = {}) {
     CREATE TABLE games(id uuid PRIMARY KEY DEFAULT gen_random_uuid());
   `);
   for (const file of ["024a-inventory-items", "025-session-inventory", "043-electronics-inventory", "046-inventory-zones"]) await db.exec(await migration(file));
-  if (standalone) await db.exec(await migration(standaloneMigration));
+  if (standalone) {
+    await db.exec(await migration(standaloneMigration));
+    await db.exec(await migration(categoryMigration));
+  }
   await db.exec(`
     INSERT INTO roles(name) VALUES ('TECHNICIAN'), ('OWNER');
     INSERT INTO users(display_name,role_id) SELECT 'Team ' || name,id FROM roles;
@@ -164,6 +168,69 @@ test("equipment without a stock position immediately updates the latest open cou
   ]);
   assert.equal((await db.query("SELECT id FROM inventory_items")).rowCount, 0);
   assert.equal((await db.query("SELECT count(*)::integer AS total FROM inventory_count_entries")).rows[0].total, 1);
+});
+
+test("electronics categories are location scoped and can be assigned or cleared independently of the count", async t => {
+  const { db, pool, location, foreignLocation, zone, technician, owner } = await createDatabase(t);
+  const { rows: [count] } = await db.query(
+    `INSERT INTO inventory_counts(location_id,assignee_id,period,timezone,starts_at,due_at,reminder_hour)
+     VALUES($1,$2,'2026-01-01','Europe/Vienna','2026-01-01','2026-01-08',9) RETURNING id`, [location, technician],
+  );
+  const handlers = new Map();
+  const app = Object.fromEntries(["get", "post", "patch", "put", "delete"].map(method => [method, (path, ...routes) => {
+    handlers.set(`${method} ${path}`, routes.at(-1));
+  }]));
+  const base = "/inventory/electronics";
+  registerInventoryCounts(app, {
+    db: pool, auth() {}, locationAllowed: async (req, id) => req.user.role === "OWNER" || id === location,
+    audit: async () => {},
+  });
+  async function call(method, path, expectedStatus, { role = "TECHNICIAN", body, params, query = { locationId: location } } = {}) {
+    const response = {
+      statusCode: 200, set() {}, status(code) { this.statusCode = code; return this; },
+      json(result) { this.body = result; }, end() {},
+    };
+    await handlers.get(`${method} ${base}${path}`)(
+      { user: { role, sub: role === "OWNER" ? owner : technician }, body, params, query }, response,
+      error => { response.status(error.status || 500).json({ error: error.message }); },
+    );
+    assert.equal(response.statusCode, expectedStatus, JSON.stringify(response.body));
+    return response.body;
+  }
+  const createCategory = (name, status, locationId = location, role) =>
+    call("post", "/categories", status, { role, body: { locationId, name } });
+  assert.deepEqual((await call("get", "", 200)).categories, []);
+  const vr = await createCategory(" VR ", 201);
+  assert.equal(vr.name, "VR");
+  assert.equal((await createCategory("vr", 409)).error, "CATEGORY_ALREADY_EXISTS");
+  const cameras = await createCategory("Камеры", 201);
+  assert.equal((await createCategory("VR", 403, foreignLocation)).error, "LOCATION_FORBIDDEN");
+  assert.equal((await createCategory("VR", 403, location, "OPERATOR")).error, "FORBIDDEN");
+  assert.equal((await createCategory("VR", 404, "00000000-0000-4000-8000-000000000000", "OWNER")).error, "LOCATION_NOT_FOUND");
+  const foreign = await createCategory("VR", 201, foreignLocation, "OWNER");
+  assert.notEqual(foreign.id, vr.id);
+
+  const assetData = { locationId: location, zoneId: zone, name: "Standalone headset", expectedStorage: "Shelf 1" };
+  assert.equal((await call("post", "/assets", 400, { body: { ...assetData, categoryId: foreign.id } })).error, "CATEGORY_NOT_IN_LOCATION");
+  const asset = await call("post", "/assets", 201, { body: { ...assetData, categoryId: vr.id } });
+  assert.ok(parseInventoryQr(asset.qr_code));
+  const countEntry = async () => (await db.query(
+    "SELECT asset_id,item_name FROM inventory_count_entries WHERE count_id=$1", [count.id],
+  )).rows;
+  assert.deepEqual(await countEntry(), [{ asset_id: asset.id, item_name: assetData.name }]);
+  const board = await call("get", "", 200);
+  assert.deepEqual(board.categories.map(category => category.id).sort(), [vr.id, cameras.id].sort());
+  assert.deepEqual(board.assets.map(({ category_id, category_name }) => [category_id, category_name]), [[vr.id, "VR"]]);
+  assert.deepEqual((await call("get", "", 200, { role: "OWNER", query: { locationId: foreignLocation } })).categories, [foreign]);
+
+  const edit = (body, status) => call("patch", "/assets/:assetId", status, { params: { assetId: asset.id }, body });
+  assert.equal((await edit({ categoryId: foreign.id }, 400)).error, "CATEGORY_NOT_IN_LOCATION");
+  await edit({ categoryId: cameras.id }, 204);
+  await edit({ expectedStorage: "Shelf 2" }, 204);
+  assert.equal((await call("get", "", 200)).assets[0].category_name, "Камеры");
+  await edit({ categoryId: null }, 204);
+  assert.deepEqual((await call("get", "", 200)).assets.map(({ category_id, category_name }) => [category_id, category_name]), [[null, null]]);
+  assert.deepEqual(await countEntry(), [{ asset_id: asset.id, item_name: assetData.name }]);
 });
 
 test("inventory routes require scan before photo and support scoped, idempotent monthly QR reconciliation", async t => {

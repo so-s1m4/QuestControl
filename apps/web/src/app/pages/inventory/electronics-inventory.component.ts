@@ -6,10 +6,12 @@ import { QrScannerComponent, decodeImageQr } from "../../shared/qr-scanner.compo
 
 type Location = { id: string; name: string };
 type Zone = { id: string; name: string };
+type Category = { id: string; name: string };
 type Verdict = "ACCEPTED" | "REWORK" | "NONCOMPLIANT";
 type Asset = {
   id: string; item_name: string; expected_storage: string; qr_code?: string;
   zone_id: string | null; zone_name: string | null;
+  category_id: string | null; category_name: string | null;
   label_scanned_at: string | null; check_id: string | null; verdict: Verdict | null; explanation: string | null;
 };
 type Count = {
@@ -24,7 +26,8 @@ type Entry = {
 };
 type Schedule = { assignee_id: string | null; start_day: number; due_day: number; reminder_hour: number; enabled: boolean };
 type Inventory = {
-  assets: Asset[]; counts: Count[]; schedule: Schedule | null; assignees: { id: string; display_name: string }[];
+  assets: Asset[]; categories: Category[]; counts: Count[]; schedule: Schedule | null;
+  assignees: { id: string; display_name: string }[];
   canManageSchedule: boolean; canManageAssets: boolean;
 };
 type Check = { id: string; submitted_at: string; verdict: Verdict | null; explanation: string | null };
@@ -35,6 +38,7 @@ const dayLimit = 31;
 const maxPhotoSize = 5 * 1024 * 1024;
 const allowedPhotos = ["image/jpeg", "image/png", "image/webp"];
 const noZone = "unassigned";
+const noCategory = "uncategorized";
 
 function groupByZoneAndStorage<T extends { expected_storage: string }>(items: T[], zoneFor: (item: T) => Zone | null) {
   const zones = new Map<string, { name: string; places: Map<string, T[]> }>();
@@ -101,6 +105,9 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   readonly zones = signal<Zone[]>([]);
   readonly zonesError = signal("");
   readonly inventory = signal<Inventory | null>(null);
+  readonly categories = computed(() => this.inventory()?.categories ?? []);
+  readonly categoryFilter = signal("");
+  readonly categoryEditorOpen = signal(false);
   readonly assetId = signal("");
   readonly asset = computed(() => this.inventory()?.assets.find(entry => entry.id === this.assetId()));
   readonly detail = signal<CountDetail | null>(null);
@@ -109,7 +116,7 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     entry => entry.expected_zone_id ? { id: entry.expected_zone_id, name: entry.expected_zone_name || "Зона" } : null,
   ));
   readonly assetGroups = computed(() => groupByZoneAndStorage(
-    (this.inventory()?.assets || []).filter(asset => this.inSelectedZone(asset.zone_id)),
+    (this.inventory()?.assets || []).filter(asset => this.inSelectedZone(asset.zone_id) && this.inSelectedCategory(asset.category_id)),
     asset => asset.zone_id ? { id: asset.zone_id, name: asset.zone_name || "Зона" } : null,
   ));
   readonly progress = computed(() => this.detail()?.entries.filter(entry => entry.status !== "UNACCOUNTED").length || 0);
@@ -123,12 +130,16 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   readonly error = signal("");
   readonly dayLimit = dayLimit;
   readonly noZone = noZone;
+  readonly noCategory = noCategory;
+  categoryName = "";
   assetName = "";
   expectedStorage = "";
   assetZoneId = "";
+  assetCategoryId = "";
   editedName = "";
   editedStorage = "";
   editedZoneId = "";
+  editedCategoryId = "";
   assigneeId = "";
   startDay = 1;
   dueDay = 7;
@@ -185,6 +196,8 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
         LOCATION_FORBIDDEN: "Эта локация вам недоступна.",
         LOCATION_NOT_FOUND: "Локация больше недоступна. Выберите другую.",
         ZONE_NOT_IN_LOCATION: "Эта зона больше не относится к выбранной локации.",
+        CATEGORY_ALREADY_EXISTS: "Такая категория уже есть в этой локации.",
+        CATEGORY_NOT_IN_LOCATION: "Эта категория недоступна в выбранной локации.",
         LABEL_MISMATCH: "Этот QR принадлежит другой этикетке. Отсканируйте код выбранного предмета.",
         LABEL_CHANGED: "Этикетка изменилась. Откройте предмет заново.",
         LABEL_SCAN_REQUIRED: "Сначала отсканируйте приклеенную этикетку.",
@@ -207,13 +220,17 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   }
 
   async changeLocation(id: string, zoneId = "") {
+    if (id !== this.locationId()) this.categoryFilter.set("");
     this.locationId.set(id);
     this.zones.set([]);
     this.zonesError.set("");
     this.changeZone(zoneId);
     this.inventory.set(null);
+    this.categoryEditorOpen.set(false);
+    this.categoryName = "";
     this.assetName = "";
     this.expectedStorage = "";
+    this.assetCategoryId = "";
     this.assigneeId = "";
     this.startDay = 1;
     this.dueDay = 7;
@@ -237,6 +254,22 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   private inSelectedZone(zoneId: string | null) {
     const filter = this.zoneId();
     return !filter || filter === (zoneId || noZone);
+  }
+
+  changeCategoryFilter(id: string) {
+    this.categoryFilter.set(id);
+    const selected = this.asset();
+    if (selected && !this.inSelectedCategory(selected.category_id)) this.selectAsset("");
+  }
+
+  private inSelectedCategory(categoryId: string | null) {
+    const filter = this.categoryFilter();
+    return !filter || filter === (categoryId ?? noCategory);
+  }
+
+  private revealAssetInFilters(zoneId: string | null, categoryId: string | null) {
+    if (!this.inSelectedZone(zoneId)) this.changeZone(zoneId || noZone);
+    if (!this.inSelectedCategory(categoryId)) this.changeCategoryFilter(categoryId ?? noCategory);
   }
 
   private async load(location: string, withSettings = false) {
@@ -280,19 +313,39 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     this.enabled = schedule.enabled;
   }
 
+  createCategory() {
+    const location = this.locationId();
+    const name = this.categoryName.trim();
+    if (!location || !name) return;
+    void this.request(async () => {
+      const category = await firstValueFrom(this.http.post<Category>(`${api}/categories`, { locationId: location, name }));
+      if (!this.active || this.locationId() !== location) return;
+      this.inventory.update(data => data && {
+        ...data,
+        categories: [...(data.categories ?? []).filter(item => item.id !== category.id), category]
+          .sort((a, b) => a.name.localeCompare(b.name, "ru")),
+      });
+      this.assetCategoryId = category.id;
+      this.categoryName = "";
+      this.categoryEditorOpen.set(false);
+      this.notice.set("Категория добавлена.");
+    }, "Не удалось добавить категорию.");
+  }
+
   createAsset() {
     const location = this.locationId();
     const name = this.assetName.trim();
     const expectedStorage = this.expectedStorage.trim();
     if (!location || !name || !expectedStorage) return;
     const zoneId = this.zonesError() ? null : this.assetZoneId || null;
+    const categoryId = this.assetCategoryId || null;
     void this.request(async () => {
       const asset = await firstValueFrom(this.http.post<{ id: string }>(`${api}/assets`, {
-        locationId: location, name, expectedStorage, zoneId,
+        locationId: location, name, expectedStorage, zoneId, ...(categoryId ? { categoryId } : {}),
       }));
       await Promise.all([this.load(location), this.refreshOpenCount(location)]);
       if (!this.active || this.locationId() !== location) return;
-      if (!this.inSelectedZone(zoneId)) this.changeZone(zoneId || noZone);
+      this.revealAssetInFilters(zoneId, categoryId);
       this.assetName = "";
       this.expectedStorage = "";
       this.selectAsset(asset.id);
@@ -305,6 +358,7 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     this.editedName = this.asset()?.item_name || "";
     this.editedStorage = this.asset()?.expected_storage || "";
     this.editedZoneId = this.asset()?.zone_id || "";
+    this.editedCategoryId = this.asset()?.category_id || "";
     this.selectedChecks.set(null);
     this.revokeEvidence();
   }
@@ -316,10 +370,13 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     if (!name || !expectedStorage) return;
     void this.request(async () => {
       const zoneId = this.editedZoneId || null;
-      await firstValueFrom(this.http.patch(`${api}/assets/${asset.id}`, { name, expectedStorage, zoneId }));
+      const categoryId = this.editedCategoryId || null;
+      await firstValueFrom(this.http.patch(`${api}/assets/${asset.id}`, {
+        name, expectedStorage, zoneId, ...(categoryId !== (asset.category_id ?? null) ? { categoryId } : {}),
+      }));
       await this.load(location);
       if (!this.active || this.locationId() !== location) return;
-      if (!this.inSelectedZone(zoneId)) this.changeZone(zoneId || noZone);
+      this.revealAssetInFilters(zoneId, categoryId);
       this.notice.set("Данные техники обновлены.");
     }, "Не удалось сохранить данные техники.");
   }

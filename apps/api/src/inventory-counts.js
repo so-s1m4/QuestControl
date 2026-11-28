@@ -8,15 +8,16 @@ export function parseInventoryQr(value) {
 const id = z.string().uuid();
 const storage = z.string().trim().min(1).max(250);
 const assetName = z.string().trim().min(1).max(120).refine(value => !value.includes("\0"));
+const categoryInput = z.object({ locationId: id, name: z.string().trim().min(1).max(80).refine(value => !value.includes("\0")) });
 const imageLimit = 5 * 1024 * 1024;
 const verdicts = ["ACCEPTED", "REWORK", "NONCOMPLIANT"];
-const assetStorageFields = { expectedStorage: storage, zoneId: id.nullable().optional() };
+const assetStorageFields = { expectedStorage: storage, zoneId: id.nullable().optional(), categoryId: id.nullable().optional() };
 const assetInput = z.union([
   z.object({ locationId: id, name: assetName, ...assetStorageFields }),
   z.object({ itemId: id, ...assetStorageFields }),
 ]);
 const editAssetInput = z.object({ name: assetName, ...assetStorageFields }).partial()
-  .refine(value => value.name !== undefined || value.expectedStorage !== undefined || value.zoneId !== undefined);
+  .refine(value => Object.keys(value).length > 0);
 const scanInput = z.object({ code: z.string().max(100) });
 const photoInput = z.object({
   mimeType: z.enum(["image/jpeg", "image/png", "image/webp"]),
@@ -108,6 +109,20 @@ async function checkInventoryZone(client, locationId, zoneId) {
   const { rows: [zone] } = await client.query("SELECT name FROM rooms WHERE id=$1 AND location_id=$2 FOR SHARE", [zoneId, locationId]);
   if (!zone) fail(400, "ZONE_NOT_IN_LOCATION");
   return zone.name;
+}
+
+async function requireAssetLocation(client, req, access, locationId) {
+  if (!await access(req, locationId, client)) fail(403, "LOCATION_FORBIDDEN");
+  const location = await client.query("SELECT 1 FROM locations WHERE id=$1 FOR KEY SHARE", [locationId]);
+  if (!location.rowCount) fail(404, "LOCATION_NOT_FOUND");
+}
+
+async function checkInventoryCategory(client, locationId, categoryId) {
+  if (categoryId == null) return;
+  const { rows } = await client.query(
+    "SELECT id FROM inventory_asset_categories WHERE id=$1 AND location_id=$2 FOR KEY SHARE", [categoryId, locationId],
+  );
+  if (!rows.length) fail(400, "CATEGORY_NOT_IN_LOCATION");
 }
 
 async function scopedAsset(client, req, access, assetId, lock = false) {
@@ -236,17 +251,19 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
     const locationId = id.parse(req.query.locationId);
     if (!await locationAllowed(req, locationId)) fail(403, "LOCATION_FORBIDDEN");
     const management = managers.includes(req.user.role);
-    const [assets, counts, schedules, assignees] = await Promise.all([
+    const [assets, categories, counts, schedules, assignees] = await Promise.all([
       db.query(`SELECT a.id,a.item_id,a.name AS item_name,a.expected_storage,a.qr_token,a.label_scanned_at,
-        z.id AS zone_id,z.name AS zone_name,
+        z.id AS zone_id,z.name AS zone_name,ca.id AS category_id,ca.name AS category_name,
         ch.id AS check_id,ch.verdict,ch.explanation,ch.submitted_at,ch.evaluated_at
         FROM inventory_assets a
         LEFT JOIN rooms z ON z.id=a.zone_id AND z.location_id=a.location_id
+        LEFT JOIN inventory_asset_categories ca ON ca.id=a.category_id AND ca.location_id=a.location_id
         LEFT JOIN LATERAL (SELECT ch.id,ch.verdict,ch.explanation,ch.submitted_at,ch.evaluated_at
           FROM inventory_asset_checks ch WHERE ch.asset_id=a.id AND ch.qr_token=a.qr_token
           ORDER BY ch.submitted_at DESC,ch.id DESC LIMIT 1) ch ON true
         WHERE a.location_id=$1 AND a.retired_at IS NULL
         ORDER BY lower(z.name) NULLS LAST,lower(a.expected_storage),lower(a.name),a.created_at`, [locationId]),
+      db.query("SELECT id,name FROM inventory_asset_categories WHERE location_id=$1 ORDER BY lower(name),id", [locationId]),
       db.query(`SELECT c.id,c.assignee_id,u.display_name AS assignee_name,c.period::text,c.due_at,c.completed_at,c.timezone,
           count(e.asset_id)::integer AS item_count,count(e.asset_id) FILTER (WHERE e.status<>'UNACCOUNTED')::integer AS checked_count
         FROM inventory_counts c LEFT JOIN inventory_count_entries e ON e.count_id=c.id LEFT JOIN users u ON u.id=c.assignee_id
@@ -263,9 +280,26 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       assets: assets.rows.map(({ qr_token, ...asset }) => ({
         ...asset, ...(manageAssets(req.user.role) ? { qr_code: `qc-inventory:${qr_token}` } : {}),
       })),
-      counts: counts.rows, schedule: schedules.rows[0] || null, assignees: assignees.rows,
+      categories: categories.rows, counts: counts.rows, schedule: schedules.rows[0] || null, assignees: assignees.rows,
       canManageSchedule: management, canManageAssets: manageAssets(req.user.role),
     });
+  }));
+
+  app.post("/inventory/electronics/categories", auth, use(async (req, res) => {
+    if (!manageAssets(req.user.role)) fail(403, "FORBIDDEN");
+    const { locationId, name } = categoryInput.parse(req.body);
+    const category = await inTransaction(db, async client => {
+      await requireAssetLocation(client, req, locationAllowed, locationId);
+      const { rows: [row] } = await client.query(
+        `INSERT INTO inventory_asset_categories(location_id,name) VALUES($1,$2)
+         ON CONFLICT (location_id, lower(name)) DO NOTHING RETURNING id,name`,
+        [locationId, name],
+      );
+      if (!row) fail(409, "CATEGORY_ALREADY_EXISTS");
+      return row;
+    });
+    await audit(req, "inventory.asset.category.create", "inventory_asset_category", category.id, null, { locationId, name: category.name });
+    res.status(201).json(category);
   }));
 
   app.post("/inventory/electronics/assets", auth, use(async (req, res) => {
@@ -277,14 +311,13 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
         'SELECT location_id AS "locationId",name FROM inventory_items WHERE id=$1 AND is_active FOR SHARE', [input.itemId],
       )).rows[0] : input;
       if (!identity) fail(404, "ITEM_NOT_FOUND");
-      if (!await locationAllowed(req, identity.locationId, client)) fail(403, "LOCATION_FORBIDDEN");
-      const location = await client.query("SELECT 1 FROM locations WHERE id=$1 FOR KEY SHARE", [identity.locationId]);
-      if (!location.rowCount) fail(404, "LOCATION_NOT_FOUND");
+      await requireAssetLocation(client, req, locationAllowed, identity.locationId);
       const zoneName = await checkInventoryZone(client, identity.locationId, input.zoneId);
+      await checkInventoryCategory(client, identity.locationId, input.categoryId);
       const { rows: [row] } = await client.query(
-        `INSERT INTO inventory_assets(location_id,name,expected_storage,created_by,zone_id)
-         VALUES($1,$2,$3,$4,$5) RETURNING id,location_id,name,expected_storage,qr_token,zone_id`,
-        [identity.locationId, identity.name, input.expectedStorage, req.user.sub, input.zoneId ?? null],
+        `INSERT INTO inventory_assets(location_id,name,expected_storage,created_by,zone_id,category_id)
+         VALUES($1,$2,$3,$4,$5,$6) RETURNING id,location_id,name,expected_storage,qr_token,zone_id,category_id`,
+        [identity.locationId, identity.name, input.expectedStorage, req.user.sub, input.zoneId ?? null, input.categoryId ?? null],
       );
       await client.query(
         `WITH latest_open AS (
@@ -298,28 +331,30 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       return row;
     });
     await audit(req, "inventory.asset.create", "inventory_asset", asset.id, null,
-      { locationId: asset.location_id, name: asset.name, expectedStorage: asset.expected_storage, zoneId: asset.zone_id });
+      { locationId: asset.location_id, name: asset.name, expectedStorage: asset.expected_storage, zoneId: asset.zone_id, categoryId: asset.category_id });
     res.status(201).json({ id: asset.id, qr_code: `qc-inventory:${asset.qr_token}` });
   }));
 
   app.patch("/inventory/electronics/assets/:assetId", auth, use(async (req, res) => {
     if (!manageAssets(req.user.role)) fail(403, "FORBIDDEN");
     const asset = await scopedAsset(db, req, locationAllowed, id.parse(req.params.assetId));
-    const { name, expectedStorage, zoneId } = editAssetInput.parse(req.body);
+    const { name, expectedStorage, zoneId, categoryId } = editAssetInput.parse(req.body);
     const updated = await inTransaction(db, async client => {
       await checkInventoryZone(client, asset.location_id, zoneId);
+      await checkInventoryCategory(client, asset.location_id, categoryId);
       const { rows: [row] } = await client.query(
         `UPDATE inventory_assets SET name=COALESCE($2,name),expected_storage=COALESCE($3,expected_storage),
-           zone_id=CASE WHEN $4::boolean THEN $5::uuid ELSE zone_id END
-         WHERE id=$1 AND retired_at IS NULL RETURNING name,expected_storage,zone_id`,
-        [asset.id, name, expectedStorage, zoneId !== undefined, zoneId ?? null],
+           zone_id=CASE WHEN $4::boolean THEN $5::uuid ELSE zone_id END,
+           category_id=CASE WHEN $6::boolean THEN $7::uuid ELSE category_id END
+         WHERE id=$1 AND retired_at IS NULL RETURNING name,expected_storage,zone_id,category_id`,
+        [asset.id, name, expectedStorage, zoneId !== undefined, zoneId ?? null, categoryId !== undefined, categoryId ?? null],
       );
       if (!row) fail(404, "ASSET_NOT_FOUND");
       return row;
     });
     await audit(req, "inventory.asset.storage", "inventory_asset", asset.id,
-      { name: asset.name, expectedStorage: asset.expected_storage, zoneId: asset.zone_id },
-      { name: updated.name, expectedStorage: updated.expected_storage, zoneId: updated.zone_id });
+      { name: asset.name, expectedStorage: asset.expected_storage, zoneId: asset.zone_id, categoryId: asset.category_id },
+      { name: updated.name, expectedStorage: updated.expected_storage, zoneId: updated.zone_id, categoryId: updated.category_id });
     res.status(204).end();
   }));
 
