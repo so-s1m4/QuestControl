@@ -39,11 +39,11 @@ export class LocationScopeService {
       next: locations => {
         if (this.account !== account) return;
         this.available.set(locations);
-        const stored = sessionStorage.getItem(this.storageKey());
-        const preferred = this.requestedLocation() ?? stored;
+        const requested = this.requestedLocation();
+        const preferred = requested && this.canSelect(requested) ? requested : this.storedLocation();
         const defaultId = locations.length === 1 ? locations[0].id : "";
-        this.current.set(preferred != null && this.canSelect(preferred) ? preferred : defaultId);
-        this.adoptLink();
+        if (preferred !== null && this.canSelect(preferred)) this.remember(preferred);
+        else this.current.set(defaultId);
         this.initialized.set(true);
       },
       error: () => {
@@ -92,8 +92,24 @@ export class LocationScopeService {
 
   private storageKey() { return `questcontrol.location.${this.account}`; }
 
+  private storedLocation() {
+    const key = this.storageKey();
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved !== null) return saved;
+    } catch { /* Use session storage if persistent storage is unavailable. */ }
+    try { return sessionStorage.getItem(key); }
+    catch { return null; }
+  }
+
   private remember(id: string) {
     this.current.set(id);
-    if (this.account) sessionStorage.setItem(this.storageKey(), id);
+    if (!this.account) return;
+    const key = this.storageKey();
+    try { localStorage.setItem(key, id); }
+    catch {
+      try { sessionStorage.setItem(key, id); }
+      catch { /* Keep the in-memory selection if storage is unavailable. */ }
+    }
   }
 }
