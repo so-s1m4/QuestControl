@@ -498,34 +498,6 @@ html.dark-theme body.management-shell .mobile-account-actions {
   border-color: #303030;
 }
 
-/* AI dataset has its own full-width workspace instead of the usual section wrapper. */
-html.dark-theme body.management-shell .ai-page {
-  color: #e8edf6 !important;
-}
-html.dark-theme body.management-shell .ai-page :is(.page-header h2,.stat-num,.panel-section h3,.sample-id,.checkbox-label) {
-  color: #edf2fa !important;
-}
-html.dark-theme body.management-shell .ai-page :is(.stat-card,.panel-section,.editor-panel,.sample-actions-bar) {
-  border-color: #293548 !important;
-  background-color: #151d2a !important;
-  background-image: none !important;
-  box-shadow: 0 8px 28px #00000026 !important;
-}
-html.dark-theme body.management-shell .ai-page :is(.queue-toolbar,.sample-list,.sample-card,.queue-tabs button) {
-  border-color: #2b374a !important;
-  background-color: #101824 !important;
-  background-image: none !important;
-  color: #cbd5e1 !important;
-}
-html.dark-theme body.management-shell .ai-page :is(.sample-card:hover,.sample-card.selected) {
-  background: #202a3c !important;
-}
-html.dark-theme body.management-shell .ai-page :is(input,select,textarea) {
-  border-color: #344156 !important;
-  background: #111927 !important;
-  color: #e6ebf4 !important;
-}
-
 /* Premium graphite skin for the authenticated workspace. */
 html.dark-theme body.management-shell app-root > .desktop-nav {
   border-right: 1px solid #242424 !important;
@@ -706,29 +678,6 @@ html.dark-theme body.management-shell .time-dialog .cancel {
   color: #9a9a96 !important;
 }
 
-html.dark-theme body.management-shell .ai-page,
-html.dark-theme body.management-shell .ai-page :is(.sample-list,.editor-panel) { background: #080808 !important; }
-html.dark-theme body.management-shell .ai-page :is(.stat-card,.panel-section,.editor-panel,.sample-actions-bar) {
-  border-color: #303030 !important;
-  background: #151515 !important;
-  box-shadow: inset 0 1px #ffffff07,0 12px 30px #0005 !important;
-}
-html.dark-theme body.management-shell .ai-page :is(.queue-toolbar,.sample-list,.sample-card,.queue-tabs button) {
-  border-color: #2d2d2d !important;
-  background: #0e0e0e !important;
-  color: #c9c9c5 !important;
-}
-html.dark-theme body.management-shell .ai-page :is(input,select,textarea) {
-  border-color: #383838 !important;
-  background: #0c0c0c !important;
-  color: #e7e7e3 !important;
-}
-html.dark-theme body.management-shell .ai-page button:not(:disabled) {
-  border-color: #393939 !important;
-  background: #1b1b1b !important;
-  color: #d5d5d1 !important;
-}
-
 html.dark-theme body.management-shell .modal-backdrop {
   background: #000000b8 !important;
   backdrop-filter: blur(9px) !important;
@@ -815,21 +764,6 @@ html.dark-theme body.management-shell app-camera-overlay .collapsed-bar .camera-
 }
 html.dark-theme body.management-shell app-camera-overlay .collapsed-bar strong { color: #eeeeeb !important; }
 html.dark-theme body.management-shell app-camera-overlay .expand-arrow { color: #a9a9a5 !important; }
-
-html.dark-theme body.management-shell .ai-page :is(.queue-editor-split,.canvas-area,.no-selection) {
-  border-color: #2c2c2c !important;
-  background: #101010 !important;
-}
-html.dark-theme body.management-shell .ai-page .sample-list { border-color: #2c2c2c !important; }
-html.dark-theme body.management-shell .ai-page .sample-card.selected {
-  border-left-color: #c7c7c2 !important;
-  background: #252525 !important;
-}
-html.dark-theme body.management-shell .ai-page .queue-tabs button.active {
-  border-color: #666 !important;
-  background: #292929 !important;
-  color: #f0f0ed !important;
-}
 
 html.dark-theme body.management-shell main:not(.checkin-page) > section .selection-step.ready > span,
 html.dark-theme body.management-shell main:not(.checkin-page) > section .location-picker > span {

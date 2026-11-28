@@ -1,6 +1,5 @@
 import http from "node:http";
 import https from "node:https";
-import { EventEmitter } from "node:events";
 import net from "node:net";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -21,27 +20,23 @@ import { TelegramBot, escapeTelegramHtml, renderTelegramTemplate } from "./teleg
 import { TuyaCloud } from "./tuya.js";
 import { TuyaMessageConsumer } from "./tuya-messages.js";
 import { TuyaWebRTCManager } from "./tuya-webrtc.js";
-import { CameraFrameProvider } from "./camera-frame-provider.js";
-import { LocalVisionService } from "./local-vision-service.js";
-import { CameraEventEngine } from "./camera-event-engine.js";
-import { HeadsetTrackingEngine } from "./headset-tracking-engine.js";
-import { ActivityIntelligenceEngine } from "./activity-intelligence-engine.js";
-import { CameraVisionController } from "./camera-vision-controller.js";
-import { CameraAIAgent } from "./camera-ai-agent.js";
+import { CameraPresetController } from "./camera-preset-controller.js";
 import { runMigrations } from "./migrator.js";
 import { documentWorkTime } from "./document-work-time.js";
+import { createQuestControlAi, getQuestControlAiModels, questControlAiSelection } from "./ai-router-client.js";
+import { registerComplianceAudits } from "./compliance-audits.js";
+import { createAuditReportRenderer } from "./compliance-audit-reports.js";
+import { registerInventoryCounts } from "./inventory-counts.js";
 import { recordSessionWorkTime } from "./session-work-time.js";
 import { CheckinOutbox, matchesSubmittedParticipant } from "./checkin-outbox.js";
 import { findPaginatedCheckinRecord, checkinVisitFromBooking, resolveCheckinBooking } from "./checkin-reservations.js";
-import { startAiWorkerSyncSupervisor } from "./ai-worker-supervisor.js";
+import { normalizeTimeToGrowBookings, TIME_TO_GROW_MAX_GUESTS as CHECKIN_MAX_TOTAL_GUESTS } from "./time-to-grow-bookings.js";
 import {
   createCheckinToken,
   createExtraGuestAuthorization,
   readCheckinToken,
   readExtraGuestAuthorization,
 } from "./checkin-links.js";
-
-const DEV_SECRET_FALLBACK = "development-internal-ai-secret-key-32chars-min";
 
 const env = z.object({
   PORT: z.coerce.number().default(3000),
@@ -78,7 +73,6 @@ const env = z.object({
     }
   }),
   GO2RTC_BASE_URL: z.string().url().default("http://127.0.0.1:1984"),
-  AI_SERVICE_URL: z.string().url().default("http://127.0.0.1:8088"),
   TIME_TO_GROW_BASE_URL: z.string().url().default("https://api.time-to-grow.com"),
   TIME_TO_GROW_CLUB_ID: z.string().optional(),
   TIME_TO_GROW_VIENNA_CLUB_ID: z.string().default("01js42s5vwvwrx3fme9zvgdj1v"),
@@ -91,21 +85,6 @@ const env = z.object({
   TELEGRAM_BOT_TOKEN: z.string().regex(/^\d+:[A-Za-z0-9_-]{30,}$/).optional(),
   TELEGRAM_BOT_USERNAME: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{4,31}$/).optional(),
   DOCUMENT_RUNNER_URL: z.string().url().default("http://document-runner:8080"),
-  INTERNAL_API_SECRET: z
-    .string()
-    .min(16)
-    .refine((val) => val !== "internal-ai-service-secret" || process.env.NODE_ENV !== "production", {
-      message: "INTERNAL_API_SECRET cannot be the default insecure value in production",
-    })
-    .refine((val) => val !== DEV_SECRET_FALLBACK || process.env.NODE_ENV !== "production", {
-      message: "INTERNAL_API_SECRET cannot use development fallback in production",
-    })
-    .default(() => {
-      if (process.env.NODE_ENV === "production") {
-        throw new Error("INTERNAL_API_SECRET must be explicitly set in production");
-      }
-      return DEV_SECRET_FALLBACK;
-    }),
 }).parse(process.env);
 
 const db = new pg.Pool({ connectionString: env.DATABASE_URL, max: 10 });
@@ -126,9 +105,9 @@ const app = express();
 let telegramBot;
 const isOwner = (req) => req.user?.role === "OWNER";
 const canConfigureCameras = (req) => ["OWNER","ADMIN"].includes(req.user?.role);
-async function locationAllowed(req, locationId) {
+async function locationAllowed(req, locationId, database = db) {
   if (isOwner(req)) return true;
-  return Boolean((await db.query("SELECT 1 FROM user_locations WHERE user_id=$1 AND location_id=$2", [req.user.sub, locationId])).rowCount);
+  return Boolean((await database.query("SELECT 1 FROM user_locations WHERE user_id=$1 AND location_id=$2", [req.user.sub, locationId])).rowCount);
 }
 async function cameraAllowed(req, cameraId) {
   if (isOwner(req)) return true;
@@ -151,167 +130,7 @@ app.use(rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true, legacyH
 const server = http.createServer(app);
 const vrVncServer = new WebSocketServer({ noServer:true });
 const io = new Server(server, { path: "/socket.io", cors: { origin: env.CORS_ORIGIN.split(","), credentials: true }, maxHttpBufferSize: 1e6 });
-const cameraFrameProvider = new CameraFrameProvider();
-const localVisionService = new LocalVisionService({ baseUrl: env.AI_SERVICE_URL, internalSecret: env.INTERNAL_API_SECRET });
-async function syncAiWorkersSafe() {
-  try {
-    const { rows } = await db.query(
-      `SELECT c.*, COALESCE(c.location_id, r.location_id) AS location_id,
-        capture.id AS capture_session_id,
-        COALESCE(capture.auto_capture_enabled, false) AS auto_capture_enabled,
-        COALESCE(capture.capture_interval_sec, 12) AS capture_interval_sec,
-        COALESCE((
-          SELECT jsonb_object_agg(s.action_type, jsonb_build_object('enabled', s.enabled, 'config', s.config))
-          FROM activity_settings s WHERE s.room_id = c.room_id
-        ), '{}'::jsonb) AS activity_settings
-       FROM cameras c
-       LEFT JOIN rooms r ON r.id = c.room_id
-       LEFT JOIN LATERAL (
-         SELECT id, auto_capture_enabled, capture_interval_sec
-         FROM ai_capture_sessions
-         WHERE camera_id=c.id AND room_id=c.room_id AND status='ACTIVE'
-         ORDER BY created_at DESC LIMIT 1
-       ) capture ON true
-       WHERE c.ai_enabled = true`
-    );
-    await localVisionService.syncWorkers(rows);
-  } catch (err) {
-    console.warn("AI worker sync warning:", err.message);
-  }
-}
-const cameraEventEngine = new CameraEventEngine({
-  db,
-  io,
-  // Camera transport retries must not repeatedly notify the operator while a
-  // Tuya stream is reconnecting. The first sustained outage is still sent.
-  cameraOfflineNotificationCooldownMs: 30 * 60 * 1000,
-  onNotification: async (type, data) => {
-    try {
-      let photoBuffer = null;
-      let clipBuffer = null;
-
-      if (data?.cameraId) {
-        if (type === "UNUSUAL_ACTIVITY") {
-          clipBuffer = await localVisionService.getRecentClip(data.cameraId, 10).catch(() => null);
-        }
-        const frame = cameraFrameProvider.getLatestFrame(data.cameraId) ||
-          await localVisionService.getLatestFrame(data.cameraId).catch(() => null);
-        if (frame?.buffer) {
-          photoBuffer = frame.buffer;
-        }
-      }
-
-      if (type === "ROOM_EMPTY") {
-        await sendTelegramImportantLog("roomEmpty", "Комната освободилась", [
-          ["Камера", data.cameraId],
-          ["Комната", data.roomId || "—"],
-          ["Статус", "Все игроки вышли"],
-        ], { photoBuffer });
-      } else if (type === "UNUSUAL_ACTIVITY") {
-        await sendTelegramImportantLog("unusualActivity", "Необычная активность в квесте", [
-          ["Камера", data.cameraId],
-          ["Событие", data.description || "Аномалия"],
-        ], { photoBuffer, clipBuffer });
-      } else if (type === "CAMERA_OFFLINE") {
-        await sendTelegramImportantLog("cameraOffline", "Потерян видеопоток камеры", [
-          ["Камера", data.cameraId],
-          ["Статус", "OFFLINE (последний кадр)"],
-        ], { photoBuffer });
-      }
-    } catch (err) {
-      console.error("Failed to send Telegram AI notification:", err.message);
-    }
-  },
-});
-const headsetTrackingEngine = new HeadsetTrackingEngine({
-  db,
-  io,
-  onNotification: async (type, data) => {
-    try {
-      let photoBuffer = null;
-      if (data?.imageBuffer || data?.frameBuffer) {
-        const rawBuffer = data.imageBuffer || data.frameBuffer;
-        const zones = data.zones || (data.cameraId ? headsetTrackingEngine.getZones(data.cameraId, data.preset) : []);
-        photoBuffer = await localVisionService.annotateHeadsets({
-          imageBuffer: rawBuffer,
-          headsets: data.detectedHeadsets || [],
-          zones,
-          notOnBaseCount: data.notOnBaseCount ?? 0,
-          onChargingBaseCount: data.onChargingBaseCount ?? 0,
-          cameraName: data.cameraName || "Камера",
-          preset: data.preset || "default",
-          timestamp: data.time || new Date().toLocaleTimeString("ru-RU"),
-        }).catch(() => rawBuffer);
-      } else if (data?.cameraId) {
-        const frame = cameraFrameProvider.getLatestFrame(data.cameraId) ||
-          await localVisionService.getLatestFrame(data.cameraId).catch(() => null);
-        if (frame?.buffer) {
-          const rawBuffer = frame.buffer;
-          const zones = headsetTrackingEngine.getZones(data.cameraId, data.preset);
-          photoBuffer = await localVisionService.annotateHeadsets({
-            imageBuffer: rawBuffer,
-            headsets: data.detectedHeadsets || [],
-            zones,
-            notOnBaseCount: data.notOnBaseCount ?? 0,
-            onChargingBaseCount: data.onChargingBaseCount ?? 0,
-            cameraName: data.cameraName || "Камера",
-            preset: data.preset || "default",
-            timestamp: data.time || new Date().toLocaleTimeString("ru-RU"),
-          }).catch(() => rawBuffer);
-        }
-      }
-
-      if (type === "HEADSET_NOT_ON_BASE") {
-        await sendTelegramImportantLog("headsetNotOnBase", "⚠️ VR-шлем не на базе и не на человеке", [
-          ["Ожидается шлемов", data.expectedHeadsetCount ? String(data.expectedHeadsetCount) : "—"],
-          ["Всего не на базе", String(data.notOnBaseCount ?? 0)],
-          ["На людях", String(data.wornHeadsetCount ?? 0)],
-          ["В рабочих квадратах", Array.isArray(data.notOnBaseHeadsets) && data.notOnBaseHeadsets.length ? data.notOnBaseHeadsets.join(", ") : "—"],
-          ["Вне зон", String(data.outsideZoneCount ?? 0)],
-          ["На зарядной базе", String(data.onChargingBaseCount ?? 0)],
-          ["Отсутствует на базе", String(data.missingFromBaseCount ?? 0)],
-          ["Не локализовано", String(data.unlocatedCount ?? 0)],
-          ["Камера", data.cameraName || data.cameraId],
-          ["Ракурс", data.preset || "—"],
-          ["Время", data.time || new Date().toLocaleTimeString("ru-RU")],
-        ], { photoBuffer });
-      } else if (type === "HEADSET_ALL_ON_BASE") {
-        await sendTelegramImportantLog("headsetAllOnBase", "✅ Все VR-шлемы на базе (CHARGING_BASE)", [
-          ["Камера", data.cameraName || data.cameraId],
-          ["Ожидалось шлемов", data.expectedHeadsetCount ? String(data.expectedHeadsetCount) : "—"],
-          ["На зарядной базе", String(data.onChargingBaseCount ?? 0)],
-          ["Ракурс", data.preset || "—"],
-          ["Время", data.time || new Date().toLocaleTimeString("ru-RU")],
-        ]);
-      }
-    } catch (err) {
-      console.error("Failed to send Telegram VR notification:", err.message);
-    }
-  },
-});
-const activityIntelligenceEngine = new ActivityIntelligenceEngine({
-  db,
-  io,
-  visionService: localVisionService,
-  telegramBot,
-  sendTelegramAlertFn: sendTelegramImportantLog,
-});
-const cameraVisionController = new CameraVisionController({
-  tuya,
-  db,
-  frameProvider: cameraFrameProvider,
-  visionService: localVisionService,
-  eventEngine: cameraEventEngine,
-  headsetEngine: headsetTrackingEngine,
-  activityEngine: activityIntelligenceEngine,
-});
-const cameraAIAgent = new CameraAIAgent({
-  db,
-  eventEngine: cameraEventEngine,
-  frameProvider: cameraFrameProvider,
-  visionService: localVisionService,
-  visionController: cameraVisionController,
-});
+const cameraPresets = new CameraPresetController({ tuya, db });
 const key = (v) => new TextEncoder().encode(v);
 const settingsKey=crypto.createHash("sha256").update(env.JWT_ACCESS_SECRET,"utf8").digest();
 function encryptSetting(value){
@@ -383,12 +202,10 @@ const telegramImportantLogEvents = [
   "sessionCancelled",
   "bookingConfirmed",
   "checkinCompleted",
-  "roomEmpty",
-  "unusualActivity",
-  "cameraOffline",
-  "headsetNotOnBase",
-  "headsetAllOnBase",
 ];
+const configuredImportantEvents = (saved, defaults) => Object.fromEntries(
+  telegramImportantLogEvents.map(event => [event, saved?.[event] ?? defaults[event]])
+);
 const defaultWebhookSettings = {
   enabled: false,
   url: "",
@@ -401,7 +218,7 @@ async function webhookSettings() {
   const row = (await db.query("SELECT encrypted_value FROM app_settings WHERE key='outbound_webhook'")).rows[0];
   try {
     const saved = decryptSetting(row?.encrypted_value) || {};
-    webhookSettingsCache = { ...defaultWebhookSettings, ...saved, events: { ...defaultWebhookSettings.events, ...(saved.events || {}) } };
+    webhookSettingsCache = { ...defaultWebhookSettings, ...saved, events: configuredImportantEvents(saved.events, defaultWebhookSettings.events) };
   } catch { webhookSettingsCache = structuredClone(defaultWebhookSettings); }
   return webhookSettingsCache;
 }
@@ -430,11 +247,6 @@ const defaultTelegramImportantLogSettings = {
     sessionCancelled: true,
     bookingConfirmed: true,
     checkinCompleted: true,
-    roomEmpty: true,
-    unusualActivity: true,
-    cameraOffline: true,
-    headsetNotOnBase: true,
-    headsetAllOnBase: true,
   },
 };
 const telegramImportantLogSettingsInput = z.object({
@@ -447,11 +259,11 @@ async function telegramImportantLogSettings() {
   const row = (await db.query("SELECT encrypted_value FROM app_settings WHERE key='telegram_important_logs'")).rows[0];
   try {
     const saved = decryptSetting(row?.encrypted_value) || {};
-    telegramImportantLogSettingsCache = { ...defaultTelegramImportantLogSettings, ...saved, events: { ...defaultTelegramImportantLogSettings.events, ...(saved.events || {}) } };
+    telegramImportantLogSettingsCache = { ...defaultTelegramImportantLogSettings, ...saved, events: configuredImportantEvents(saved.events, defaultTelegramImportantLogSettings.events) };
   } catch { telegramImportantLogSettingsCache = structuredClone(defaultTelegramImportantLogSettings); }
   return telegramImportantLogSettingsCache;
 }
-async function sendTelegramImportantLog(event, title, rows = [], { photoBuffer = null, clipBuffer = null } = {}) {
+async function sendTelegramImportantLog(event, title, rows = []) {
   void sendOutboundWebhook(event, title, rows);
   if (!telegramBot?.enabled) return;
   const settings = await telegramImportantLogSettings();
@@ -464,13 +276,7 @@ async function sendTelegramImportantLog(event, title, rows = [], { photoBuffer =
   const caption = `<b>🔔 ${escapeTelegramHtml(title)}</b>${details ? `\n\n${details}` : ""}`;
 
   try {
-    if (clipBuffer) {
-      await telegramBot.sendAnimation(recipient.chat_id, clipBuffer, caption);
-    } else if (photoBuffer) {
-      await telegramBot.sendPhoto(recipient.chat_id, photoBuffer, caption);
-    } else {
-      await telegramBot.sendMessage(recipient.chat_id, caption);
-    }
+    await telegramBot.sendMessage(recipient.chat_id, caption);
   } catch (error) {
     console.error("Telegram important log notification failed", { event, userId: settings.recipientUserId, error: error.message });
   }
@@ -528,157 +334,12 @@ async function sendTelegramBookingNotification(booking, templateName, keyPrefix)
     } catch (error) { console.error("Telegram booking notification failed", { bookingId: booking.id, userId: recipient.user_id, error: error.message }); }
   }
 }
-async function sendCameraMediaToTelegram(chatId, camera, isClip) {
-  const state = cameraEventEngine.getState(camera.id);
-  const peopleCount = state?.peopleCount ?? 0;
-  const occupied = state?.occupied ? "Да" : "Нет";
-  const timeStr = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  const roomTitle = camera.room_name || camera.name || "Камера";
-
-  if (isClip) {
-    const clipBuffer = await localVisionService.getRecentClip(camera.id, 10).catch(() => null);
-    if (clipBuffer) {
-      const caption = `<b>🎬 Клип: ${escapeTelegramHtml(roomTitle)}</b>\nЛокация: ${escapeTelegramHtml(camera.location_name || "—")}\nЛюдей: <b>${peopleCount}</b> | Занято: <b>${occupied}</b>\nВремя: <code>${timeStr}</code>`;
-      await telegramBot.sendAnimation(chatId, clipBuffer, caption);
-      return true;
-    }
-  }
-
-  const frame = cameraFrameProvider.getLatestFrame(camera.id) ||
-    await localVisionService.getLatestFrame(camera.id).catch(() => null);
-
-  if (frame?.buffer) {
-    const caption = `<b>📸 Снимок: ${escapeTelegramHtml(roomTitle)}</b>\nЛокация: ${escapeTelegramHtml(camera.location_name || "—")}\nЛюдей: <b>${peopleCount}</b> | Занято: <b>${occupied}</b>\nВремя: <code>${timeStr}</code>`;
-    await telegramBot.sendPhoto(chatId, frame.buffer, caption);
-    return true;
-  }
-
-  await telegramBot.sendMessage(
-    chatId,
-    `Камера в «<b>${escapeTelegramHtml(roomTitle)}</b>» подключена, но кадры ещё не поступили в буфер. Повторите запрос через несколько секунд.`
-  );
-  return true;
-}
-
-async function telegramHandleAiCommand(connection, message, text) {
-  const clipMatch = text.match(/(?:(?:пришли|покажи|дай|сделай|отправь)\s+)?(?:клип|видео|gif|animation|clip)(?:\s+(?:из|с|в|от|комнаты))?\s+([a-zA-Zа-яА-Я0-9_\s-]+)/i) ||
-    text.match(/^\/clip(?:\s+([a-zA-Zа-яА-Я0-9_\s-]+))?/i);
-
-  const photoMatch = text.match(/(?:(?:пришли|покажи|дай|сделай|отправь)\s+)?(?:снимок|фото|кадр|snapshot|photo|pic)(?:\s+(?:из|с|в|от|комнаты))?\s+([a-zA-Zа-яА-Я0-9_\s-]+)/i) ||
-    text.match(/^\/(?:photo|snapshot)(?:\s+([a-zA-Zа-яА-Я0-9_\s-]+))?/i);
-
-  const statusMatch = text.match(/(?:что\s+(?:в|с)|статус|состояние)\s+(?:комнат[еы]\s+)?([a-zA-Zа-яА-Я0-9_\s-]+)/i) ||
-    text.match(/^\/status(?:\s+([a-zA-Zа-яА-Я0-9_\s-]+))?/i);
-
-  if (!clipMatch && !photoMatch && !statusMatch) {
-    return false;
-  }
-
-  const isClip = Boolean(clipMatch);
-  const roomQuery = (clipMatch?.[1] || photoMatch?.[1] || statusMatch?.[1] || "").trim();
-
-  if (!roomQuery) {
-    await telegramBot.sendMessage(
-      message.chat.id,
-      "Укажите название комнаты, например:\n• <i>Пришли снимок из Krampus</i>\n• <i>Клип из Krampus</i>\n• <code>/photo Krampus</code>"
-    );
-    return true;
-  }
-
-  const { rows: rooms } = await db.query(
-    `SELECT r.*, l.name as location_name
-     FROM rooms r
-     JOIN locations l ON l.id = r.location_id
-     WHERE lower(r.name) = lower($1) OR lower(r.name) LIKE lower($2)
-     ORDER BY (lower(r.name) = lower($1)) DESC, r.name ASC
-     LIMIT 5`,
-    [roomQuery, `%${roomQuery}%`]
-  );
-
-  let targetCamera = null;
-
-  if (rooms.length > 0) {
-    const room = rooms[0];
-    if (!(await telegramUserCanAccessLocation(connection.user_id, connection.role, room.location_id))) {
-      await telegramBot.sendMessage(message.chat.id, "У вас нет доступа к локации этой комнаты.");
-      return true;
-    }
-
-    const { rows: cams } = await db.query(
-      `SELECT * FROM cameras WHERE room_id = $1 ORDER BY ai_enabled DESC, created_at ASC LIMIT 1`,
-      [room.id]
-    );
-
-    if (!cams.length) {
-      await telegramBot.sendMessage(
-        message.chat.id,
-        `В комнате «<b>${escapeTelegramHtml(room.name)}</b>» нет подключенных камер.`
-      );
-      return true;
-    }
-
-    targetCamera = cams[0];
-    targetCamera.room_name = room.name;
-    targetCamera.location_name = room.location_name;
-  } else {
-    const { rows: cams } = await db.query(
-      `SELECT c.*, COALESCE(c.location_id, r.location_id) as location_id, r.name as room_name, l.name as location_name
-       FROM cameras c
-       LEFT JOIN rooms r ON r.id = c.room_id
-       LEFT JOIN locations l ON l.id = COALESCE(c.location_id, r.location_id)
-       WHERE lower(c.name) = lower($1) OR lower(c.name) LIKE lower($2)
-       LIMIT 5`,
-      [roomQuery, `%${roomQuery}%`]
-    );
-
-    if (cams.length > 0) {
-      const cam = cams[0];
-      if (!(await telegramUserCanAccessLocation(connection.user_id, connection.role, cam.location_id))) {
-        await telegramBot.sendMessage(message.chat.id, "У вас нет доступа к этой локации.");
-        return true;
-      }
-      targetCamera = cam;
-    }
-  }
-
-  if (!targetCamera) {
-    const { rows: allRooms } = await db.query(
-      `SELECT r.name, l.name as location_name, r.location_id FROM rooms r JOIN locations l ON l.id=r.location_id ORDER BY l.name, r.name`
-    );
-    const accessible = [];
-    for (const r of allRooms) {
-      if (await telegramUserCanAccessLocation(connection.user_id, connection.role, r.location_id)) {
-        accessible.push(`• ${escapeTelegramHtml(r.name)} (${escapeTelegramHtml(r.location_name)})`);
-      }
-    }
-    await telegramBot.sendMessage(
-      message.chat.id,
-      `Комната «<b>${escapeTelegramHtml(roomQuery)}</b>» не найдена.\n\n<b>Доступные комнаты:</b>\n${accessible.slice(0, 10).join("\n") || "Нет доступных комнат"}`
-    );
-    return true;
-  }
-
-  return await sendCameraMediaToTelegram(message.chat.id, targetCamera, isClip);
-}
-
 async function telegramHandleMessage(message) {
   const text = String(message.text || "").trim();
   const startCode = text.match(/^\/start(?:\s+([A-Za-z0-9_-]{20,120}))?$/)?.[1];
   if (!startCode) {
-    const connection = (await db.query(
-      `SELECT tc.user_id,u.display_name,role.name role FROM telegram_connections tc JOIN users u ON u.id=tc.user_id JOIN roles role ON role.id=u.role_id WHERE (tc.telegram_user_id=$1 OR tc.chat_id=$2) AND u.is_active=true`,
-      [message.from.id, message.chat.id]
-    )).rows[0];
-
-    if (connection) {
-      const handled = await telegramHandleAiCommand(connection, message, text);
-      if (handled) return;
-    }
-
     if (/^\/(help|start)/.test(text)) {
-      const extraHelp = connection ? "\n\n<b>AI Видеонаблюдение:</b>\n• «<i>Пришли снимок из Krampus</i>» или <code>/photo Krampus</code>\n• «<i>Клип из Krampus</i>» или <code>/clip Krampus</code>\n• «<i>Статус Krampus</i>»" : "";
-      await telegramBot.sendMessage(message.chat.id, `<b>QuestControl</b>\n\nОткройте в панели раздел «Telegram» и нажмите «Подключить». Там появится персональная ссылка для привязки аккаунта.${extraHelp}`);
-      return;
+      await telegramBot.sendMessage(message.chat.id, "<b>QuestControl</b>\n\nОткройте в панели раздел «Telegram» и нажмите «Подключить». Там появится персональная ссылка для привязки аккаунта.");
     }
     return;
   }
@@ -1077,9 +738,29 @@ async function dashboardExternalBookings(locations,localBookings) {
   return batches.flatMap(batch=>batch.status==="fulfilled"?batch.value:[]);
 }
 
+function scopeByLocation(req, locationId, column, initial = []) {
+  const values = [...initial];
+  const clauses = [];
+  if (!isOwner(req)) {
+    values.push(req.user.sub);
+    clauses.push(`${column} IN (SELECT location_id FROM user_locations WHERE user_id=$${values.length})`);
+  }
+  if (locationId) {
+    values.push(locationId);
+    clauses.push(`${column}=$${values.length}::uuid`);
+  }
+  return { clause: clauses.join(" AND ") || "TRUE", values };
+}
+
+const locationQuery = z.object({ locationId: z.string().uuid().optional() });
+
 app.get("/dashboard", auth, async (req, res) => {
-  const scope = isOwner(req) ? { clause:"TRUE", values:[] } : { clause:"r.location_id IN (SELECT location_id FROM user_locations WHERE user_id=$1)", values:[req.user.sub] };
-  const locationScope=isOwner(req)?{clause:"TRUE",values:[]}:{clause:"l.id IN (SELECT location_id FROM user_locations WHERE user_id=$1)",values:[req.user.sub]};
+  const input = locationQuery.safeParse(req.query);
+  if (!input.success) return res.status(400).json({ error: "INVALID_LOCATION" });
+  const { locationId } = input.data;
+  const scope = scopeByLocation(req, locationId, "r.location_id");
+  const locationScope = scopeByLocation(req, locationId, "l.id", [req.user.sub]);
+  const externalScope = scopeByLocation(req, locationId, "l.id");
   const [rooms, bookings, devices, myShifts, statistics, recentDays,externalLocations] = await Promise.all([
     db.query(`SELECT r.*,l.name location_name,
       COALESCE((SELECT d.status FROM devices d WHERE d.room_id=r.id ORDER BY d.last_seen DESC NULLS LAST LIMIT 1),r.status) live_status
@@ -1091,7 +772,7 @@ app.get("/dashboard", auth, async (req, res) => {
     db.query(`SELECT w.id,w.starts_at,w.ends_at,w.responsibility,l.name location_name
       FROM work_shifts w JOIN locations l ON l.id=w.location_id
       WHERE w.user_id=$1 AND (w.starts_at AT TIME ZONE l.timezone)::date=(now() AT TIME ZONE l.timezone)::date
-      ORDER BY w.starts_at`,[req.user.sub]),
+      AND ${locationScope.clause} ORDER BY w.starts_at`,locationScope.values),
     db.query(`WITH scoped_bookings AS (
       SELECT b.* FROM bookings b JOIN rooms r ON r.id=b.room_id WHERE ${scope.clause}
     ) SELECT
@@ -1110,8 +791,8 @@ app.get("/dashboard", auth, async (req, res) => {
       GROUP BY day ORDER BY day`,scope.values),
     db.query(`SELECT l.id,l.name,l.timezone,l.external_id,
       to_char(now() AT TIME ZONE l.timezone,'YYYY-MM-DD') today
-      FROM locations l WHERE l.external_id IS NOT NULL AND ${locationScope.clause}`,
-      locationScope.values)
+      FROM locations l WHERE l.external_id IS NOT NULL AND ${externalScope.clause}`,
+      externalScope.values)
   ]);
   const externalBookings=await dashboardExternalBookings(externalLocations.rows,bookings.rows);
   const dashboardBookings=[...bookings.rows,...externalBookings]
@@ -1121,9 +802,11 @@ app.get("/dashboard", auth, async (req, res) => {
 });
 
 app.get("/bookings", auth, permit("bookings:read"), async (req, res) => {
-  const scoped = isOwner(req) ? { clause:"TRUE", values:[] } : { clause:"r.location_id IN (SELECT location_id FROM user_locations WHERE user_id=$1)", values:[req.user.sub] };
+  const input = locationQuery.safeParse(req.query);
+  if (!input.success) return res.status(400).json({ error: "INVALID_LOCATION" });
+  const scoped = scopeByLocation(req, input.data.locationId, "r.location_id");
   const { rows } = await db.query(`
-    SELECT b.*,r.name room_name,s.id session_id,s.status session_status
+    SELECT b.*,r.location_id,r.name room_name,s.id session_id,s.status session_status
     FROM bookings b
     JOIN rooms r ON r.id=b.room_id
     LEFT JOIN sessions s ON s.booking_id=b.id
@@ -1146,9 +829,9 @@ app.patch("/bookings/:id/confirmation", auth, permit("bookings:read"), async (re
 });
 
 app.get("/work-schedules",auth,async(req,res)=>{
-  const parsed=z.object({from:z.string().date(),to:z.string().date()}).safeParse(req.query);
+  const parsed=locationQuery.extend({from:z.string().date(),to:z.string().date()}).safeParse(req.query);
   if(!parsed.success || parsed.data.from>parsed.data.to) return res.status(400).json({error:"INVALID_DATE_RANGE"});
-  const scope=isOwner(req)?{clause:"TRUE",values:[parsed.data.from,parsed.data.to]}:{clause:"w.location_id IN (SELECT location_id FROM user_locations WHERE user_id=$3)",values:[parsed.data.from,parsed.data.to,req.user.sub]};
+  const scope = scopeByLocation(req, parsed.data.locationId, "w.location_id", [parsed.data.from, parsed.data.to]);
   const {rows}=await db.query(`SELECT w.*,u.display_name user_name,l.name location_name FROM work_shifts w JOIN users u ON u.id=w.user_id JOIN locations l ON l.id=w.location_id WHERE w.starts_at < ($2::date + interval '1 day') AND w.ends_at >= $1::date AND ${scope.clause} ORDER BY w.starts_at,u.display_name`,scope.values);
   res.json(rows);
 });
@@ -1301,9 +984,9 @@ app.post("/work-schedules/recurring",auth,permit("users:manage"),requireSchedule
 });
 
 app.get("/work-time-entries",auth,requireWorkTime,async(req,res)=>{
-  const parsed=z.object({from:z.string().date(),to:z.string().date()}).safeParse(req.query);
+  const parsed=locationQuery.extend({from:z.string().date(),to:z.string().date()}).safeParse(req.query);
   if(!parsed.success || parsed.data.from>parsed.data.to) return res.status(400).json({error:"INVALID_DATE_RANGE"});
-  const scope=isOwner(req)?{clause:"TRUE",values:[parsed.data.from,parsed.data.to]}:{clause:"e.location_id IN (SELECT location_id FROM user_locations WHERE user_id=$3)",values:[parsed.data.from,parsed.data.to,req.user.sub]};
+  const scope = scopeByLocation(req, parsed.data.locationId, "e.location_id", [parsed.data.from, parsed.data.to]);
   const {rows}=await db.query(`SELECT e.*,u.display_name user_name,l.name location_name,
     COALESCE(b.customer_name,e.booking_snapshot->>'customerName') customer_name,
     COALESCE(b.product_name,e.booking_snapshot->>'productName') product_name,
@@ -1442,11 +1125,18 @@ app.delete("/documents/my-signature",auth,async(req,res)=>{
 });
 
 app.get("/documents/library",auth,requireDocumentManager,async(req,res)=>{
+  const input = locationQuery.safeParse(req.query);
+  if (!input.success) return res.status(400).json({ error: "INVALID_LOCATION" });
   const scope=documentLibraryScope(req);
+  let locationClause = "";
+  if (input.data.locationId) {
+    scope.values.push(input.data.locationId);
+    locationClause = ` AND d.location_id=$${scope.values.length}::uuid`;
+  }
   const {rows}=await db.query(`SELECT d.id,d.name,d.category,d.source,d.file_name,d.content_type,octet_length(d.file_data) size_bytes,d.location_id,d.employee_id,d.created_at,d.updated_at,
     l.name location_name,u.display_name employee_name,creator.display_name created_by_name
     FROM document_library_files d LEFT JOIN locations l ON l.id=d.location_id LEFT JOIN users u ON u.id=d.employee_id LEFT JOIN users creator ON creator.id=d.created_by
-    WHERE ${scope.clause} ORDER BY l.name NULLS LAST,d.created_at DESC`,scope.values);
+    WHERE ${scope.clause}${locationClause} ORDER BY l.name NULLS LAST,d.created_at DESC`,scope.values);
   res.json(rows);
 });
 app.post("/documents/library",auth,requireDocumentManager,async(req,res)=>{
@@ -1772,7 +1462,6 @@ async function timeToGrowAppFetch(path, init = {}) {
 }
 
 const timeToGrowId = z.string().regex(/^[a-z0-9]{26}$/);
-const CHECKIN_MAX_TOTAL_GUESTS = 10_000;
 const isValidCheckinBirthday = (value, now = new Date()) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [year,month,day]=value.split("-").map(Number);
@@ -2115,21 +1804,7 @@ async function fetchTimeToGrowBookings(clubId,date) {
     error.upstreamStatus=response.status;
     throw error;
   }
-  const payload=await response.json();
-  return z.array(z.object({
-    id:z.string(),
-    start:z.object({date:z.string(),time:z.string()}),
-    end:z.object({time:z.string()}),
-    status:z.object({id:z.string(),name:z.string()}),
-    owner:z.object({email:z.string().nullable().optional()}).passthrough(),
-    product:z.object({effective_name:z.string()}),
-    size:z.number().int().nonnegative(),
-    order:z.object({total_amount:z.number().nonnegative(),payment_status:z.string()}).passthrough(),
-    players:z.array(z.object({
-      email:z.string().nullable().optional(),
-      birthday:z.string().nullable().optional(),
-    }).passthrough()).optional(),
-  }).passthrough()).parse(payload.data);
+  return normalizeTimeToGrowBookings(await response.json());
 }
 
 function ageBandAtBooking(birthday,bookingDate) {
@@ -2160,6 +1835,9 @@ function classifyTimeToGrowProduct(productName) {
 }
 
 async function importTimeToGrowBooking(client,location,externalBooking,createSession) {
+  if (!externalBooking.canImport) {
+    throw Object.assign(new Error("Time to Grow booking is incomplete"), { code: "INCOMPLETE_EXTERNAL_BOOKING" });
+  }
   const productName=externalBooking.product.effective_name.trim();
   const classification=classifyTimeToGrowProduct(productName);
   let room=(await client.query(
@@ -2331,56 +2009,15 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
       return res.status(502).json({ error: "TIME_TO_GROW_REQUEST_FAILED", upstreamStatus: response.status });
     }
     const payload = await response.json();
-    const sourceBookings=Array.isArray(payload?.data)?payload.data:[];
-    const normalizedBookings=parsed.data.date?sourceBookings:sourceBookings
-      .filter(booking=>booking?.id&&booking?.start?.date&&booking?.start?.time)
-      .map(booking=>({
-        ...booking,
-        end:{...booking.end,time:firstText(booking.end?.time,booking.start?.time)||booking.start.time},
-        status:{...booking.status,id:firstText(booking.status?.id,"reserved")||"reserved",name:firstText(booking.status?.name,"Reserved")||"Reserved"},
-        owner:{...booking.owner,name:firstText(booking.owner?.name,booking.customer?.name,"Бронь")||"Бронь"},
-        product:{...booking.product,effective_name:firstText(booking.product?.effective_name,booking.product_name,"Бронь")||"Бронь"},
-        size:Number.isInteger(Number(booking.size))&&Number(booking.size)>=0?Number(booking.size):0,
-        order:{...booking.order,total_amount:Number(booking.order?.total_amount)||0,payment_status:firstText(booking.order?.payment_status,"unknown")||"unknown",payment_status_display:firstText(booking.order?.payment_status_display,"—")||"—"},
-        players:[],
-      }));
-    const bookings = z.array(z.object({
-      id: z.string(),
-      start: z.object({ date: z.string(), time: z.string() }),
-      end: z.object({ time: z.string() }),
-      status: z.object({ id: z.string(), name: z.string() }),
-      owner: z.object({
-        name: z.string(),
-        phone: z.string().nullable().optional(),
-        email: z.string().nullable().optional(),
-      }),
-      product: z.object({ effective_name: z.string() }),
-      size: z.number().int().nonnegative(),
-      order: z.object({
-        total_amount: z.number().nonnegative(),
-        payment_status: z.string(),
-        payment_status_display: z.string(),
-      }),
-      check_in_status: z.object({
-        total: z.number().int().nonnegative(),
-        checked_in: z.number().int().nonnegative(),
-      }).optional(),
-      players: z.array(z.object({
-        id: z.string(),
-        first_name: z.string(),
-        last_name: z.string(),
-        email: z.string().nullable().optional(),
-        phone: z.string().nullable().optional(),
-        birthday: z.string().nullable().optional(),
-        accept_waiver: z.boolean().optional(),
-      }).passthrough()).optional(),
-    }).passthrough()).parse(normalizedBookings);
-
-    if(bookings.length) {
-      await Promise.all(bookings.map(booking=>rememberCheckinReservation(clubId,booking.id,{
-        visit:checkinVisitFromBooking(booking),
-        booking:{id:booking.id,size:booking.size,start:booking.start},
-      })));
+    const bookings = normalizeTimeToGrowBookings(payload);
+    const externalIds = [...new Set(bookings.map(booking => booking.externalId).filter(Boolean))];
+    // Calendar rows can omit details. Only persist usable snapshots from the daily feed.
+    if (parsed.data.date) {
+      await Promise.all(bookings.filter(booking => booking.canCheckIn).map(booking =>
+        rememberCheckinReservation(clubId, booking.externalId, {
+          visit: checkinVisitFromBooking(booking),
+          booking: { id: booking.externalId, size: booking.size, start: booking.start },
+        })));
     }
 
     const playerAgeAtBooking = (birthday, bookingDate) => {
@@ -2405,7 +2042,7 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
       };
     };
 
-    const importedRows=bookings.length ? (await db.query(`
+    const importedRows=externalIds.length ? (await db.query(`
       SELECT b.external_id,b.id local_booking_id,b.game_id,
              g.name selected_game_name,s.id session_id,s.status session_status
       FROM bookings b
@@ -2417,20 +2054,20 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
         LIMIT 1
       ) s ON TRUE
       WHERE b.external_source='TIME_TO_GROW' AND b.external_id=ANY($1::text[])
-    `,[bookings.map(booking=>booking.id)])).rows : [];
+    `,[externalIds])).rows : [];
     const importedById=new Map(importedRows.map(row=>[row.external_id,row]));
-    const confirmationRows=bookings.length ? (await db.query(
+    const confirmationRows=externalIds.length ? (await db.query(
       "SELECT external_booking_id,confirmed FROM external_booking_confirmations WHERE club_id=$1 AND external_booking_id=ANY($2::text[])",
-      [clubId,bookings.map(booking=>booking.id)]
+      [clubId,externalIds]
     )).rows : [];
     const confirmationsById=new Map(confirmationRows.map(row=>[row.external_booking_id,row.confirmed]));
-    const pendingCheckins=bookings.length?(await db.query(`
+    const pendingCheckins=externalIds.length?(await db.query(`
       SELECT booking_id,count(*)::integer AS pending FROM checkin_submissions
       WHERE club_id=$1 AND booking_id=ANY($2::text[]) AND completed_at IS NULL
       GROUP BY booking_id
-    `,[clubId,bookings.map(booking=>booking.id)])).rows:[];
+    `,[clubId,externalIds])).rows:[];
     const pendingCheckinsByBooking=new Map(pendingCheckins.map(row=>[row.booking_id,row.pending]));
-    const checkinFailureRows=bookings.length ? (await db.query(`
+    const checkinFailureRows=externalIds.length ? (await db.query(`
       SELECT entity_id,request_id,after_state,created_at
       FROM audit_logs
       WHERE action='checkin.participant.submit.failed'
@@ -2438,7 +2075,7 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
         AND entity_id=ANY($1::text[])
         AND created_at>now()-interval '14 days'
       ORDER BY created_at DESC
-    `,[bookings.map(booking=>booking.id)])).rows : [];
+    `,[externalIds])).rows : [];
     const checkinFailuresByBooking=new Map();
     for(const row of checkinFailureRows) {
       const current=checkinFailuresByBooking.get(row.entity_id)||[];
@@ -2454,50 +2091,57 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
     }
 
     res.json({
-      data: bookings.map(booking => ({
-        zoneName: classifyTimeToGrowProduct(booking.product.effective_name).zoneName,
-        suggestedGameName: classifyTimeToGrowProduct(booking.product.effective_name).gameName,
-        requiresGameSelection: classifyTimeToGrowProduct(booking.product.effective_name).requiresGameSelection,
-        gameId: importedById.get(booking.id)?.game_id || null,
-        selectedGameName: importedById.get(booking.id)?.selected_game_name || null,
-        localBookingId: importedById.get(booking.id)?.local_booking_id || null,
-        sessionId: importedById.get(booking.id)?.session_id || null,
-        sessionStatus: importedById.get(booking.id)?.session_status || null,
-        confirmed: confirmationsById.get(booking.id) || false,
-        id: booking.id,
-        date: booking.start.date,
-        startsAt: booking.start.time,
-        endsAt: booking.end.time,
-        status: booking.status.id,
-        statusDisplay: booking.status.name,
-        customerName: booking.owner.name,
-        customerPhone: booking.owner.phone || null,
-        customerEmail: booking.owner.email || null,
-        productName: booking.product.effective_name,
-        players: booking.size,
-        amountCents: Math.round(booking.order.total_amount * 100),
-        pricing: timeToGrowBookingPricing(booking),
-        currency: "EUR",
-        paymentStatus: booking.order.payment_status,
-        paymentStatusDisplay: booking.order.payment_status_display,
-        checkedIn: booking.check_in_status?.checked_in ?? 0,
-        checkInTotal: booking.check_in_status?.total ?? booking.size,
-        checkInPending: pendingCheckinsByBooking.get(booking.id)||0,
-        checkInPath: `/reception/checkin/${createCheckinToken(env.JWT_ACCESS_SECRET,clubId,booking.id)}`,
-        checkInErrors: checkinFailuresByBooking.get(booking.id)||[],
-        checkedInPlayers: (booking.players || []).map(player => {
-          const age = playerAgeAtBooking(player.birthday, booking.start.date);
-          return {
-            id: player.id,
-            name: `${player.first_name} ${player.last_name}`.trim(),
-            email: player.email || null,
-            phone: player.phone || null,
-            age: age.age,
-            birthdayDaysAgo: age.birthdayDaysAgo,
-            waiverAccepted: player.accept_waiver ?? false,
-          };
-        }),
-      })),
+      data: bookings.map(booking => {
+        const classification = booking.productName ? classifyTimeToGrowProduct(booking.productName) : null;
+        return {
+          zoneName: classification?.zoneName || "—",
+          suggestedGameName: classification?.gameName || null,
+          requiresGameSelection: classification?.requiresGameSelection || false,
+          gameId: importedById.get(booking.id)?.game_id || null,
+          selectedGameName: importedById.get(booking.id)?.selected_game_name || null,
+          localBookingId: importedById.get(booking.id)?.local_booking_id || null,
+          sessionId: importedById.get(booking.id)?.session_id || null,
+          sessionStatus: importedById.get(booking.id)?.session_status || null,
+          confirmed: confirmationsById.get(booking.id) || false,
+          id: booking.id,
+          rowKey: booking.rowKey,
+          incomplete: booking.incomplete,
+          canConfirm: Boolean(booking.externalId),
+          canImport: booking.canImport,
+          date: booking.start.date,
+          startsAt: booking.start.time,
+          endsAt: booking.end.time,
+          status: booking.status.id,
+          statusDisplay: booking.status.name,
+          customerName: booking.owner.name,
+          customerPhone: booking.owner.phone || null,
+          customerEmail: booking.owner.email || null,
+          productName: booking.product.effective_name,
+          players: booking.size,
+          amountCents: booking.order.total_amount === null ? null : Math.round(booking.order.total_amount * 100),
+          pricing: booking.order.total_amount === null ? undefined : timeToGrowBookingPricing(booking),
+          currency: "EUR",
+          paymentStatus: booking.order.payment_status,
+          paymentStatusDisplay: booking.order.payment_status_display,
+          checkedIn: booking.check_in_status.checked_in ?? (booking.size === null ? null : 0),
+          checkInTotal: booking.check_in_status.total ?? booking.size,
+          checkInPending: pendingCheckinsByBooking.get(booking.id)||0,
+          checkInPath: booking.canCheckIn ? `/reception/checkin/${createCheckinToken(env.JWT_ACCESS_SECRET,clubId,booking.externalId)}` : "",
+          checkInErrors: checkinFailuresByBooking.get(booking.id)||[],
+          checkedInPlayers: (booking.players || []).map(player => {
+            const age = playerAgeAtBooking(player.birthday, booking.start.date);
+            return {
+              id: player.id,
+              name: `${player.first_name} ${player.last_name}`.trim(),
+              email: player.email || null,
+              phone: player.phone || null,
+              age: age.age,
+              birthdayDaysAgo: age.birthdayDaysAgo,
+              waiverAccepted: player.accept_waiver ?? false,
+            };
+          }),
+        };
+      }),
       pagination: payload.pagination || null,
     });
   } catch (error) {
@@ -2546,7 +2190,7 @@ app.post("/time-to-grow/import", auth, permit("bookings:read"), async (req,res) 
   for (const date of [...new Set(input.dates)]) {
     try {
       const rows=await fetchTimeToGrowBookings(input.clubId,date);
-      externalBookings.push(...rows.filter(row=>!input.bookingId || row.id===input.bookingId));
+      externalBookings.push(...rows.filter(row=>!input.bookingId || row.externalId===input.bookingId));
     } catch (error) {
       failedDates.push({date,error:error.code||"TIME_TO_GROW_REQUEST_FAILED"});
     }
@@ -2577,7 +2221,7 @@ app.post("/time-to-grow/import", auth, permit("bookings:read"), async (req,res) 
         await client.query("RELEASE SAVEPOINT import_booking");
       } catch (error) {
         await client.query("ROLLBACK TO SAVEPOINT import_booking");
-        failedBookings.push({externalId:externalBooking.id,error:error.code||"IMPORT_FAILED"});
+        failedBookings.push({externalId:externalBooking.externalId,error:error.code||"IMPORT_FAILED"});
       }
     }
     await client.query("COMMIT");
@@ -2811,6 +2455,38 @@ const timeToGrowSettingsInput=z.object({
   defaultClubId:z.string().max(100).default(""),viennaClubId:z.string().max(100).default(""),
   paths:z.object({login:z.string().startsWith("/"),clubs:z.string().startsWith("/"),bookings:z.string().startsWith("/"),calendar:z.string().startsWith("/"),appVisits:z.string().startsWith("/"),appClub:z.string().startsWith("/"),appBookingMembers:z.string().startsWith("/")}),
 });
+const complianceAiSettingsKey = "compliance_ai_models";
+async function complianceAiSelection() {
+  const { rows } = await db.query("SELECT encrypted_value FROM app_settings WHERE key=$1", [complianceAiSettingsKey]);
+  const stored = rows[0] ? questControlAiSelection.safeParse(decryptSetting(rows[0].encrypted_value)) : null;
+  return stored?.success ? stored.data : { creation: null, photo: null };
+}
+const runQuestControlAi = createQuestControlAi({ getModelSelection: complianceAiSelection });
+
+app.get("/settings/compliance-ai", auth, async (req, res) => {
+  if (!["OWNER", "ADMIN"].includes(req.user?.role)) return res.status(403).json({ error: "ADMIN_REQUIRED" });
+  const [catalog, selection] = await Promise.all([getQuestControlAiModels(), complianceAiSelection()]);
+  return res.json({ ...catalog, selection });
+});
+app.put("/settings/compliance-ai", auth, async (req, res) => {
+  if (!["OWNER", "ADMIN"].includes(req.user?.role)) return res.status(403).json({ error: "ADMIN_REQUIRED" });
+  const parsed = questControlAiSelection.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "INVALID_INPUT" });
+  const selection = parsed.data;
+  const catalog = await getQuestControlAiModels();
+  if (selection.creation || selection.photo) {
+    if (!catalog.configured) return res.status(503).json({ error: "AI_ROUTER_UNAVAILABLE" });
+    const invalid = ["creation", "photo"].some(key => selection[key] && !catalog.models[key].models.includes(selection[key]));
+    if (invalid) return res.status(409).json({ error: "MODEL_NOT_ALLOWED" });
+  }
+  const before = await complianceAiSelection();
+  await db.query(`INSERT INTO app_settings(key,encrypted_value,updated_by,updated_at)
+    VALUES($1,$2,$3,now()) ON CONFLICT(key) DO UPDATE SET encrypted_value=excluded.encrypted_value,
+    updated_by=excluded.updated_by,updated_at=now()`, [complianceAiSettingsKey, encryptSetting(selection), req.user.sub]);
+  await audit(req, "compliance.ai.settings.update", "app_setting", complianceAiSettingsKey, before, selection);
+  return res.json({ ...catalog, selection });
+});
+
 app.get("/settings/time-to-grow",auth,async(req,res)=>{
   if(!isOwner(req))return res.status(403).json({error:"OWNER_REQUIRED"});
   const config=await timeToGrowConfig(true);
@@ -2961,8 +2637,9 @@ app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(re
   const location=(await db.query("SELECT id,name,timezone FROM locations WHERE external_id=$1",[input.clubId])).rows[0];
   if(!location) return res.status(404).json({error:"LOCATION_NOT_SYNCED"});
   if(!(await locationAllowed(req,location.id))) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
-  const externalBooking=(await fetchTimeToGrowBookings(input.clubId,input.date)).find(item=>item.id===input.bookingId);
+  const externalBooking=(await fetchTimeToGrowBookings(input.clubId,input.date)).find(item=>item.externalId===input.bookingId);
   if(!externalBooking) return res.status(404).json({error:"EXTERNAL_BOOKING_NOT_FOUND"});
+  if(!externalBooking.canImport) return res.status(422).json({error:"INCOMPLETE_EXTERNAL_BOOKING"});
   const client=await db.connect();
   try{
     await client.query("BEGIN");
@@ -3215,18 +2892,41 @@ app.patch("/rooms/:id", auth, permit("rooms:manage"), async (req,res) => {
     kind:z.enum(["REAL","VR"]),
     capacity:z.number().int().min(1).max(100),
   }).parse(req.body);
-  const before = (await db.query("SELECT * FROM rooms WHERE id=$1",[req.params.id])).rows[0];
-  if (!before) return res.status(404).json({ error:"ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req,before.location_id)) || !(await locationAllowed(req,input.locationId))) {
-    return res.status(403).json({ error:"LOCATION_FORBIDDEN" });
-  }
-  const { rows } = await db.query(
-    `UPDATE rooms SET location_id=$1,name=$2,kind=$3,capacity=$4
-     WHERE id=$5 RETURNING *`,
-    [input.locationId,input.name,input.kind,input.capacity,req.params.id]
-  );
-  await audit(req,"room.update","room",req.params.id,before,rows[0]);
-  res.json(rows[0]);
+  const client = await db.connect();
+  let before, updated;
+  try {
+    await client.query("BEGIN");
+    before = (await client.query("SELECT * FROM rooms WHERE id=$1 FOR UPDATE", [req.params.id])).rows[0];
+    if (!before) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "ROOM_NOT_FOUND" });
+    }
+    if (!(await locationAllowed(req, before.location_id, client)) || !(await locationAllowed(req, input.locationId, client))) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
+    }
+    if (before.location_id !== input.locationId) {
+      const { assigned } = (await client.query(
+        `SELECT EXISTS(SELECT 1 FROM inventory_assets a WHERE a.zone_id=$1 AND a.retired_at IS NULL)
+                OR EXISTS(SELECT 1 FROM compliance_requirements r WHERE r.status<>'RETIRED'
+                  AND r.configuration->>'zoneId'=$1::uuid::text) AS assigned`, [before.id],
+      )).rows[0];
+      if (assigned) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "ZONE_IN_USE" });
+      }
+    }
+    updated = (await client.query(
+      "UPDATE rooms SET location_id=$1,name=$2,kind=$3,capacity=$4 WHERE id=$5 RETURNING *",
+      [input.locationId, input.name, input.kind, input.capacity, before.id],
+    )).rows[0];
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally { client.release(); }
+  await audit(req, "room.update", "room", before.id, before, updated);
+  res.json(updated);
 });
 
 app.delete("/rooms/:id", auth, permit("rooms:manage"), async (req,res) => {
@@ -3239,7 +2939,10 @@ app.delete("/rooms/:id", auth, permit("rooms:manage"), async (req,res) => {
       (SELECT count(*)::int FROM sessions WHERE room_id=$1) sessions,
       (SELECT count(*)::int FROM devices WHERE room_id=$1) devices,
       (SELECT count(*)::int FROM cameras WHERE room_id=$1) cameras,
-      (SELECT count(*)::int FROM local_sites WHERE room_id=$1) local_sites
+      (SELECT count(*)::int FROM local_sites WHERE room_id=$1) local_sites,
+      (SELECT count(*)::int FROM inventory_assets WHERE zone_id=$1 AND retired_at IS NULL) inventory_assets,
+      (SELECT count(*)::int FROM compliance_requirements WHERE status<>'RETIRED'
+        AND configuration->>'zoneId'=$1::uuid::text) compliance_requirements
   `,[req.params.id])).rows[0];
   if (Object.values(usage).some(count=>count>0)) {
     return res.status(409).json({ error:"ROOM_IN_USE",usage });
@@ -3305,17 +3008,14 @@ async function syncTuyaCameraInventory() {
           updated += 1;
         }
       } else {
-        // ai_enabled has a database default, but setting it explicitly makes
-        // auto-discovered cameras immediately visible to the worker manager.
         await db.query(
-          "INSERT INTO cameras(room_id,name,provider,external_id,status,config,ai_enabled) VALUES($1,$2,'TUYA',$3,$4,$5,true)",
+          "INSERT INTO cameras(room_id,name,provider,external_id,status,config) VALUES($1,$2,'TUYA',$3,$4,$5)",
           [autoRoomId, name, externalId, status, { category: device.category || null, productId: device.productId || null }]
         );
         created += 1;
       }
     }
     const result = { discovered: devices.length, cameras: cameras.length, created, updated };
-    if (created > 0 || updated > 0) void syncAiWorkersSafe();
     return result;
   })();
 
@@ -3418,8 +3118,8 @@ async function syncTuyaBridgeInventory() {
           );
         } else {
           await db.query(
-            `INSERT INTO cameras(name,provider,external_id,stream_key,status,config,ai_enabled)
-             VALUES($1,'RTSP',$2,$3,$4,$5,true)`,
+            `INSERT INTO cameras(name,provider,external_id,stream_key,status,config)
+             VALUES($1,'RTSP',$2,$3,$4,$5)`,
             [name,externalId,streamKey,status,JSON.stringify(config)]
           );
           created += 1;
@@ -3431,7 +3131,6 @@ async function syncTuyaBridgeInventory() {
       accounts.push({ id:account.id, online:false, error:error.message, cameras:0 });
     }
   }
-  if (created || updated) void syncAiWorkersSafe();
   return { discovered,created,updated,accounts };
 }
 
@@ -3480,7 +3179,6 @@ app.post("/cameras", auth, permit("cameras:manage"), async (req, res) => {
     [input.roomId, room.location_id, input.name, input.provider, input.externalId || null, input.streamKey || null]
   );
   await audit(req, "camera.create", "camera", rows[0].id, null, rows[0]);
-  void syncAiWorkersSafe();
   res.status(201).json(rows[0]);
 });
 
@@ -3496,10 +3194,6 @@ app.patch("/cameras/:id", auth, permit("cameras:manage"), async (req, res) => {
     [input.roomId, room.location_id, input.name, input.provider, input.externalId || null, input.streamKey || null, req.params.id]
   );
   await audit(req, "camera.update", "camera", rows[0].id, before, rows[0]);
-  if (headsetTrackingEngine?.setCameraRoom) {
-    headsetTrackingEngine.setCameraRoom(rows[0].id, rows[0].room_id);
-  }
-  void syncAiWorkersSafe();
   res.json(rows[0]);
 });
 
@@ -3510,9 +3204,6 @@ app.patch("/cameras/:id/room", auth, permit("cameras:manage"), async (req,res) =
   const { rows } = await db.query("UPDATE cameras SET room_id=$1,location_id=$2 WHERE id=$3 RETURNING *",[roomId,room.location_id,req.params.id]);
   if (!rows[0]) return res.status(404).json({ error:"CAMERA_NOT_FOUND" });
   await audit(req,"camera.room.assign","camera",req.params.id,null,{roomId});
-  if (headsetTrackingEngine?.setCameraRoom) {
-    headsetTrackingEngine.setCameraRoom(rows[0].id, rows[0].room_id);
-  }
   res.json(rows[0]);
 });
 
@@ -3540,8 +3231,7 @@ app.get("/camera-settings", auth, async (req,res) => {
     ? {clause:"TRUE",values:[]}
     : {clause:"COALESCE(c.location_id,r.location_id) IS NULL OR COALESCE(c.location_id,r.location_id) IN (SELECT location_id FROM user_locations WHERE user_id=$1)",values:[req.user.sub]};
   const { rows }=await db.query(`
-    SELECT c.id,c.name,c.provider,c.external_id,c.stream_key,c.status,c.config,c.ai_enabled,c.tracking_enabled,
-           c.analysis_enabled,c.headset_tracking_enabled,c.location_id,c.room_id,c.plan_zone_id,
+    SELECT c.id,c.name,c.provider,c.external_id,c.stream_key,c.status,c.config,c.location_id,c.room_id,c.plan_zone_id,
            l.name AS location_name,r.name AS room_name,z.name AS zone_name
     FROM cameras c
     LEFT JOIN locations l ON l.id=c.location_id
@@ -3583,9 +3273,6 @@ app.patch("/cameras/:id/assignment", auth, async (req,res) => {
     [input.locationId,input.zoneId,roomId,locationChanged,req.params.id]
   );
   await audit(req,"camera.assignment.update","camera",req.params.id,before,rows[0]);
-  if (headsetTrackingEngine?.setCameraRoom) {
-    headsetTrackingEngine.setCameraRoom(rows[0].id, rows[0].room_id);
-  }
   res.json(rows[0]);
 });
 
@@ -3678,15 +3365,12 @@ app.put("/locations/:id/plan", auth, async (req,res) => {
 
 app.delete("/cameras/:id", auth, permit("cameras:manage"), async (req, res) => {
   const { rows } = await db.query(
-    `UPDATE cameras SET archived_at=now(),status='OFFLINE',ai_enabled=false,tracking_enabled=false,
-       analysis_enabled=false,headset_tracking_enabled=false
+    `UPDATE cameras SET archived_at=now(),status='OFFLINE'
      WHERE id=$1 AND archived_at IS NULL RETURNING *`,
     [req.params.id]
   );
   if (!rows[0]) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
-  cameraVisionController.setTracking(req.params.id,false);
   await audit(req, "camera.archive", "camera", rows[0].id, null, { archivedAt:rows[0].archived_at });
-  void syncAiWorkersSafe();
   res.status(204).end();
 });
 
@@ -3720,7 +3404,6 @@ app.post("/cameras/:id/restore", auth, permit("cameras:manage"), async (req,res)
     [req.params.id]
   );
   await audit(req,"camera.restore","camera",req.params.id,{archivedAt:before.archived_at},{archivedAt:null});
-  void syncAiWorkersSafe();
   res.json(rows[0]);
 });
 
@@ -3735,6 +3418,16 @@ app.get("/locations", auth, permit("locations:read"), async (req,res) => {
   res.json(rows);
 });
 
+app.get("/locations/:id/zones", auth, permit("locations:read"), async (req, res) => {
+  const locationId = z.string().uuid().parse(req.params.id);
+  if (!(await locationAllowed(req, locationId))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
+  if (!(await db.query("SELECT 1 FROM locations WHERE id=$1", [locationId])).rowCount) {
+    return res.status(404).json({ error: "LOCATION_NOT_FOUND" });
+  }
+  const { rows } = await db.query("SELECT id,name,kind FROM rooms WHERE location_id=$1 ORDER BY lower(name),id", [locationId]);
+  res.json({ zones: rows });
+});
+
 const inventoryItemInput = z.object({
   locationId: z.string().uuid(),
   name: z.string().trim().min(2).max(120),
@@ -3744,6 +3437,12 @@ const inventoryItemInput = z.object({
   minimumQuantity: z.coerce.number().finite().min(0).max(1_000_000),
   notes: z.string().trim().max(500).default(""),
   gameId:z.preprocess(value=>value===""?null:value,z.string().uuid().nullable()).default(null),
+});
+
+const inventoryCounts = registerInventoryCounts(app, {
+  db, auth, locationAllowed, audit, runAi: runQuestControlAi,
+  telegramEnabled: () => Boolean(telegramBot?.enabled),
+  sendTelegram: (chatId, message) => telegramBot.sendMessage(chatId, message),
 });
 
 app.get("/inventory", auth, async (req,res) => {
@@ -4707,14 +4406,12 @@ app.post("/cameras/:id/control",auth,permit("devices:command"),async(req,res)=>{
         // from a Smart Life cloud session that has not been enabled yet.
         throw new Error(detail?.error||`Tuya bridge PTZ returned HTTP ${response.status}`);
       }
-      cameraVisionController.recordManualPtz(camera.id);
       await audit(req,"camera.control","camera",camera.id,null,{...input,transport:"TUYA_LAN_BRIDGE"});
       return res.json({ok:true,...input,transport:"TUYA_LAN_BRIDGE"});
     }
     if(!camera.external_id)return res.status(409).json({error:"TUYA_DEVICE_NOT_CONFIGURED"});
     if(!tuya.configured)return res.status(503).json({error:"TUYA_NOT_CONFIGURED"});
     if(input.action==="ptz") {
-      cameraVisionController.recordManualPtz(camera.id);
       await tuya.ptz(camera.external_id,input.direction);
     } else {
       const value={auto:"0",off:"1",on:"2"}[input.mode];
@@ -4728,1203 +4425,9 @@ app.post("/cameras/:id/control",auth,permit("devices:command"),async(req,res)=>{
   }
 });
 
-app.post("/cameras/:id/ai/frame", auth, permit("cameras:read"), async (req, res) => {
-  const camera = (await db.query("SELECT id, room_id, ai_enabled, tracking_enabled FROM cameras WHERE id=$1", [req.params.id])).rows[0];
-  if (!camera) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
-  if (!(await cameraAllowed(req, camera.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-
-  let imageBuffer = null;
-  if (req.body?.image) {
-    const raw = String(req.body.image).includes(",") ? req.body.image.split(",")[1] : req.body.image;
-    imageBuffer = Buffer.from(raw, "base64");
-  } else if (Buffer.isBuffer(req.body)) {
-    imageBuffer = req.body;
-  }
-
-  if (!imageBuffer || imageBuffer.length === 0) {
-    return res.status(400).json({ error: "MISSING_FRAME" });
-  }
-
-  cameraFrameProvider.pushFrame(camera.id, imageBuffer, req.body?.mimeType || "image/jpeg");
-
-  if (camera.ai_enabled === false) {
-    return res.json({ ok: true, aiEnabled: false, state: cameraEventEngine.getState(camera.id) });
-  }
-
-  const detection = await localVisionService.detect({
-    cameraId: camera.id,
-    imageBuffer,
-    conf: Number(req.body?.conf || 0.25),
-  });
-
-  const state = await cameraEventEngine.processDetection({
-    cameraId: camera.id,
-    roomId: camera.room_id,
-    detectionResult: detection,
-  });
-
-  res.json({ ok: true, state, peopleCount: detection.peopleCount, people: detection.people });
-});
-
-app.get("/cameras/:id/ai/state", auth, permit("cameras:read"), async (req, res) => {
-  if (!(await cameraAllowed(req, req.params.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  const state = cameraEventEngine.getState(req.params.id);
-  res.json(state);
-});
-
-app.get("/cameras/ai/states", auth, permit("cameras:read"), async (_req, res) => {
-  res.json(cameraEventEngine.getAllStates());
-});
-
-app.get("/cameras/:id/ai/events", auth, permit("cameras:read"), async (req, res) => {
-  if (!(await cameraAllowed(req, req.params.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
-  const events = await cameraEventEngine.getRecentEvents({ cameraId: req.params.id, limit });
-  res.json(events);
-});
-
-app.get("/cameras/:id/ai/clip", auth, permit("cameras:read"), async (req, res) => {
-  if (!(await cameraAllowed(req, req.params.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  const count = Math.min(Math.max(Number(req.query.count || 10), 1), 20);
-  const clipBuffer = await localVisionService.getRecentClip(req.params.id, count);
-  if (!clipBuffer) return res.status(404).json({ error: "NO_CLIP_AVAILABLE" });
-  res.set("Content-Type", "image/gif");
-  res.set("Cache-Control", "no-cache, no-store");
-  res.send(clipBuffer);
-});
-
-app.get("/cameras/:id/ai/snapshot", auth, permit("cameras:read"), async (req, res) => {
-  if (!(await cameraAllowed(req, req.params.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  const frame = cameraFrameProvider.getLatestFrame(req.params.id) ||
-    await localVisionService.getLatestFrame(req.params.id);
-  if (!frame?.buffer) return res.status(404).json({ error: "NO_FRAME_AVAILABLE" });
-  res.set("Content-Type", frame.mimeType || "image/jpeg");
-  res.set("Cache-Control", "no-cache, no-store");
-  res.send(frame.buffer);
-});
-
-app.get("/rooms/:id/ai/events", auth, permit("cameras:read"), async (req, res) => {
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [req.params.id])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-  const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
-  const events = await cameraEventEngine.getRecentEvents({ roomId: req.params.id, limit });
-  res.json(events);
-});
-
-app.post("/cameras/:id/ai/analyze", auth, permit("cameras:read"), async (req, res) => {
-  const camera = (await db.query("SELECT id, room_id, analysis_enabled FROM cameras WHERE id=$1", [req.params.id])).rows[0];
-  if (!camera) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
-  if (!(await cameraAllowed(req, camera.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  if (camera.analysis_enabled === false) {
-    return res.status(409).json({ error: "AI_ANALYSIS_DISABLED", description: "Анализ отключен в настройках этой камеры" });
-  }
-
-  const question = String(req.body?.question || "Determine what happened during these frames.").slice(0, 300);
-  const frames = cameraFrameProvider.getFrames(camera.id, 10, 4);
-  const state = cameraEventEngine.getState(camera.id);
-
-  const result = await localVisionService.analyze({
-    cameraId: camera.id,
-    frames,
-    question,
-    manual: true,
-    yoloContext: state,
-  });
-
-  await audit(req, "camera.ai.analyze", "camera", camera.id, null, { question, result });
-  res.json(result);
-});
-
-app.post("/rooms/:id/ai/inspect", auth, permit("devices:command"), async (req, res) => {
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [req.params.id])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-
-  const report = await cameraVisionController.inspectRoom(req.params.id);
-  await audit(req, "room.ai.inspect", "room", req.params.id, null, report);
-  res.json(report);
-});
-
-app.post("/rooms/:id/ai/query", auth, permit("cameras:read"), async (req, res) => {
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [req.params.id])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-
-  const question = z.string().min(1).max(300).parse(req.body?.question);
-  const canControlPtz = isOwner(req) || (req.user?.permissions || []).some(p => p === "*" || p === "devices:command");
-  const response = await cameraAIAgent.answerQuestion({ roomId: req.params.id, question, canControlPtz });
-  res.json(response);
-});
-
-app.get("/rooms/:id/headset/state", auth, permit("cameras:read"), async (req, res) => {
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [req.params.id])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-
-  const roomState = await headsetTrackingEngine.getRoomHeadsetState(req.params.id);
-  res.json(roomState);
-});
-
-app.post("/rooms/:id/headset/inspect", auth, permit("devices:command"), async (req, res) => {
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [req.params.id])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-
-  try {
-    const report = await headsetTrackingEngine.inspectRoomHeadsets(req.params.id, {
-      cameraVisionController,
-      visionService: localVisionService,
-      frameProvider: cameraFrameProvider,
-    });
-    await audit(req, "room.headset.inspect", "room", req.params.id, null, report);
-    res.json(report);
-  } catch (err) {
-    if (err.code === "MANUAL_PTZ_ACTIVE") {
-      return res.status(423).json({ error: "MANUAL_PTZ_ACTIVE", message: err.message });
-    }
-    throw err;
-  }
-});
-
-app.patch("/rooms/:id/headset/settings", auth, permit("devices:command"), async (req, res) => {
-  const input = z.object({
-    expectedHeadsetCount: z.number().int().min(0).max(100).nullable().optional(),
-  }).parse(req.body);
-
-  const room = (await db.query("SELECT * FROM rooms WHERE id=$1", [req.params.id])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-
-  const count = input.expectedHeadsetCount !== undefined ? input.expectedHeadsetCount : room.expected_headset_count;
-  const { rows } = await db.query(
-    "UPDATE rooms SET expected_headset_count=$1 WHERE id=$2 RETURNING *",
-    [count, req.params.id]
-  );
-  headsetTrackingEngine.setRoomExpectedHeadsets(req.params.id, count);
-  await audit(req, "room.headset_settings.update", "rooms", req.params.id, null, rows[0]);
-  res.json(rows[0]);
-});
-
-// AI Dataset & Model CRM Lifecycle Routes
-app.get("/api/ai/dataset/status", auth, permit("cameras:read"), async (_req, res) => {
-  const status = await localVisionService.getPipelineStatus();
-  res.json(status);
-});
-
-// Dataset capture must distinguish a live worker frame from a camera that is
-// merely online in Tuya but currently returning its loading placeholder.
-// Filter every worker entry through camera RBAC so this diagnostic cannot
-// reveal another location's camera IDs or state.
-app.get("/api/ai/dataset/camera-status", auth, permit("cameras:read"), async (req, res) => {
-  const workers = await localVisionService.getWorkerStatus();
-  const visible = {};
-  for (const [cameraId, worker] of Object.entries(workers || {})) {
-    if (await cameraAllowed(req, cameraId)) visible[cameraId] = worker;
-  }
-  res.json({ cameras: visible });
-});
-
-app.post("/api/ai/dataset/sessions/start", auth, permit("devices:command"), async (req, res) => {
-  const input = z.object({
-    roomId: z.string().min(1),
-    cameraId: z.string().min(1),
-    notes: z.string().optional().default(""),
-    autoCaptureEnabled: z.boolean().optional().default(false),
-    captureIntervalSec: z.number().int().min(3).max(3600).optional().default(12),
-  }).parse(req.body);
-
-  const camera = (await db.query("SELECT * FROM cameras WHERE id=$1", [input.cameraId])).rows[0];
-  if (!camera) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [input.roomId])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-
-  if (camera.room_id !== input.roomId) {
-    return res.status(400).json({ error: "CAMERA_ROOM_MISMATCH", message: "Camera does not belong to specified room" });
-  }
-  if (!(await cameraAllowed(req, input.cameraId))) {
-    return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  }
-  if (!(await locationAllowed(req, room.location_id))) {
-    return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-  }
-
-  const client = await db.connect();
-  let session = null;
-  try {
-    await client.query("BEGIN");
-    await client.query(
-      "UPDATE ai_capture_sessions SET status='CLOSED', closed_at=now() WHERE room_id=$1 AND camera_id=$2 AND status='ACTIVE'",
-      [input.roomId, input.cameraId]
-    );
-    const { rows } = await client.query(
-      `INSERT INTO ai_capture_sessions
-       (room_id, camera_id, status, notes, created_by, auto_capture_enabled, capture_interval_sec)
-       VALUES ($1, $2, 'ACTIVE', $3, $4, $5, $6) RETURNING *`,
-      [input.roomId, input.cameraId, input.notes, req.user?.sub || null, input.autoCaptureEnabled, input.captureIntervalSec]
-    );
-    session = rows[0];
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
-  await audit(req, "ai.dataset.session_start", "ai_capture_session", session.id, null, session);
-  void syncAiWorkersSafe();
-  res.status(201).json(session);
-});
-
-app.post("/api/ai/dataset/sessions/:id/stop", auth, permit("devices:command"), async (req, res) => {
-  const sess = (await db.query(
-    "SELECT s.*, r.location_id FROM ai_capture_sessions s JOIN rooms r ON r.id = s.room_id WHERE s.id=$1",
-    [req.params.id]
-  )).rows[0];
-  if (!sess) return res.status(404).json({ error: "SESSION_NOT_FOUND" });
-
-  if (!(await cameraAllowed(req, sess.camera_id))) {
-    return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  }
-  if (!(await locationAllowed(req, sess.location_id))) {
-    return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-  }
-
-  const { rows } = await db.query(
-    "UPDATE ai_capture_sessions SET status='CLOSED', closed_at=now() WHERE id=$1 RETURNING *",
-    [req.params.id]
-  );
-  const updated = rows[0];
-  await audit(req, "ai.dataset.session_stop", "ai_capture_session", req.params.id, sess, updated);
-  void syncAiWorkersSafe();
-  res.json(updated);
-});
-
-app.get("/api/ai/dataset/sessions/active", auth, permit("cameras:read"), async (req, res) => {
-  const { rows } = await db.query(
-    "SELECT s.*, r.name as room_name, c.name as camera_name, r.location_id FROM ai_capture_sessions s JOIN rooms r ON r.id=s.room_id JOIN cameras c ON c.id=s.camera_id WHERE s.status='ACTIVE' ORDER BY s.created_at DESC"
-  );
-  const filtered = [];
-  for (const row of rows) {
-    if ((await cameraAllowed(req, row.camera_id)) && (await locationAllowed(req, row.location_id))) {
-      filtered.push(row);
-    }
-  }
-  res.json({ sessions: filtered });
-});
-
-app.get("/api/ai/dataset/queue", auth, permit("cameras:read"), async (req, res) => {
-  const statusFilter = String(req.query.status || "all");
-  const result = await localVisionService.getVerificationQueue(statusFilter);
-  const items = Array.isArray(result.items) ? result.items : [];
-  const filtered = [];
-  for (const item of items) {
-    if (!item.cameraId || !item.roomId) {
-      if (isOwner(req)) filtered.push(item);
-      continue;
-    }
-    const camera = (await db.query("SELECT id, room_id FROM cameras WHERE id=$1", [item.cameraId])).rows[0];
-    const room = (await db.query("SELECT id, location_id FROM rooms WHERE id=$1", [item.roomId])).rows[0];
-    if (!camera || !room || camera.room_id !== item.roomId) {
-      if (isOwner(req)) filtered.push(item);
-      continue;
-    }
-    if (!(await cameraAllowed(req, item.cameraId))) {
-      continue;
-    }
-    if (!(await locationAllowed(req, room.location_id))) {
-      continue;
-    }
-    filtered.push(item);
-  }
-  res.json({ items: filtered, count: filtered.length });
-});
-
-app.get("/api/ai/dataset/samples/:id/recovery", auth, async (req, res) => {
-  if (!isOwner(req)) {
-    return res.status(403).json({ error: "OWNER_REQUIRED", message: "Only owners may access the sample recovery route" });
-  }
-  const meta = await localVisionService.getSampleMetadata(req.params.id);
-  if (!meta) {
-    return res.status(404).json({ error: "SAMPLE_NOT_FOUND" });
-  }
-  const imgBuffer = await localVisionService.getSampleImage(req.params.id);
-  res.json({
-    sampleId: req.params.id,
-    metadata: meta,
-    hasImage: Boolean(imgBuffer && imgBuffer.length > 0),
-  });
-});
-
-app.get("/api/ai/dataset/samples/:id/image", auth, permit("cameras:read"), async (req, res) => {
-  const meta = await localVisionService.getSampleMetadata(req.params.id);
-  if (!meta) {
-    return res.status(404).json({ error: "SAMPLE_NOT_FOUND" });
-  }
-  if (!meta.cameraId || !meta.roomId) {
-    return res.status(403).json({ error: "SAMPLE_SCOPING_FAILED", message: "Sample is missing camera or room scoping" });
-  }
-  const camera = (await db.query("SELECT id, room_id FROM cameras WHERE id=$1", [meta.cameraId])).rows[0];
-  const room = (await db.query("SELECT id, location_id FROM rooms WHERE id=$1", [meta.roomId])).rows[0];
-  if (!camera || !room) {
-    return res.status(403).json({ error: "SAMPLE_SCOPING_FAILED", message: "Sample camera or room could not be resolved" });
-  }
-  if (camera.room_id !== meta.roomId) {
-    return res.status(403).json({ error: "CAMERA_ROOM_MISMATCH", message: "Camera does not belong to specified room" });
-  }
-  if (!(await cameraAllowed(req, meta.cameraId))) {
-    return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  }
-  if (!(await locationAllowed(req, room.location_id))) {
-    return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-  }
-  const imgBuffer = await localVisionService.getSampleImage(req.params.id);
-  if (!imgBuffer) {
-    return res.status(404).json({ error: "SAMPLE_IMAGE_NOT_FOUND" });
-  }
-  res.set("Content-Type", "image/jpeg");
-  res.set("Cache-Control", "no-cache, no-store");
-  res.send(imgBuffer);
-});
-
-app.post("/api/ai/dataset/capture", auth, permit("devices:command"), async (req, res) => {
-  const input = z.object({
-    cameraId: z.string().min(1),
-    roomId: z.string().min(1),
-    preset: z.string().optional().default("default"),
-    captureSessionId: z.string().optional().nullable(),
-  }).parse(req.body);
-
-  const camera = (await db.query("SELECT * FROM cameras WHERE id=$1", [input.cameraId])).rows[0];
-  if (!camera) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [input.roomId])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-
-  // Camera-room membership validation
-  if (camera.room_id !== input.roomId) {
-    return res.status(400).json({ error: "CAMERA_ROOM_MISMATCH", message: "Camera does not belong to specified room" });
-  }
-
-  // Location and camera permissions
-  if (!(await cameraAllowed(req, input.cameraId))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-
-  // Server session validation / binding
-  let resolvedSessionId = null;
-  if (input.captureSessionId) {
-    const sessRow = (await db.query(
-      "SELECT id, room_id, camera_id, status FROM ai_capture_sessions WHERE id=$1",
-      [input.captureSessionId]
-    )).rows[0];
-    if (!sessRow || sessRow.status !== "ACTIVE") {
-      return res.status(400).json({ error: "SESSION_INVALID", message: "Capture session is not active or not found" });
-    }
-    if (sessRow.room_id !== input.roomId || sessRow.camera_id !== input.cameraId) {
-      return res.status(400).json({ error: "SESSION_MISMATCH", message: "Capture session room or camera mismatch" });
-    }
-    resolvedSessionId = sessRow.id;
-  } else {
-    const activeRow = (await db.query(
-      "SELECT id FROM ai_capture_sessions WHERE room_id=$1 AND camera_id=$2 AND status='ACTIVE' ORDER BY created_at DESC LIMIT 1",
-      [input.roomId, input.cameraId]
-    )).rows[0];
-    if (!activeRow) {
-      return res.status(400).json({
-        error: "NO_ACTIVE_SESSION",
-        message: "No active capture session exists for this camera and room. Start a capture session before capturing.",
-      });
-    }
-    resolvedSessionId = activeRow.id;
-  }
-
-  // Unified PTZ navigation and settling
-  let settledAt = Date.now();
-  if (input.preset && input.preset !== "default" && cameraVisionController) {
-    try {
-      const moveRes = await cameraVisionController.moveToPresetAndSettle(input.cameraId, input.preset);
-      settledAt = moveRes.settledAt;
-    } catch (err) {
-      return res.status(502).json({
-        error: "PRESET_UNAVAILABLE",
-        message: `PTZ preset navigation failed: ${err?.message || err}`,
-      });
-    }
-  }
-
-  // Fresh frame cutoff polling: timestamp > settledAt. The API has a small
-  // local cache and the AI worker owns the continuous stream buffer. A stale
-  // item in the former must never prevent us from checking the latter.
-  let frameObj = null;
-  const maxPollMs = 8000;
-  const pollStart = Date.now();
-  const frameTime = (frame) => {
-    if (!frame?.timestamp) return NaN;
-    if (typeof frame.timestamp === "number") {
-      // Worker timestamps are seconds since epoch, API timestamps are millis.
-      return frame.timestamp < 100_000_000_000 ? frame.timestamp * 1000 : frame.timestamp;
-    }
-    return new Date(frame.timestamp).getTime();
-  };
-
-  while (Date.now() - pollStart <= maxPollMs) {
-    let cachedCandidate = null;
-    if (cameraFrameProvider) {
-      cachedCandidate = cameraFrameProvider.getLatestFrame(input.cameraId);
-    }
-    if (cachedCandidate?.buffer && frameTime(cachedCandidate) > settledAt) {
-      frameObj = cachedCandidate;
-      break;
-    }
-
-    // Always check the worker when the local candidate is stale. Before this
-    // fallback existed, one old event frame made manual dataset capture fail
-    // even though the worker had already decoded a fresh camera frame.
-    if (localVisionService) {
-      const workerCandidate = await localVisionService.getLatestFrame(input.cameraId).catch(() => null);
-      if (workerCandidate?.buffer && frameTime(workerCandidate) > settledAt) {
-        frameObj = workerCandidate;
-        if (cameraFrameProvider) {
-          cameraFrameProvider.pushFrame(
-            input.cameraId,
-            workerCandidate.buffer,
-            workerCandidate.mimeType || "image/jpeg",
-            frameTime(workerCandidate),
-          );
-        }
-        break;
-      }
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-
-  if (!frameObj?.buffer) {
-    return res.status(503).json({
-      error: "FRAME_UNAVAILABLE",
-      message: "Camera stream did not provide a fresh frame after PTZ settling. Check that the AI worker is online and the camera stream is active.",
-    });
-  }
-
-  const detection = await localVisionService.detectHeadsets({
-    cameraId: input.cameraId,
-    imageBuffer: frameObj.buffer,
-    conf: 0.35,
-  }).catch(() => ({ headsets: [] }));
-
-  const initialBboxes = (detection.headsets || []).map((h) => ({
-    classId: 0,
-    x: h.bbox.x,
-    y: h.bbox.y,
-    width: h.bbox.width,
-    height: h.bbox.height,
-  }));
-
-  const collectRes = await localVisionService.collectPtzFrame({
-    cameraId: input.cameraId,
-    roomId: input.roomId,
-    preset: input.preset,
-    imageBuffer: frameObj.buffer,
-    timestamp: frameObj.timestamp || new Date().toISOString(),
-    captureSessionId: resolvedSessionId,
-    initialBboxes,
-    autoEnqueue: true,
-  });
-
-  await audit(req, "ai.dataset.capture", "camera", input.cameraId, null, collectRes);
-  res.json(collectRes);
-});
-
-app.post("/api/ai/dataset/samples/:id/verify", auth, permit("devices:command"), async (req, res) => {
-  const meta = await localVisionService.getSampleMetadata(req.params.id);
-  if (!meta) {
-    return res.status(404).json({ error: "SAMPLE_NOT_FOUND" });
-  }
-  if (!meta.cameraId || !meta.roomId) {
-    return res.status(403).json({ error: "SAMPLE_SCOPING_FAILED", message: "Sample is missing camera or room scoping" });
-  }
-  const camera = (await db.query("SELECT id, room_id FROM cameras WHERE id=$1", [meta.cameraId])).rows[0];
-  const room = (await db.query("SELECT id, location_id FROM rooms WHERE id=$1", [meta.roomId])).rows[0];
-  if (!camera || !room) {
-    return res.status(403).json({ error: "SAMPLE_SCOPING_FAILED", message: "Sample camera or room could not be resolved" });
-  }
-  if (camera.room_id !== meta.roomId) {
-    return res.status(403).json({ error: "CAMERA_ROOM_MISMATCH", message: "Camera does not belong to specified room" });
-  }
-  if (!(await cameraAllowed(req, meta.cameraId))) {
-    return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  }
-  if (!(await locationAllowed(req, room.location_id))) {
-    return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-  }
-
-  const input = z.object({
-    approved: z.boolean().default(true),
-    correctedBboxes: z.array(z.object({
-      classId: z.number().int().default(0),
-      x: z.number().min(0).max(1),
-      y: z.number().min(0).max(1),
-      width: z.number().gt(0).max(1),
-      height: z.number().gt(0).max(1),
-    })).optional().nullable(),
-    negativeConfirmed: z.boolean().optional().default(false),
-    notes: z.string().optional().default(""),
-  }).parse(req.body);
-
-  const operatorId = req.user?.username || req.user?.id || "operator";
-  const result = await localVisionService.verifySample({
-    sampleId: req.params.id,
-    operatorId,
-    approved: input.approved,
-    correctedBboxes: input.correctedBboxes,
-    negativeConfirmed: input.negativeConfirmed,
-    notes: input.notes,
-  });
-
-  await audit(req, "ai.dataset.verify_sample", "ai_sample", req.params.id, null, result);
-  res.json(result);
-});
-
-app.post("/api/ai/dataset/export", auth, permit("devices:command"), async (req, res) => {
-  if (!["OWNER", "ADMIN"].includes(req.user?.role)) {
-    return res.status(403).json({ error: "ADMIN_OR_OWNER_REQUIRED" });
-  }
-
-  const input = z.object({
-    version: z.string().regex(/^v\d+\.\d+\.\d+$/).default("v1.0.0"),
-  }).parse(req.body || {});
-
-  try {
-    const result = await localVisionService.exportDatasetSplits({ version: input.version });
-    await audit(req, "ai.dataset.export", "ai_dataset", input.version, null, result);
-    res.json(result);
-  } catch (error) {
-    // Express 4 does not catch rejected async route handlers.  Without this
-    // boundary a normal pipeline validation failure becomes an unhandled
-    // rejection, restarts the API container, and leaks to the UI as 502.
-    const upstreamStatus = Number(error?.status);
-    const isValidationFailure = upstreamStatus >= 400 && upstreamStatus < 500;
-    const status = isValidationFailure ? upstreamStatus : 502;
-    const message = error?.message || "EXPORT_FAILED";
-    console.error(req.requestId, "Dataset export failed:", message);
-    res.status(status).json({
-      error: error?.code || (isValidationFailure ? "EXPORT_FAILED" : "AI_SERVICE_UNAVAILABLE"),
-      message,
-      requestId: req.requestId,
-    });
-  }
-});
-
-app.post("/api/ai/model/train", auth, permit("devices:command"), async (req, res) => {
-  if (!["OWNER", "ADMIN"].includes(req.user?.role)) {
-    return res.status(403).json({ error: "ADMIN_OR_OWNER_REQUIRED" });
-  }
-
-  const input = z.object({
-    epochs: z.number().int().min(1).max(200).optional().default(10),
-    batchSize: z.number().int().min(1).max(64).optional().default(8),
-    imgSize: z.number().int().min(160).max(1280).optional().default(640),
-  }).parse(req.body || {});
-
-  const operatorId = req.user?.username || req.user?.id || "operator";
-  const result = await localVisionService.trainHeadsetModel({
-    epochs: input.epochs,
-    batchSize: input.batchSize,
-    imgSize: input.imgSize,
-    operatorId,
-  });
-
-  await audit(req, "ai.model.train", "ai_model", "candidate_vr_headset", null, result);
-  res.status(202).json(result);
-});
-
-app.get("/api/ai/model/job-status", auth, permit("cameras:read"), async (_req, res) => {
-  const status = await localVisionService.getPipelineJobStatus();
-  res.json(status);
-});
-
-app.post("/api/ai/model/activate", auth, permit("devices:command"), async (req, res) => {
-  if (!["OWNER", "ADMIN"].includes(req.user?.role)) {
-    return res.status(403).json({ error: "ADMIN_OR_OWNER_REQUIRED" });
-  }
-
-  const input = z.object({
-    version: z.string().optional().default("v1.0.0"),
-  }).parse(req.body || {});
-
-  const operatorId = req.user?.username || req.user?.id || "operator";
-  const result = await localVisionService.activateCandidateModel({
-    version: input.version,
-    operatorId,
-  });
-
-  await audit(req, "ai.model.activate", "ai_model", "vr_headset_yolo", null, result);
-  // The AI service validates and swaps the candidate asynchronously. Preserve
-  // that fact at the API boundary so callers cannot mistake job acceptance for
-  // a completed activation.
-  res.status(result?.status === "STARTED" ? 202 : 200).json(result);
-});
-
-app.post("/api/ai/model/rollback", auth, permit("devices:command"), async (req, res) => {
-  if (!["OWNER", "ADMIN"].includes(req.user?.role)) {
-    return res.status(403).json({ error: "ADMIN_OR_OWNER_REQUIRED" });
-  }
-
-  const operatorId = req.user?.username || req.user?.id || "operator";
-  const result = await localVisionService.rollbackModel({ operatorId });
-  await audit(req, "ai.model.rollback", "ai_model", "vr_headset_yolo", null, result);
-  res.json(result);
-});
-
-// Internal signaling & stream worker endpoints (for local ai-service)
-const requireInternalSecret = (req, res, next) => {
-  const secret = req.headers["x-internal-secret"] || req.query?.secret;
-  if (!secret || typeof secret !== "string") {
-    return res.status(403).json({ error: "FORBIDDEN_INTERNAL_ONLY" });
-  }
-  const secretBuf = Buffer.from(secret);
-  const expectedBuf = Buffer.from(env.INTERNAL_API_SECRET);
-  if (secretBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(secretBuf, expectedBuf)) {
-    return res.status(403).json({ error: "FORBIDDEN_INTERNAL_ONLY" });
-  }
-  next();
-};
-
-const internalSessions = new Map();
-
-app.get("/internal/cameras", requireInternalSecret, async (_req, res) => {
-  const { rows } = await db.query(
-    `SELECT c.*, COALESCE(c.location_id, r.location_id) AS location_id,
-      capture.id AS capture_session_id,
-      COALESCE(capture.auto_capture_enabled, false) AS auto_capture_enabled,
-      COALESCE(capture.capture_interval_sec, 12) AS capture_interval_sec,
-      COALESCE((
-        SELECT jsonb_object_agg(s.action_type, jsonb_build_object('enabled', s.enabled, 'config', s.config))
-        FROM activity_settings s WHERE s.room_id = c.room_id
-      ), '{}'::jsonb) AS activity_settings
-     FROM cameras c
-     LEFT JOIN rooms r ON r.id = c.room_id
-     LEFT JOIN LATERAL (
-       SELECT id, auto_capture_enabled, capture_interval_sec
-       FROM ai_capture_sessions
-       WHERE camera_id=c.id AND room_id=c.room_id AND status='ACTIVE'
-       ORDER BY created_at DESC LIMIT 1
-     ) capture ON true
-     WHERE c.ai_enabled = true`
-  );
-  res.json(rows);
-});
-
-app.post("/internal/tuya-webrtc/session", requireInternalSecret, async (req, res) => {
-  const { cameraId, streamType } = req.body || {};
-  const camera = (await db.query("SELECT * FROM cameras WHERE id=$1", [cameraId])).rows[0];
-  if (!camera || camera.provider !== "TUYA" || !camera.external_id) {
-    return res.status(404).json({ error: "TUYA_CAMERA_NOT_FOUND" });
-  }
-  try {
-    const dummySocket = new EventEmitter();
-    dummySocket.id = `internal-${crypto.randomUUID()}`;
-    dummySocket.connected = true;
-
-    const pendingSignals = [];
-    dummySocket.on("signal", (sig) => {
-      pendingSignals.push(sig);
-      if (sig?.type === "disconnect") internalSessions.delete(sig.sessionId);
-    });
-
-    const result = await tuyaWebRTC.startSession({
-      deviceId: camera.external_id,
-      socket: dummySocket,
-      streamType: Number.isInteger(Number(streamType)) && Number(streamType) > 0 ? Number(streamType) : 1,
-      purpose: "ai",
-    });
-    internalSessions.set(result.sessionId, { dummySocket, deviceId: camera.external_id, pendingSignals });
-    res.json(result);
-  } catch (error) {
-    res.status(502).json({ error: error.code || "SESSION_FAILED" });
-  }
-});
-
-app.post("/internal/tuya-webrtc/signal", requireInternalSecret, async (req, res) => {
-  const { sessionId, type, payload, waitForAnswer = true } = req.body || {};
-  const sess = internalSessions.get(sessionId);
-  if (!sess) return res.status(404).json({ error: "SESSION_NOT_FOUND" });
-
-  try {
-    let answerPromise = null;
-    if (type === "offer" && waitForAnswer !== false) {
-      answerPromise = new Promise((resolve, reject) => {
-        const to = setTimeout(() => reject(new Error("Tuya answer timeout")), 10000);
-        const existingAns = sess.pendingSignals.find((s) => s.type === "answer");
-        if (existingAns) {
-          clearTimeout(to);
-          return resolve(existingAns.payload);
-        }
-        sess.dummySocket.on("signal", function onSig(sig) {
-          if (sig?.type === "answer") {
-            clearTimeout(to);
-            sess.dummySocket.off("signal", onSig);
-            resolve(sig.payload);
-          }
-        });
-      });
-    }
-
-    await tuyaWebRTC.signal({ sessionId, socket: sess.dummySocket, type, payload: payload || "" });
-    if (type === "disconnect") internalSessions.delete(sessionId);
-    // A real browser signals the offer, then immediately trickles its ICE
-    // candidates while the camera is preparing the answer. The AI worker needs
-    // that same sequence. Keep the old wait-by-default behaviour for callers
-    // that rely on it, but let the worker collect the answer via /signals.
-    if (type === "offer" && waitForAnswer === false) {
-      return res.json({ ok: true, pending: true });
-    }
-    if (answerPromise) {
-      const answer = await answerPromise;
-      const initialCandidates = sess.pendingSignals
-        .filter((s) => s.type === "candidate")
-        .map((s) => s.payload);
-      return res.json({ ok: true, answer, candidates: initialCandidates });
-    }
-    res.json({ ok: true });
-  } catch (error) {
-    res.status(502).json({ error: error.message });
-  }
-});
-
-app.get("/internal/tuya-webrtc/signals", requireInternalSecret, (req, res) => {
-  const { sessionId } = req.query || {};
-  const sess = internalSessions.get(String(sessionId));
-  if (!sess) return res.status(404).json({ error: "SESSION_NOT_FOUND" });
-  const signals = sess.pendingSignals.splice(0, sess.pendingSignals.length);
-  res.json({ ok: true, signals });
-});
-
-// ==========================================
-// Activity Intelligence & Behavioral Detection Endpoints
-// ==========================================
-
-app.get("/api/activity/state", auth, permit("cameras:read"), async (req, res) => {
-  const roomId = req.query.roomId;
-  const cameraId = req.query.cameraId;
-  if (!roomId && !cameraId) {
-    return res.status(400).json({ error: "ROOM_OR_CAMERA_REQUIRED" });
-  }
-  if (roomId) {
-    const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [roomId])).rows[0];
-    if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-    if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-    const state = activityIntelligenceEngine.getRoomState(roomId);
-    if (state) return res.json(state);
-    const health = await activityIntelligenceEngine.getHealth();
-    return res.json({
-      roomId,
-      status: health.poseEstimatorStatus || health.status || "NOT_OBSERVED",
-      observationStatus: "NOT_OBSERVED",
-      activeEvents: [],
-      peopleCount: 0,
-      health,
-    });
-  }
-  if (cameraId) {
-    if (!(await cameraAllowed(req, cameraId))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-    const state = activityIntelligenceEngine.getCameraState(cameraId);
-    if (state) return res.json(state);
-    const health = await activityIntelligenceEngine.getHealth();
-    return res.json({
-      cameraId,
-      status: health.poseEstimatorStatus || health.status || "NOT_OBSERVED",
-      observationStatus: "NOT_OBSERVED",
-      activeEvents: [],
-      peopleCount: 0,
-      health,
-    });
-  }
-});
-
-app.get("/api/activity/events", auth, permit("cameras:read"), async (req, res) => {
-  const { roomId, locationId, cameraId, limit } = req.query;
-  if (locationId && !(await locationAllowed(req, locationId))) {
-    return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-  }
-  if (roomId) {
-    const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [roomId])).rows[0];
-    if (room && !(await locationAllowed(req, room.location_id))) {
-      return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-    }
-  }
-  if (cameraId && !(await cameraAllowed(req, cameraId))) {
-    return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  }
-
-  const events = await activityIntelligenceEngine.getRecentEvents({
-    roomId,
-    locationId,
-    cameraId,
-    limit: limit ? parseInt(limit, 10) : 50,
-  });
-  res.json({ events });
-});
-
-app.get("/api/activity/health", auth, permit("cameras:read"), async (_req, res) => {
-  const health = await localVisionService.getActivityHealth();
-  res.json(health);
-});
-
-app.get("/api/activity/plugins", auth, permit("cameras:read"), async (_req, res) => {
-  const plugins = await localVisionService.getActivityPlugins();
-  res.json(plugins);
-});
-
-app.put("/api/activity/plugins/:actionType/enable", auth, permit("settings:manage"), async (req, res) => {
-  // A process-global flag would leak a setting from one room into another and
-  // disappear after a worker restart.  Activity settings are deliberately
-  // persisted and scoped through PUT /api/activity/settings instead.
-  res.status(410).json({ error: "ROOM_SCOPED_SETTINGS_REQUIRED" });
-});
-
-app.get("/api/activity/settings", auth, permit("cameras:read"), async (req, res) => {
-  const { roomId, actionType } = req.query;
-  if (!roomId) return res.status(400).json({ error: "ROOM_ID_REQUIRED" });
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [roomId])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-  let q = "SELECT * FROM activity_settings WHERE room_id = $1";
-  const params = [roomId];
-  if (actionType) {
-    params.push(actionType);
-    q += " AND action_type = $2";
-  }
-  const { rows } = await db.query(q, params);
-  res.json({ settings: rows });
-});
-
-app.put("/api/activity/settings", auth, permit("settings:manage"), async (req, res) => {
-  const input = z.object({
-    roomId: z.string().min(1),
-    actionType: z.string().min(1),
-    enabled: z.boolean().optional(),
-    config: z.record(z.any()).optional(),
-  }).parse(req.body);
-
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [input.roomId])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-
-  const { rows } = await db.query(
-    `INSERT INTO activity_settings(room_id, location_id, action_type, enabled, config, updated_at)
-     VALUES($1, $2, $3, COALESCE($4, false), COALESCE($5, '{}'::jsonb), now())
-     ON CONFLICT(room_id, action_type) DO UPDATE SET
-       enabled = COALESCE($4, activity_settings.enabled),
-       config = COALESCE($5, activity_settings.config),
-       updated_at = now()
-     RETURNING *`,
-    [input.roomId, room.location_id, input.actionType, input.enabled, input.config ? JSON.stringify(input.config) : null]
-  );
-  await audit(req, "activity.settings.update", "activity_settings", input.roomId, null, rows[0]);
-  // Worker configuration is derived from these persisted, room-scoped rows.
-  // Sync immediately; restart bootstrap uses the same query.
-  void syncAiWorkersSafe();
-  res.json(rows[0]);
-});
-
-app.post("/rooms/:id/activity/inspect", auth, permit("devices:command"), async (req, res) => {
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [req.params.id])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-
-  const { rows: cameras } = await db.query(
-    "SELECT id FROM cameras WHERE room_id = $1 AND ai_enabled = true",
-    [req.params.id]
-  );
-  if (cameras.length === 0) {
-    return res.json({ status: "NO_ACTIVE_CAMERAS", events: [] });
-  }
-
-  const results = [];
-  for (const cam of cameras) {
-    const frame = cameraFrameProvider.getLatestFrame(cam.id);
-    const result = await activityIntelligenceEngine.processFrame({
-      cameraId: cam.id,
-      roomId: req.params.id,
-      locationId: room.location_id,
-      imageBuffer: frame?.buffer || null,
-      timestamp: frame?.timestamp || null,
-      presetName: cameraVisionController.getCurrentPreset(cam.id),
-    });
-    results.push(result);
-  }
-  await audit(req, "room.activity.inspect", "room", req.params.id, null, { resultsCount: results.length });
-  res.json({ roomId: req.params.id, results });
-});
-
-app.post("/api/activity/dataset/samples", auth, permit("devices:command"), async (req, res) => {
-  const input = z.object({
-    roomId: z.string().min(1),
-    cameraId: z.string().min(1),
-    actionType: z.string().min(1),
-    label: z.enum(["POSITIVE", "HARD_NEGATIVE", "BACKGROUND"]).default("POSITIVE"),
-    videoClipPath: z.string().optional(),
-    durationSec: z.number().optional(),
-    keypointsData: z.record(z.any()).optional().default({}),
-    metadata: z.record(z.any()).optional().default({}),
-  }).parse(req.body);
-
-  const room = (await db.query("SELECT location_id FROM rooms WHERE id=$1", [input.roomId])).rows[0];
-  if (!room) return res.status(404).json({ error: "ROOM_NOT_FOUND" });
-  if (!(await locationAllowed(req, room.location_id))) return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-  const camera = (await db.query(
-    "SELECT c.id FROM cameras c LEFT JOIN rooms r ON r.id=c.room_id WHERE c.id=$1 AND c.room_id=$2 AND COALESCE(c.location_id, r.location_id)=$3",
-    [input.cameraId, input.roomId, room.location_id]
-  )).rows[0];
-  if (!camera) return res.status(403).json({ error: "CAMERA_ROOM_FORBIDDEN" });
-
-  // Requirement 9: Auto/pseudo-labels remain UNVERIFIED until operator approval!
-  const { rows } = await db.query(
-    `INSERT INTO activity_dataset_samples(
-      location_id, room_id, camera_id, action_type, label, verification_status,
-      video_clip_path, duration_sec, keypoints_data, metadata
-    ) VALUES($1, $2, $3, $4, $5, 'UNVERIFIED', $6, $7, $8, $9) RETURNING *`,
-    [
-      room.location_id,
-      input.roomId,
-      input.cameraId,
-      input.actionType,
-      input.label,
-      input.videoClipPath || null,
-      input.durationSec || null,
-      JSON.stringify(input.keypointsData || {}),
-      JSON.stringify(input.metadata || {}),
-    ]
-  );
-  await audit(req, "activity.dataset.sample_captured", "activity_sample", rows[0].id, null, rows[0]);
-  res.status(201).json(rows[0]);
-});
-
-app.put("/api/activity/dataset/samples/:id/verify", auth, permit("settings:manage"), async (req, res) => {
-  const input = z.object({
-    approved: z.boolean(),
-    label: z.enum(["POSITIVE", "HARD_NEGATIVE", "BACKGROUND"]).optional(),
-  }).parse(req.body);
-
-  const operatorId = req.user?.id || req.user?.email || "operator";
-  const newStatus = input.approved ? "VERIFIED" : "REJECTED";
-  const sample = (await db.query(
-    "SELECT id, location_id, room_id FROM activity_dataset_samples WHERE id=$1",
-    [req.params.id]
-  )).rows[0];
-  if (!sample) return res.status(404).json({ error: "SAMPLE_NOT_FOUND" });
-  if (!sample.location_id) {
-    if (!isOwner(req)) return res.status(403).json({ error: "SAMPLE_SCOPE_UNKNOWN_OWNER_REQUIRED" });
-  } else if (!(await locationAllowed(req, sample.location_id))) {
-    return res.status(403).json({ error: "LOCATION_FORBIDDEN" });
-  }
-
-  let query = "UPDATE activity_dataset_samples SET verification_status=$1, operator_id=$2, verified_at=now()";
-  const params = [newStatus, operatorId];
-  if (input.label) {
-    params.push(input.label);
-    query += `, label=$${params.length}`;
-  }
-  params.push(req.params.id);
-  query += ` WHERE id=$${params.length} RETURNING *`;
-
-  const { rows } = await db.query(query, params);
-  if (!rows[0]) return res.status(404).json({ error: "SAMPLE_NOT_FOUND" });
-
-  await audit(req, "activity.dataset.sample_verified", "activity_sample", req.params.id, null, rows[0]);
-  res.json(rows[0]);
-});
-
-app.get("/api/activity/dataset/samples", auth, permit("cameras:read"), async (req, res) => {
-  const { actionType, status, limit } = req.query;
-  let q = "SELECT * FROM activity_dataset_samples WHERE TRUE";
-  const params = [];
-  if (!isOwner(req)) {
-    params.push(req.user.sub);
-    q += ` AND location_id IN (SELECT location_id FROM user_locations WHERE user_id=$${params.length})`;
-  }
-  if (actionType) {
-    params.push(actionType);
-    q += ` AND action_type = $${params.length}`;
-  }
-  if (status) {
-    params.push(status);
-    q += ` AND verification_status = $${params.length}`;
-  }
-  params.push(limit ? parseInt(limit, 10) : 50);
-  q += ` ORDER BY created_at DESC LIMIT $${params.length}`;
-
-  const { rows } = await db.query(q, params);
-  res.json({ samples: rows });
-});
-
-app.post("/internal/tuya/hls", requireInternalSecret, async (req, res) => {
-  const { cameraId } = req.body || {};
-  const camera = (await db.query("SELECT * FROM cameras WHERE id=$1", [cameraId])).rows[0];
-  if (!camera || !camera.external_id) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
-  try {
-    const endpoint = await tuya.allocateHls(camera.external_id);
-    res.json({ endpoint });
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
-
-app.post("/internal/ai/camera-state", requireInternalSecret, async (req, res) => {
-  const { cameraId, peopleCount, people, motion, unusual, unusualDescription, status, image } = req.body || {};
-  if (!cameraId) return res.status(400).json({ error: "MISSING_CAMERA_ID" });
-
-  const camera = (await db.query(
-    "SELECT c.id, c.room_id, COALESCE(c.location_id, r.location_id) AS location_id, c.ai_enabled, c.tracking_enabled FROM cameras c LEFT JOIN rooms r ON r.id = c.room_id WHERE c.id = $1",
-    [cameraId]
-  )).rows[0];
-
-  if (!camera || camera.ai_enabled === false) {
-    return res.json({ ok: true, ignored: true });
-  }
-
-  if (image) {
-    try {
-      const frameBuf = Buffer.from(image, "base64");
-      cameraFrameProvider.pushFrame(camera.id, frameBuf);
-    } catch (err) {
-      console.warn("Failed to push worker frame into cameraFrameProvider:", err.message);
-    }
-  }
-
-  if (status === "OFFLINE" || status === "ONLINE") {
-    await cameraEventEngine.handleCameraStatus({
-      cameraId: camera.id,
-      status,
-      roomId: camera.room_id,
-      locationId: camera.location_id,
-    });
-  }
-
-  if (status !== "OFFLINE" && peopleCount !== undefined) {
-    // The worker normally filters this already.  Keep the API boundary strict
-    // as well so an uncertain person can never occupy a room or start PTZ.
-    const confirmedPeople = Array.isArray(people)
-      ? people.filter((person) => Number(person?.confidence) > 0.85)
-      : [];
-    const state = await cameraEventEngine.processDetection({
-      cameraId: camera.id,
-      roomId: camera.room_id,
-      locationId: camera.location_id,
-      detectionResult: {
-        peopleCount: confirmedPeople.length,
-        people: confirmedPeople,
-        motion: Boolean(motion),
-        unusual: Boolean(unusual),
-        unusualDescription,
-      },
-    });
-
-    if (camera.tracking_enabled && confirmedPeople.length > 0) {
-      cameraVisionController.processAutoTracking(camera.id, confirmedPeople).catch(() => {});
-    }
-
-    return res.json({ ok: true, state });
-  }
-
-  res.json({ ok: true, status });
-});
-
-// The AI worker sends completed pose/action inference here.  Scope is never
-// accepted from the worker: the API derives camera -> room -> location from
-// PostgreSQL before persistence, Socket.IO or Telegram can occur.
-app.post("/internal/ai/camera-activity", requireInternalSecret, async (req, res) => {
-  const { cameraId, preset, timestamp, result: rawResult, image } = req.body || {};
-  if (!cameraId || !rawResult || typeof rawResult !== "object") {
-    return res.status(400).json({ error: "INVALID_ACTIVITY_PAYLOAD" });
-  }
-  const camera = (await db.query(
-    "SELECT c.id, c.room_id, COALESCE(c.location_id, r.location_id) AS location_id, c.ai_enabled FROM cameras c LEFT JOIN rooms r ON r.id=c.room_id WHERE c.id=$1",
-    [cameraId]
-  )).rows[0];
-  if (!camera || camera.ai_enabled === false) return res.json({ ok: true, ignored: true });
-
-  const { rows: enabledSettings } = camera.room_id
-    ? await db.query("SELECT action_type FROM activity_settings WHERE room_id=$1 AND enabled=true", [camera.room_id])
-    : { rows: [] };
-  const enabledActions = new Set(enabledSettings.map((row) => row.action_type));
-  const safeEvents = Array.isArray(rawResult.events)
-    ? rawResult.events.filter((event) => enabledActions.has(event?.actionType || event?.action_type))
-    : [];
-  const result = { ...rawResult, events: safeEvents };
-  let imageBuffer = null;
-  if (safeEvents.length && typeof image === "string" && image.length <= 9_000_000) {
-    try { imageBuffer = Buffer.from(image, "base64"); } catch { imageBuffer = null; }
-  }
-  const state = await activityIntelligenceEngine.processResult({
-    cameraId: camera.id,
-    roomId: camera.room_id,
-    locationId: camera.location_id,
-    presetName: typeof preset === "string" ? preset : "default",
-    timestamp: typeof timestamp === "number" ? new Date(timestamp * 1000).toISOString() : null,
-    result,
-    imageBuffer,
-  });
-  res.json({ ok: true, state });
-});
-
-app.post("/internal/ai/camera-headsets", requireInternalSecret, async (req, res) => {
-  const { cameraId, preset, headsets = [], people = [], status, modelStatus } = req.body || {};
-  const camera = (
-    await db.query(
-      "SELECT c.*, COALESCE(c.location_id, r.location_id) AS location_id FROM cameras c LEFT JOIN rooms r ON r.id = c.room_id WHERE c.id=$1",
-      [cameraId]
-    )
-  ).rows[0];
-  if (!camera) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
-
-  const state = await headsetTrackingEngine.processDetections({
-    cameraId: camera.id,
-    preset: preset || "default",
-    detectedHeadsets: Array.isArray(headsets) ? headsets : [],
-    // Person confidence was already filtered by the worker; retain the same
-    // threshold at this boundary before using it to suppress an alert.
-    people: Array.isArray(people) ? people.filter((person) => Number(person?.confidence) > 0.85) : [],
-    status: status || modelStatus || "READY",
-    modelStatus: modelStatus || status || "READY",
-    roomId: camera.room_id,
-    locationId: camera.location_id,
-    cameraName: camera.name,
-  });
-
-  res.json({ ok: true, state });
-});
-
-app.patch("/cameras/:id/ai/settings", auth, permit("cameras:manage"), async (req, res) => {
-  const input = z.object({
-    aiEnabled: z.boolean().optional(),
-    trackingEnabled: z.boolean().optional(),
-    analysisEnabled: z.boolean().optional(),
-    headsetTrackingEnabled: z.boolean().optional(),
-  }).parse(req.body);
-
-  const before = (await db.query("SELECT * FROM cameras WHERE id=$1", [req.params.id])).rows[0];
-  if (!before) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
-  if (!(await cameraAllowed(req, before.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-
-  const aiEnabled = input.aiEnabled ?? before.ai_enabled ?? true;
-  const trackingEnabled = input.trackingEnabled ?? before.tracking_enabled ?? false;
-  const analysisEnabled = input.analysisEnabled ?? before.analysis_enabled ?? true;
-  const headsetTrackingEnabled = input.headsetTrackingEnabled ?? before.headset_tracking_enabled ?? false;
-
-  const { rows } = await db.query(
-    `UPDATE cameras SET ai_enabled=$1, tracking_enabled=$2, analysis_enabled=$3, headset_tracking_enabled=$4 WHERE id=$5 RETURNING *`,
-    [aiEnabled, trackingEnabled, analysisEnabled, headsetTrackingEnabled, req.params.id]
-  );
-
-  cameraVisionController.setTracking(req.params.id, trackingEnabled);
-  void syncAiWorkersSafe();
-  await audit(req, "camera.ai.settings.update", "camera", req.params.id, before, rows[0]);
-  res.json(rows[0]);
-});
-
 app.get("/cameras/:id/presets", auth, permit("cameras:read"), async (req, res) => {
   if (!(await cameraAllowed(req, req.params.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  const presets = await cameraVisionController.getPresets(req.params.id);
+  const presets = await cameraPresets.getPresets(req.params.id);
   res.json(presets);
 });
 
@@ -5954,133 +4457,9 @@ app.post("/cameras/:id/presets/:name/goto", auth, permit("devices:command"), asy
   if (!camera) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
   if (!(await cameraAllowed(req, camera.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
 
-  await cameraVisionController.lookAtPreset(camera.id, req.params.name);
+  await cameraPresets.lookAtPreset(camera.id, req.params.name);
   await audit(req, "camera.preset.goto", "camera", camera.id, null, { preset: req.params.name });
   res.json({ ok: true, preset: req.params.name });
-});
-
-app.get("/cameras/:id/headset/zones", auth, permit("cameras:read"), async (req, res) => {
-  if (!(await cameraAllowed(req, req.params.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  const preset = req.query.preset ? String(req.query.preset) : null;
-  const zones = headsetTrackingEngine.getZones(req.params.id, preset);
-  res.json(zones);
-});
-
-app.post("/cameras/:id/headset/zones", auth, permit("cameras:manage"), async (req, res) => {
-  const camera = (await db.query("SELECT id FROM cameras WHERE id=$1", [req.params.id])).rows[0];
-  if (!camera) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
-  if (!(await cameraAllowed(req, camera.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-
-  const input = z.object({
-    presetName: z.string().min(1).max(80).default("default"),
-    name: z.string().min(1).max(80),
-    zoneType: z.enum(["WORK_ZONE", "CHARGING_BASE"]).default("WORK_ZONE"),
-    headsetId: z.string().max(80).optional().nullable(),
-    x: z.number().min(0).max(1).default(0),
-    y: z.number().min(0).max(1).default(0),
-    width: z.number().min(0).max(1).default(0.1),
-    height: z.number().min(0).max(1).default(0.1),
-    polygon: z.array(z.object({ x: z.number(), y: z.number() })).optional().nullable(),
-    baseStationId: z.string().min(1).max(80).default("default"),
-    isCanonicalBase: z.boolean().default(false),
-    expectedHeadsetCount: z.number().int().min(0).max(100).optional().nullable(),
-    enabled: z.boolean().default(true),
-  }).parse(req.body);
-
-  const camRoom = (await db.query("SELECT room_id FROM cameras WHERE id=$1", [camera.id])).rows[0]?.room_id;
-
-  let effectiveBaseStationId = input.baseStationId;
-  if (input.zoneType === "CHARGING_BASE" && (!req.body?.baseStationId || req.body.baseStationId === "default")) {
-    if (camRoom) {
-      const existingBases = (
-        await db.query(
-          `SELECT z.id, z.name, z.camera_id, z.base_station_id
-           FROM camera_headset_zones z
-           JOIN cameras c ON c.id = z.camera_id
-           WHERE c.room_id = $1 AND z.zone_type = 'CHARGING_BASE'`,
-          [camRoom]
-        )
-      ).rows;
-      if (existingBases.length > 0 && !req.body?.baseStationId) {
-        const baseSlug = input.name.toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^_+|_+$/g, "") || "base";
-        effectiveBaseStationId = `${baseSlug}_${camera.id.slice(0, 8)}`;
-      }
-    }
-  }
-
-  if (input.zoneType === "CHARGING_BASE" && input.isCanonicalBase) {
-    if (!camRoom) {
-      return res.status(400).json({
-        error: "CANONICAL_BASE_REQUIRES_ROOM",
-        message: "Canonical charging base station requires camera to be assigned to a room.",
-      });
-    }
-    const existingCanonical = (
-      await db.query(
-        `SELECT z.id, z.camera_id
-         FROM camera_headset_zones z
-         JOIN cameras c ON c.id = z.camera_id
-         WHERE (z.room_id = $1 OR c.room_id = $1) AND z.base_station_id = $2 AND z.is_canonical_base = true`,
-        [camRoom, effectiveBaseStationId]
-      )
-    ).rows[0];
-    if (existingCanonical) {
-      return res.status(400).json({
-        error: "CANONICAL_BASE_ALREADY_EXISTS",
-        message: `A canonical view already exists for base station '${effectiveBaseStationId}' in this room (zone ${existingCanonical.id}). Only one canonical view is permitted per physical base station per room.`,
-      });
-    }
-  }
-
-  const { rows } = await db.query(
-    `INSERT INTO camera_headset_zones(
-       camera_id, room_id, preset_name, name, zone_type, headset_id, x, y, width, height, polygon,
-       base_station_id, is_canonical_base, expected_headset_count, enabled
-     )
-     VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-     RETURNING *`,
-    [
-      camera.id,
-      camRoom || null,
-      input.presetName,
-      input.name,
-      input.zoneType,
-      input.headsetId || null,
-      input.x,
-      input.y,
-      input.width,
-      input.height,
-      input.polygon ? JSON.stringify(input.polygon) : null,
-      effectiveBaseStationId,
-      input.isCanonicalBase,
-      input.expectedHeadsetCount ?? null,
-      input.enabled,
-    ]
-  );
-  headsetTrackingEngine.addZoneToCache(rows[0]);
-  await audit(req, "camera.headset_zone.create", "camera_headset_zones", rows[0].id, null, rows[0]);
-  res.status(201).json(rows[0]);
-});
-
-app.delete("/cameras/:id/headset/zones/:zoneId", auth, permit("cameras:manage"), async (req, res) => {
-  const camera = (await db.query("SELECT id FROM cameras WHERE id=$1", [req.params.id])).rows[0];
-  if (!camera) return res.status(404).json({ error: "CAMERA_NOT_FOUND" });
-  if (!(await cameraAllowed(req, camera.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-
-  const { rowCount } = await db.query("DELETE FROM camera_headset_zones WHERE id=$1 AND camera_id=$2", [
-    req.params.zoneId,
-    camera.id,
-  ]);
-  if (!rowCount) return res.status(404).json({ error: "ZONE_NOT_FOUND" });
-  headsetTrackingEngine.removeZoneFromCache(req.params.zoneId, camera.id);
-  await audit(req, "camera.headset_zone.delete", "camera_headset_zones", req.params.zoneId, null, null);
-  res.json({ ok: true });
-});
-
-app.get("/cameras/:id/headset/state", auth, permit("cameras:read"), async (req, res) => {
-  if (!(await cameraAllowed(req, req.params.id))) return res.status(403).json({ error: "CAMERA_FORBIDDEN" });
-  const state = headsetTrackingEngine.getState(req.params.id);
-  res.json(state);
 });
 
 app.get("/rooms/:id/doorbell-calls", auth, permit("cameras:read"), async (req,res) => {
@@ -6339,6 +4718,15 @@ io.on("connection", async (socket) => {
   });
 });
 
+const complianceAudits = registerComplianceAudits(app, {
+  db, auth, locationAllowed, audit, runAi: runQuestControlAi,
+  sendNotification: (chatId, message) => telegramBot.enabled
+    ? telegramBot.sendMessage(chatId, escapeTelegramHtml(message)) : false,
+  renderReport: createAuditReportRenderer(env.DOCUMENT_RUNNER_URL),
+  sendReport: (chatId, pdf, filename, caption) => telegramBot?.enabled
+    ? telegramBot.sendDocument(chatId, pdf, filename, caption) : false,
+});
+
 app.use((err, req, res, _next) => {
   console.error(req.requestId, err);
   if (err instanceof z.ZodError) return res.status(400).json({ error:"INVALID_INPUT",details:err.flatten(),requestId:req.requestId });
@@ -6378,14 +4766,7 @@ await db.query(`CREATE TABLE IF NOT EXISTS plan_zones(
   created_at timestamptz NOT NULL DEFAULT now()
 )`);
 await db.query("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS plan_zone_id uuid REFERENCES plan_zones(id) ON DELETE SET NULL");
-await db.query("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS ai_enabled boolean NOT NULL DEFAULT true");
-await db.query("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS tracking_enabled boolean NOT NULL DEFAULT false");
-await db.query("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS analysis_enabled boolean NOT NULL DEFAULT true");
 await db.query("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS archived_at timestamptz");
-await db.query("CREATE TABLE IF NOT EXISTS camera_ai_states (camera_id uuid PRIMARY KEY REFERENCES cameras(id) ON DELETE CASCADE, room_id uuid REFERENCES rooms(id) ON DELETE SET NULL, people_count integer NOT NULL DEFAULT 0, occupied boolean NOT NULL DEFAULT false, motion boolean NOT NULL DEFAULT false, last_person_entered timestamptz, last_person_left timestamptz, last_activity timestamptz NOT NULL DEFAULT now(), last_updated timestamptz NOT NULL DEFAULT now())");
-await db.query("CREATE TABLE IF NOT EXISTS camera_ai_events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), camera_id uuid NOT NULL REFERENCES cameras(id) ON DELETE CASCADE, room_id uuid REFERENCES rooms(id) ON DELETE SET NULL, type text NOT NULL, timestamp timestamptz NOT NULL DEFAULT now(), people_count integer NOT NULL DEFAULT 0, confidence numeric(5,4) NOT NULL DEFAULT 1.0, description text, metadata jsonb NOT NULL DEFAULT '{}')");
-await db.query("CREATE INDEX IF NOT EXISTS camera_ai_events_camera_idx ON camera_ai_events(camera_id, timestamp DESC)");
-await db.query("CREATE INDEX IF NOT EXISTS camera_ai_events_room_idx ON camera_ai_events(room_id, timestamp DESC) WHERE room_id IS NOT NULL");
 await db.query("CREATE TABLE IF NOT EXISTS camera_presets (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), camera_id uuid NOT NULL REFERENCES cameras(id) ON DELETE CASCADE, name text NOT NULL, ptz_preset text NOT NULL, description text, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(camera_id, name))");
 await db.query(`UPDATE roles SET permissions='["bookings:read","rooms:read","locations:read","sessions:*","devices:read","devices:command","cameras:read","local_sites:open"]'::jsonb WHERE name='OPERATOR'`);
 await db.query(
@@ -6627,12 +5008,6 @@ async function runTelegramNotifications() {
   catch (error) { console.error("Telegram notification scheduler failed", error.message); }
   finally { telegramNotificationsBusy=false; }
 }
-// Restore camera AI state from PostgreSQL and run resilient stream worker supervisor
-await cameraEventEngine.loadStatesFromDb();
-await headsetTrackingEngine.loadStatesFromDb();
-const aiWorkerSupervisor = startAiWorkerSyncSupervisor({ db, localVisionService });
-
-
 server.listen(env.PORT, "0.0.0.0", () => {
   console.log(`QuestControl API listening on ${env.PORT}`);
   void telegramBot.start();
@@ -6641,10 +5016,14 @@ server.listen(env.PORT, "0.0.0.0", () => {
   setInterval(()=>void flushCheckins(),60_000).unref();
   setInterval(() => void runTelegramNotifications(), 60_000).unref();
   setTimeout(() => void runTelegramNotifications(), 5_000).unref();
+  setInterval(() => void inventoryCounts.runOnce(), 60_000).unref();
+  void inventoryCounts.runOnce();
+  const runComplianceAudits = () => complianceAudits.runOnce()
+    .catch(error => console.error("Compliance audit scheduler failed", error.message));
+  setTimeout(() => void runComplianceAudits(), 5_000).unref();
+  setInterval(() => void runComplianceAudits(), 60_000).unref();
 
-  // Discover Tuya cameras continuously.  A newly added device is written with
-  // ai_enabled=true and is immediately synchronized to ai-service; operators
-  // do not need to press the manual sync button or restart the stack.
+  // Discover and update Tuya camera inventory continuously.
   const discoveryInterval = Math.max(60_000, Number(process.env.TUYA_CAMERA_DISCOVERY_INTERVAL_MS || 300_000));
   const discoverCameras = async () => {
     if (!tuya.configured) return;

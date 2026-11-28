@@ -28,9 +28,6 @@ __pycache__/
 tmp/
 .VSCodeCounter/
 apps/document-runner/tmp/
-runs/
-yolo*.pt
-apps/ai-service/data/
 .DS_Store
 **/.DS_Store
 CameraBridge-Windows*.zip

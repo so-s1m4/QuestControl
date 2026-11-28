@@ -135,6 +135,24 @@ export class TelegramBot {
     return body.result;
   }
 
+  async sendDocument(chatId, buffer, filename, caption = "") {
+    if (!this.enabled) throw new Error("TELEGRAM_NOT_CONFIGURED");
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    form.append("document", new Blob([buffer], { type: "application/pdf" }), filename);
+    if (caption) form.append("caption", caption);
+    const response = await fetch(`${TELEGRAM_API}/bot${this.token}/sendDocument`, {
+      method: "POST", body: form, signal: AbortSignal.timeout(60_000),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !body?.ok) {
+      const error = new Error(body?.description || "Telegram sendDocument failed");
+      error.code = body?.error_code || response.status;
+      throw error;
+    }
+    return body.result;
+  }
+
   async answerCallbackQuery(callbackQueryId, text) {
     return this.request("answerCallbackQuery", { callback_query_id: callbackQueryId, text, show_alert: false });
   }

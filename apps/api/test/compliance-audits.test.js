@@ -1,0 +1,311 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
+import { addAuditMonths, registerComplianceAudits } from "../src/compliance-audits.js";
+
+const migration = await readFile(new URL("../../../infra/postgres/migrations/042-compliance-audits.sql", import.meta.url), "utf8");
+const reportMigration = await readFile(new URL("../../../infra/postgres/migrations/045-compliance-audit-reports.sql", import.meta.url), "utf8");
+const zone = "00000000-0000-4000-8000-000000000014";
+const foreignZone = "00000000-0000-4000-8000-000000000015";
+const secondLocation = "00000000-0000-4000-8000-000000000016";
+const admin = "00000000-0000-4000-8000-000000000017";
+const owner = "00000000-0000-4000-8000-000000000001";
+const technician = "00000000-0000-4000-8000-000000000002";
+const operator = "00000000-0000-4000-8000-000000000003";
+const location = "00000000-0000-4000-8000-000000000010";
+const asset = "00000000-0000-4000-8000-000000000012";
+const qr = "qc-inventory:00000000-0000-4000-8000-000000000013";
+const pdf = { filename: "license.pdf", mimeType: "application/pdf", contentBase64: Buffer.from("%PDF-1.6\n%%EOF").toString("base64") };
+const photo = {
+  type: "PHOTO",
+  filename: "speaker.png",
+  mimeType: "image/png",
+  contentBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/SHyZwcAAAAASUVORK5CYII=",
+};
+
+async function setup(runAi, reports = {}) {
+  const pg = new PGlite();
+  await pg.exec(`
+    CREATE TABLE roles(id text PRIMARY KEY,name text NOT NULL);
+    CREATE TABLE users(id uuid PRIMARY KEY,role_id text REFERENCES roles(id),display_name text,is_active boolean DEFAULT true,deleted_at timestamptz);
+    CREATE TABLE locations(id uuid PRIMARY KEY,name text,timezone text);
+    CREATE TABLE rooms(id uuid PRIMARY KEY,location_id uuid REFERENCES locations(id),name text);
+    CREATE TABLE user_locations(user_id uuid REFERENCES users(id),location_id uuid REFERENCES locations(id));
+    CREATE TABLE telegram_connections(user_id uuid PRIMARY KEY REFERENCES users(id),chat_id bigint);
+    CREATE TABLE inventory_items(id integer PRIMARY KEY,location_id uuid REFERENCES locations(id),is_active boolean DEFAULT true);
+    CREATE TABLE inventory_assets(id uuid PRIMARY KEY,item_id integer REFERENCES inventory_items(id),qr_token uuid UNIQUE,retired_at timestamptz);
+  `);
+  await pg.exec(migration);
+  await pg.exec(migration);
+  await pg.exec(reportMigration);
+  await pg.exec(reportMigration);
+  await pg.exec("INSERT INTO roles VALUES('owner','OWNER'),('technician','TECHNICIAN'),('operator','OPERATOR'),('admin','ADMIN')");
+  await pg.query("INSERT INTO users(id,role_id,display_name) VALUES($1,'owner','Owner'),($2,'technician','Technician'),($3,'operator','Operator'),($4,'admin','Admin')", [owner, technician, operator, admin]);
+  await pg.query("INSERT INTO locations VALUES($1,'Vienna','Europe/Vienna'),($2,'Other','Europe/Vienna')", [location, secondLocation]);
+  await pg.query("INSERT INTO rooms VALUES($1,$2,'VR'),($3,$4,'Other zone')", [zone, location, foreignZone, secondLocation]);
+  await pg.query("INSERT INTO user_locations VALUES($1,$2),($3,$2),($4,$2)", [technician, location, operator, admin]);
+  await pg.query("INSERT INTO telegram_connections VALUES($1,100),($2,101)", [owner, technician]);
+  await pg.query("INSERT INTO inventory_items(id,location_id) VALUES(1,$1)", [location]);
+  await pg.query("INSERT INTO inventory_assets(id,item_id,qr_token) VALUES($1,1,$2)", [asset, qr.split(":")[1]]);
+  const today = (await pg.query("SELECT to_char(now() AT TIME ZONE 'Europe/Vienna','YYYY-MM-DD') today")).rows[0].today;
+
+  // PGlite uses one connection. Keep that connection exclusive during each transaction.
+  let tail = Promise.resolve();
+  async function lock() {
+    const prior = tail;
+    let release;
+    tail = new Promise(resolve => { release = resolve; });
+    await prior;
+    return release;
+  }
+  const db = {
+    async query(...args) {
+      const release = await lock();
+      try { return await pg.query(...args); } finally { release(); }
+    },
+    async connect() {
+      const release = await lock();
+      return { query: pg.query.bind(pg), release };
+    },
+  };
+  const routes = new Map();
+  const app = Object.fromEntries(["get", "post", "patch"].map(method => [
+    method, (path, ...handlers) => routes.set(method + path, handlers.at(-1)),
+  ]));
+  const telegram = [];
+  const worker = registerComplianceAudits(app, {
+    db, auth: () => {}, locationAllowed: (_req, id) => id === location, audit: async () => {},
+    runAi, sendNotification: async (chatId, message) => telegram.push({ chatId, message }), ...reports,
+  });
+  return {
+    pg, today, worker, telegram,
+    async call(method, path, { body = {}, params = {}, query = { locationId: location }, user = { sub: owner, role: "OWNER" } } = {}) {
+      const response = {
+        statusCode: 200, headers: {},
+        status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; },
+        set(key, value) { this.headers[key] = value; return this; }, type(value) { return this.set("Content-Type", value); },
+        attachment(value) { return this.set("Content-Disposition", value); }, send(value) { this.body = value; },
+      };
+      await routes.get(method + "/compliance" + path)({ body, params, query, user }, response, error => { throw error; });
+      return response;
+    },
+  };
+}
+
+test("calendar addition clips month-end while a fixed anchor can retain its original day", () => {
+  assert.equal(addAuditMonths("2026-08-31", 6), "2027-02-28");
+  assert.equal(addAuditMonths("2026-08-31", 12), "2027-08-31");
+  assert.equal(addAuditMonths("2028-01-31", 1), "2028-02-29");
+});
+
+test("a license check retains all proofs and agent verdicts, then schedules six months from the accepted check", async () => {
+  const answers = ["REWORK", "NONCOMPLIANT", "ACCEPTED"];
+  const positions = [];
+  const h = await setup(async (op, input) => {
+    if (op === "extractRequirements") {
+      assert.equal(input.filename, pdf.filename);
+      return {
+        requirements: [{
+          title: "Sound test", sourceReference: "Page 2 § 4", instructions: "Inspect the sound equipment.",
+          expectedResult: "Attach the measurement and a readable photo.", evidenceTypes: ["QR", "PHOTO", "READING"],
+          scheduleKind: "INTERVAL", intervalMonths: 6, photoCriteria: null,
+        }],
+        unreadableSections: ["Page 7"],
+      };
+    }
+    assert.equal(op, "evaluatePhoto");
+    assert.deepEqual(input.criteria, ["Display and asset label visible"]);
+    positions.push(input.title);
+    return { verdict: answers.shift(), explanation: "Evidence reviewed against the criterion." };
+  });
+  try {
+    const posted = await h.call("post", "/documents", { body: { ...pdf, locationId: location, kind: "LICENSE", title: "License" } });
+    assert.equal(posted.statusCode, 201);
+    const versionId = posted.body.versionId;
+    assert.equal(posted.body.extractionStatus, "QUEUED");
+    await h.worker.runOnce();
+    const docs = await h.call("get", "/documents");
+    assert.equal(docs.body.documents[0].versions[0].extractionStatus, "READY");
+    assert.deepEqual(docs.body.documents[0].versions[0].unreadableSections, ["Page 7"]);
+    const req = (await h.call("get", "/requirements")).body.requirements[0];
+    assert.equal(req.status, "DRAFT");
+    assert.deepEqual(req.photoCriteria, []);
+    const lastCheckedOn = addAuditMonths(h.today, -7);
+    const edited = await h.call("patch", "/requirements/:id", {
+      params: { id: req.id },
+      body: { lastCheckedOn, baselineEvidence: "Recorded sound report A-01", assigneeId: technician,
+        escalationUserId: owner, reminderTime: "00:00", escalateAfterDays: 0, expectedQrCode: qr, requiresReview: true,
+        photoCriteria: ["Display and asset label visible"] },
+    });
+    assert.equal(edited.statusCode, 200);
+    assert.equal(edited.body.expectedAssetId, asset);
+    await h.call("post", "/versions/:id/activate", { params: { id: versionId }, body: { requirementIds: [req.id] } });
+    await h.worker.runOnce();
+    const deliveries = h.telegram.length;
+    assert.ok(deliveries >= 2);
+    await h.worker.runOnce();
+    assert.equal(h.telegram.length, deliveries);
+    const user = { sub: technician, role: "TECHNICIAN" };
+    const list = () => h.call("get", "/checks", { user });
+    const { body: { checks: [check] } } = await list();
+    assert.equal(check.dueDate, addAuditMonths(lastCheckedOn, 6));
+    assert.equal(check.overdue, true);
+    assert.deepEqual((await h.call("get", "/checks", { user: { sub: operator, role: "OPERATOR" } })).body.checks, []);
+    const submit = evidence => h.call("post", "/checks/:id/submit", { user, params: { id: check.id }, body: { checkedOn: h.today, evidence } });
+    const reading = { type: "READING", value: "65 dB" };
+    assert.deepEqual((await submit([reading])).body, { error: "REQUIRED_EVIDENCE_MISSING" });
+    assert.deepEqual((await submit([reading, photo, { type: "QR", value: "unrelated URL" }])).body, { error: "INVALID_INVENTORY_QR" });
+    for (const status of ["REWORK", "NONCOMPLIANT", "UNDER_REVIEW"]) {
+      assert.equal((await submit([reading, photo, { type: "QR", value: qr }])).body.status, "PENDING_AI");
+      await h.worker.runOnce();
+      assert.equal((await list()).body.checks[0].status, status);
+    }
+    assert.deepEqual(positions, ["Sound test", "Sound test", "Sound test"]);
+    const history = (await list()).body.checks[0].submissions;
+    assert.deepEqual(history.map(submission => submission.evidence.find(item => item.type === "PHOTO").verdict), ["ACCEPTED", "NONCOMPLIANT", "REWORK"]);
+    const reviewed = await h.call("post", "/checks/:id/review", { params: { id: check.id }, body: { accept: true } });
+    assert.equal(reviewed.body.status, "COMPLETED");
+    const upcoming = (await list()).body.upcoming[0];
+    assert.equal(upcoming.dueDate, addAuditMonths(h.today, 6));
+    const completion = (await h.pg.query("SELECT checked_on::text FROM compliance_checks WHERE id=$1", [check.id])).rows[0];
+    assert.equal(completion.checked_on, h.today);
+    const revisedVersion = (await h.call("post", "/documents/:id/versions", { params: { id: posted.body.documentId }, body: pdf })).body;
+    await h.worker.runOnce();
+    const revisionParams = { params: { id: revisedVersion.versionId } };
+    const beforeEdit = (await h.call("get", "/versions/:id/changes", revisionParams)).body;
+    assert.equal(beforeEdit.modified.length, 1);
+    const revision = (await h.call("get", "/requirements")).body.requirements.find(item => item.versionId === revisedVersion.versionId);
+    await h.call("patch", "/requirements/:id", {
+      params: { id: revision.id }, body: { photoCriteria: ["Display and asset label visible"] },
+    });
+    const unchanged = (await h.call("get", "/versions/:id/changes", revisionParams)).body;
+    assert.deepEqual(unchanged, { baselineVersionId: versionId, added: [], modified: [], removed: [] });
+    await h.call("post", "/versions/:id/activate", { ...revisionParams, body: { requirementIds: [revision.id] } });
+    await h.worker.runOnce();
+    const restoredSchedule = (await list()).body.upcoming[0];
+    assert.equal(restoredSchedule.requirementId, revision.id);
+    assert.equal(restoredSchedule.dueDate, upcoming.dueDate);
+  } finally {
+    await h.pg.close();
+  }
+});
+
+test("a replacement version retains past checks and supersedes outstanding checks from the previous version", async () => {
+  const h = await setup(async () => {
+    throw new Error("router offline");
+  });
+  try {
+    const { body: first } = await h.call("post", "/documents", { body: { ...pdf, locationId: location, kind: "INTERNAL", title: "Procedure" } });
+    const create = versionId => h.call("post", "/requirements", { body: {
+      versionId, locationId: location, title: "Check", instructions: "Check all doors", expectedResult: "All doors close",
+      evidenceTypes: ["COMMENT"], monthlyDueDay: 31,
+    } });
+    const requirement = (await create(first.versionId)).body;
+    const activate = (id, requirementId) => h.call("post", "/versions/:id/activate", { params: { id }, body: { requirementIds: [requirementId] } });
+    await activate(first.versionId, requirement.id);
+    await h.worker.runOnce();
+    const { body: { checks: [check] } } = await h.call("get", "/checks");
+    assert.equal(check.status, "OPEN");
+    assert.equal(check.requirement.versionId, first.versionId);
+    const { body: next } = await h.call("post", "/documents/:id/versions", { params: { id: first.documentId }, body: pdf });
+    const replacement = (await create(next.versionId)).body;
+    await activate(next.versionId, replacement.id);
+    await h.worker.runOnce();
+    const after = await h.call("get", "/checks");
+    assert.equal(after.body.checks.find(item => item.id === check.id).status, "SUPERSEDED");
+    assert.equal(after.body.checks.find(item => item.requirementId === replacement.id).status, "OPEN");
+    const docs = await h.call("get", "/documents");
+    assert.equal(docs.body.documents[0].activeVersionId, next.versionId);
+    assert.ok(docs.body.documents[0].versions.some(version => version.extractionError === "AGENT_UNAVAILABLE"));
+  } finally {
+    await h.pg.close();
+  }
+});
+
+test("manager can reassign and change reminders for an open check", async () => {
+  const h = await setup(async () => assert.fail("no AI required"));
+  try {
+    const requirement = (await h.call("post", "/requirements", { body: {
+      locationId: location, title: "Monthly checklist", instructions: "Read", expectedResult: "Pass",
+      assigneeId: technician, evidenceTypes: ["READING"],
+    } })).body;
+    await h.worker.runOnce();
+    const previousUser = { sub: technician, role: "TECHNICIAN" };
+    const nextUser = { sub: operator, role: "OPERATOR" };
+    const original = (await h.call("get", "/checks", { user: previousUser })).body.checks[0];
+    assert.ok(original);
+    const update = await h.call("patch", "/requirements/:id", {
+      params: { id: requirement.id }, body: { assigneeId: operator, reminderTime: "17:23", repeatHours: 2 },
+    });
+    assert.equal(update.statusCode, 200);
+    assert.deepEqual((await h.call("get", "/checks", { user: previousUser })).body.checks, []);
+    const reassigned = (await h.call("get", "/checks", { user: nextUser })).body.checks[0];
+    assert.equal(reassigned.id, original.id);
+    assert.equal(reassigned.assigneeId, operator);
+    assert.equal(reassigned.requirement.reminderTime, "17:23");
+    assert.equal(reassigned.requirement.repeatHours, 2);
+  } finally { await h.pg.close(); }
+});
+
+test("closing a location audit freezes its zoned checks, saves PDF proof and delivers once to the selected linked administrator", async () => {
+  const payloads = [], deliveries = [];
+  const pdfOutput = Buffer.from("%PDF-1.7\nfixture");
+  const h = await setup(async () => ({ verdict: "ACCEPTED", explanation: "Этикетка видна" }), {
+    renderReport: async payload => { payloads.push(payload); return pdfOutput; },
+    sendReport: async (...args) => { deliveries.push(args); return { message_id: 17 }; },
+  });
+  try {
+    const body = { locationId: location, title: "Чистота", instructions: "Убрать пол", expectedResult: "Чистый пол",
+      zoneId: zone, evidenceTypes: ["PHOTO", "READING"], assigneeId: technician };
+    const wrongZone = await h.call("post", "/requirements", { body: { ...body, zoneId: foreignZone } });
+    assert.deepEqual(wrongZone.body, { error: "INVALID_COMPLIANCE_ZONE" });
+    const created = await h.call("post", "/requirements", { body });
+    assert.equal(created.body.zoneName, "VR");
+    await h.worker.runOnce();
+    const data = (await h.call("get", "/checks")).body;
+    assert.equal(data.audit.reportCanFinalize, false);
+    assert.equal(data.checks[0].requirement.zoneId, zone);
+    const params = { id: data.audit.id };
+    const finalize = recipientId => h.call("post", "/audits/:id/finalize", { params, body: { recipientId } });
+    assert.equal((await finalize(admin)).body.error, "AUDIT_CHECKS_INCOMPLETE");
+    await h.call("post", "/checks/:id/submit", { params: { id: data.checks[0].id },
+      user: { sub: technician, role: "TECHNICIAN" },
+      body: { checkedOn: h.today, evidence: [photo, { type: "READING", value: "Проверено" }] } });
+    await h.worker.runOnce();
+    assert.equal((await h.call("get", "/checks")).body.audit.reportCanFinalize, true);
+    assert.equal((await finalize(technician)).body.error, "INVALID_REPORT_RECIPIENT");
+    const queued = await finalize(admin);
+    assert.equal(queued.statusCode, 202);
+    assert.equal(queued.body.telegramStatus, "WAITING_LINK");
+    assert.equal((await finalize(owner)).body.recipientId, admin);
+
+    await h.worker.runOnce();
+    assert.equal(payloads.length, 1);
+    assert.equal(payloads[0].location, "Vienna");
+    assert.equal(payloads[0].checks[0].zoneName, "VR");
+    assert.equal(payloads[0].checks[0].evidence.find(item => item.type === "PHOTO").photoBase64, photo.contentBase64);
+    assert.equal(payloads[0].checks[0].evidence.find(item => item.type === "PHOTO").explanation, "Этикетка видна");
+    assert.equal(deliveries.length, 0);
+    const download = await h.call("get", "/audits/:id/report", { params });
+    assert.deepEqual(download.body, pdfOutput);
+    assert.equal(download.headers["Content-Type"], "application/pdf");
+    assert.equal((await h.call("get", "/audits/:id/report", { params, user: { sub: technician, role: "TECHNICIAN" } })).statusCode, 403);
+
+    await h.call("post", "/requirements", { body: { ...body, title: "Новая проверка", zoneId: null } });
+    await h.worker.runOnce();
+    assert.equal((await h.call("get", "/checks")).body.checks.length, 1);
+    await h.pg.query("INSERT INTO telegram_connections VALUES($1,102)", [admin]);
+    const retry = await h.call("post", "/audits/:id/report/retry", { params });
+    assert.equal(retry.statusCode, 202);
+    await h.worker.runOnce();
+    await h.worker.runOnce();
+    assert.equal(payloads.length, 1);
+    assert.equal(deliveries.length, 1);
+    assert.equal(Number(deliveries[0][0]), 102);
+    assert.deepEqual(Buffer.from(deliveries[0][1]), pdfOutput);
+    assert.match(deliveries[0][2], /^questcontrol-audit-.*\.pdf$/);
+    assert.equal((await h.call("get", "/checks")).body.audit.report.telegramStatus, "SENT");
+    assert.equal((await h.call("post", "/audits/:id/report/retry", { params })).body.error, "REPORT_ALREADY_SENT");
+  } finally { await h.pg.close(); }
+});

@@ -6,6 +6,9 @@ import resource
 import subprocess
 import sys
 import tempfile
+import time
+import zipfile
+from threading import BoundedSemaphore
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -13,6 +16,9 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.shared import Inches
+from docx.table import Table
+
+from audit_report import AuditReportTooLarge, read_audit_report, render_audit_report
 
 MAX_BODY = 20_000_000
 MAX_SCRIPT = 300_000
@@ -188,6 +194,101 @@ def convert_docx_to_pdf(document_data, temp_dir):
         raise ValueError("Invalid PDF output")
     return document
 
+DOCUMENT_PROCESSING_SLOT = BoundedSemaphore(1)
+MAX_EXTRACTED_CHARACTERS = 400_000
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def extract_pdf(path):
+    info = subprocess.run(["pdfinfo", str(path)], check=True, capture_output=True, text=True, timeout=8)
+    match = re.search(r"^Pages:\s+(\d+)$", info.stdout, re.MULTILINE)
+    if not match:
+        raise ValueError("PDF page count is unavailable")
+    page_count = int(match.group(1))
+    inspected = min(page_count, 100)
+    deadline = time.monotonic() + 85
+    text_path = path.with_suffix(".txt")
+    subprocess.run(["pdftotext", "-f", "1", "-l", str(inspected), "-layout", str(path), str(text_path)],
+                   check=True, capture_output=True, timeout=15)
+    if text_path.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError("PDF contains too much extracted text")
+    pages = text_path.read_text(encoding="utf8", errors="replace").split("\f")
+    sections, unreadable = [], []
+    for page in range(1, inspected + 1):
+        reference = f"Страница {page}"
+        text = pages[page - 1].strip() if page <= len(pages) else ""
+        if len(text) < 32 and time.monotonic() < deadline:
+            image = path.parent / "ocr"
+            try:
+                subprocess.run(["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile", "-scale-to", "2000",
+                                "-png", str(path), str(image)], check=True, capture_output=True, timeout=5)
+                ocr = subprocess.run(["tesseract", str(image.with_suffix(".png")), "stdout", "-l", "deu+eng+rus"],
+                                     check=True, capture_output=True, text=True, timeout=8)
+                if len(ocr.stdout.strip()) > len(text):
+                    text = ocr.stdout.strip()
+            except (subprocess.SubprocessError, OSError):
+                unreadable.append(reference)
+        if text:
+            sections.append({"reference": reference, "text": text})
+        elif reference not in unreadable:
+            unreadable.append(reference)
+    if page_count > inspected:
+        unreadable.append(f"Страницы {inspected + 1}–{page_count}")
+    return sections, unreadable
+
+
+def extract_docx(path):
+    with zipfile.ZipFile(path) as archive:
+        if sum(item.file_size for item in archive.infolist()) > 20 * 1024 * 1024:
+            raise ValueError("Expanded DOCX exceeds the document limit")
+    document = Document(path)
+    reference, paragraphs, sections = "Начало документа", [], []
+    for block in document.iter_inner_content():
+        if isinstance(block, Table):
+            paragraphs.extend(" | ".join(cell.text.strip() for cell in row.cells) for row in block.rows)
+            continue
+        content = block.text.strip()
+        if not content:
+            continue
+        if block.style and block.style.name.startswith("Heading"):
+            if paragraphs:
+                sections.append({"reference": reference, "text": "\n".join(paragraphs)})
+            reference, paragraphs = content[:200], [content]
+        else:
+            paragraphs.append(content)
+    if paragraphs:
+        sections.append({"reference": reference, "text": "\n".join(paragraphs)})
+    unreadable = []
+    if document.inline_shapes:
+        unreadable.append("Изображения внутри DOCX требуют ручной проверки")
+    if not sections and not unreadable:
+        unreadable.append("Текст документа отсутствует")
+    return sections, unreadable
+
+
+def extract_compliance_document(payload):
+    mime = payload["mimeType"]
+    data = base64.b64decode(payload["base64"], validate=True)
+    if not data or len(data) > 6 * 1024 * 1024:
+        raise ValueError("Document exceeds the upload limit")
+    if (mime, data[:4]) not in {("application/pdf", b"%PDF"), (DOCX_MIME, b"PK\x03\x04")}:
+        raise ValueError("Expected a PDF or DOCX document")
+    with tempfile.TemporaryDirectory(prefix="compliance-") as workdir:
+        path = Path(workdir) / ("document.pdf" if mime == "application/pdf" else "document.docx")
+        path.write_bytes(data)
+        sections, unreadable = extract_pdf(path) if mime == "application/pdf" else extract_docx(path)
+    remaining = MAX_EXTRACTED_CHARACTERS
+    accepted = []
+    for section in sections:
+        text = section["text"]
+        if remaining:
+            accepted.append({**section, "text": text[:remaining]})
+        if len(text) > remaining:
+            unreadable.append(f'{section["reference"]} — превышен лимит обработки текста')
+        remaining = max(0, remaining - len(text))
+    return {"sections": accepted, "unreadableSections": unreadable}
+
+
 class Handler(BaseHTTPRequestHandler):
     def send_json(self, status, data):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -203,6 +304,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(404, {"error": "NOT_FOUND"})
 
     def do_POST(self):
+        if self.path == "/audit-report":
+            return self.send_audit_report()
+        if self.path == "/extract-compliance":
+            if not DOCUMENT_PROCESSING_SLOT.acquire(blocking=False):
+                return self.send_json(503, {"error": "EXTRACTION_BUSY"})
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if size <= 0 or size > 9 * 1024 * 1024:
+                    raise ValueError("Invalid request size")
+                return self.send_json(200, extract_compliance_document(json.loads(self.rfile.read(size))))
+            except (ValueError, TypeError, KeyError, OSError, zipfile.BadZipFile, subprocess.SubprocessError):
+                return self.send_json(422, {"error": "DOCUMENT_EXTRACTION_FAILED"})
+            finally:
+                DOCUMENT_PROCESSING_SLOT.release()
         if self.path != "/generate":
             return self.send_json(404, {"error": "NOT_FOUND"})
         try:
@@ -232,6 +347,29 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(422, {"error": "DOCUMENT_GENERATION_FAILED", "message": str(error)[:700]})
         except Exception:
             self.send_json(500, {"error": "DOCUMENT_GENERATION_FAILED", "message": "Unable to generate document"})
+
+    def send_audit_report(self):
+        if not DOCUMENT_PROCESSING_SLOT.acquire(blocking=False):
+            return self.send_json(503, {"error": "AUDIT_REPORT_BUSY"})
+        try:
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                self.connection.settimeout(30)
+                data = render_audit_report(read_audit_report(self.rfile, size))
+            except AuditReportTooLarge:
+                return self.send_json(413, {"error": "AUDIT_REPORT_TOO_LARGE"})
+            except (ValueError, TimeoutError):
+                return self.send_json(422, {"error": "AUDIT_REPORT_INVALID"})
+            except Exception:
+                return self.send_json(500, {"error": "AUDIT_REPORT_FAILED"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+        finally:
+            DOCUMENT_PROCESSING_SLOT.release()
 
     def log_message(self, _format, *_args):
         pass

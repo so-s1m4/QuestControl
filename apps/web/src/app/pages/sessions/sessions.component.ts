@@ -1,5 +1,7 @@
+import { LocationScopeService } from "../../core/location-scope.service";
+import { Subscription } from "rxjs";
 import { DatePipe } from "@angular/common";
-import { Component, inject, signal } from "@angular/core";
+import { Component, effect, inject, signal, untracked } from "@angular/core";
 import { FormsModule } from "@angular/forms";
 import { HttpClient } from "@angular/common/http";
 import { RouterLink } from "@angular/router";
@@ -34,7 +36,7 @@ type Statistics={
   <section>
     <header><div><h2>Сессии</h2><p>История игр и статистика по всей сети</p></div><div class="header-actions">@if(canManageSessions()){<button (click)="newSession()">+ Добавить сессию</button>}<button class="secondary" (click)="load()" [disabled]="loading()">{{loading()?"Обновляем…":"↻ Обновить"}}</button></div></header>
     @if(canManageSessions()&&showForm()){<form class="editor" (ngSubmit)="saveSession()">
-      <label>Комната<select name="room" [(ngModel)]="draft.roomId" required>@for(room of rooms();track room.id){<option [value]="room.id">{{room.location_name}} · {{room.name}}</option>}</select></label>
+      <label>Комната<select name="room" [(ngModel)]="draft.roomId" required>@for(room of scopedRooms();track room.id){<option [value]="room.id">{{room.location_name}} · {{room.name}}</option>}</select></label>
       <label>Игра<select name="game" [(ngModel)]="draft.gameId"><option value="">Не выбрана</option>@for(game of gamesForRoom(draft.roomId);track game.id){<option [value]="game.id">{{game.name}}</option>}</select></label>
       <label>Начало<input name="startedAt" type="datetime-local" [(ngModel)]="draft.startedAt" required></label>
       <label>Окончание<input name="endedAt" type="datetime-local" [(ngModel)]="draft.endedAt"></label>
@@ -42,7 +44,7 @@ type Statistics={
       <div class="form-actions"><button type="submit">{{editingId()?"Сохранить":"Создать"}}</button><button type="button" class="secondary" (click)="closeForm()">Отмена</button></div>
     </form>}
     <div class="filters">
-      <label>Локация<select [(ngModel)]="locationId" (ngModelChange)="load()"><option value="">Все доступные локации</option>@for(location of locations();track location.id){<option [value]="location.id">{{location.name}}</option>}</select></label>
+      <label>Локация<select [ngModel]="scope.locationId()" (ngModelChange)="scope.select($event)"><option value="">Все доступные локации</option>@for(location of locations();track location.id){<option [value]="location.id">{{location.name}}</option>}</select></label>
       <label>С<input type="date" [(ngModel)]="from" (change)="load()"></label>
       <label>По<input type="date" [(ngModel)]="to" (change)="load()"></label>
     </div>
@@ -85,20 +87,46 @@ type Statistics={
 })
 export class SessionsComponent{
   private http=inject(HttpClient);
+  readonly scope=inject(LocationScopeService);
+  private listing?:Subscription;
   locations=signal<Location[]>([]);rooms=signal<Room[]>([]);games=signal<Game[]>([]);sessions=signal<Session[]>([]);stats=signal<Statistics|null>(null);
-  loading=signal(false);error=signal("");syncingId=signal<string|null>(null);rollingBackId=signal<string|null>(null);locationId="";
+  loading=signal(false);error=signal("");syncingId=signal<string|null>(null);rollingBackId=signal<string|null>(null);
   showForm=signal(false);editingId=signal<string|null>(null);
   draft={roomId:"",gameId:"",startedAt:this.localDateTime(new Date()),endedAt:"",status:"RUNNING"};
   from=this.iso(new Date(Date.now()-30*86_400_000));to=this.iso(new Date());
-  constructor(){forkJoin({locations:this.http.get<Location[]>("/api/locations"),rooms:this.http.get<Room[]>("/api/rooms"),games:this.http.get<Game[]>("/api/games")}).subscribe({next:result=>{this.locations.set(result.locations);this.rooms.set(result.rooms);this.games.set(result.games);this.draft.roomId=result.rooms[0]?.id||"";this.load();},error:()=>this.error.set("Не удалось загрузить доступные локации.")});}
-  load(){this.loading.set(true);this.error.set("");const query=new URLSearchParams({from:this.from,to:this.to});if(this.locationId)query.set("locationId",this.locationId);forkJoin({sessions:this.http.get<Session[]>(`/api/sessions?${query}`),stats:this.http.get<Statistics>(`/api/statistics/players?${query}`)}).subscribe({next:result=>{this.sessions.set(result.sessions);this.stats.set(result.stats);this.loading.set(false);},error:()=>{this.loading.set(false);this.error.set("Не удалось загрузить историю сессий.");}});}
+  constructor(){
+    forkJoin({locations:this.http.get<Location[]>("/api/locations"),rooms:this.http.get<Room[]>("/api/rooms"),games:this.http.get<Game[]>("/api/games")}).subscribe({
+      next:result=>{this.locations.set(result.locations);this.rooms.set(result.rooms);this.games.set(result.games);this.draft.roomId=this.scopedRooms()[0]?.id||"";},
+      error:()=>this.error.set("Не удалось загрузить доступные локации."),
+    });
+    effect(onCleanup=>{
+      if(!this.scope.ready())return;
+      const locationId=this.scope.locationId();
+      untracked(()=>{this.sessions.set([]);this.stats.set(null);this.load(locationId);});
+      onCleanup(()=>this.listing?.unsubscribe());
+    });
+  }
+  load(locationId=this.scope.locationId()){
+    this.listing?.unsubscribe();
+    this.loading.set(true);this.error.set("");
+    const query=new URLSearchParams({from:this.from,to:this.to});
+    if(locationId)query.set("locationId",locationId);
+    this.listing=forkJoin({sessions:this.http.get<Session[]>(`/api/sessions?${query}`),stats:this.http.get<Statistics>(`/api/statistics/players?${query}`)}).subscribe({
+      next:result=>{this.sessions.set(result.sessions);this.stats.set(result.stats);this.loading.set(false);},
+      error:()=>{this.loading.set(false);this.error.set("Не удалось загрузить историю сессий.");},
+    });
+  }
+  scopedRooms(){
+    const locationId=this.scope.locationId();
+    return locationId ? this.rooms().filter(room=>room.location_id===locationId) : this.rooms();
+  }
   duration(seconds:number|null){if(seconds===null)return"—";const hours=Math.floor(seconds/3600);const minutes=Math.floor(seconds%3600/60);return hours?`${hours} ч ${minutes} мин`:`${minutes} мин`;}
   status(value:string){return({RUNNING:"Идёт",PAUSED:"Пауза",FINISHED:"Завершена",CANCELLED:"Отменена"} as Record<string,string>)[value]||value;}
   category(value:string){return value==="UNKNOWN"?"Не указана":value;}
   isOwner(){try{return JSON.parse(atob((sessionStorage.getItem("access_token")||"").split(".")[1])).role==="OWNER"}catch{return false}}
   canManageSessions(){try{return["OWNER","ADMIN","OPERATOR"].includes(JSON.parse(atob((sessionStorage.getItem("access_token")||"").split(".")[1])).role)}catch{return false}}
   gamesForRoom(roomId:string){return this.games().filter(game=>game.room_id===roomId);}
-  newSession(){this.editingId.set(null);this.draft={roomId:this.rooms()[0]?.id||"",gameId:"",startedAt:this.localDateTime(new Date()),endedAt:"",status:"RUNNING"};this.showForm.set(true);}
+  newSession(){this.editingId.set(null);this.draft={roomId:this.scopedRooms()[0]?.id||"",gameId:"",startedAt:this.localDateTime(new Date()),endedAt:"",status:"RUNNING"};this.showForm.set(true);}
   editSession(item:Session){this.editingId.set(item.id);this.draft={roomId:item.room_id,gameId:item.game_id||"",startedAt:this.localDateTime(item.started_at?new Date(item.started_at):new Date()),endedAt:item.ended_at?this.localDateTime(new Date(item.ended_at)):"",status:item.status};this.showForm.set(true);window.scrollTo({top:0,behavior:"smooth"});}
   closeForm(){this.showForm.set(false);this.editingId.set(null);}
   saveSession(){if(this.draft.status==="FINISHED"&&!this.draft.endedAt){this.error.set("Для завершённой сессии укажите время окончания.");return}const body={roomId:this.draft.roomId,gameId:this.draft.gameId||null,startedAt:new Date(this.draft.startedAt).toISOString(),endedAt:this.draft.endedAt?new Date(this.draft.endedAt).toISOString():null,status:this.draft.status};const request=this.editingId()?this.http.patch(`/api/sessions/${this.editingId()}`,body):this.http.post("/api/sessions",body);request.subscribe({next:()=>{this.closeForm();this.load();},error:()=>this.error.set("Не удалось сохранить сессию.")});}

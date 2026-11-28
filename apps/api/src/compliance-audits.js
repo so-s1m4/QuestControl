@@ -1,0 +1,1164 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { parseInventoryQr } from "./inventory-counts.js";
+import {
+  ComplianceReportError, auditChecks, auditReportFields, auditReportFilename, auditReportJson,
+  createComplianceReportWorker, findAuditReportRecipient,
+} from "./compliance-audit-reports.js";
+
+const MAX_FILE_BYTES = 6 * 1024 * 1024;
+const MAX_BASE64_CHARS = Math.ceil(MAX_FILE_BYTES / 3) * 4;
+const eligibleRoles = ["OWNER", "ADMIN", "OPERATOR", "TECHNICIAN"];
+const managerRoles = ["OWNER", "ADMIN"];
+const id = z.string().uuid();
+const date = z.string().date();
+const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const shortText = z.string().trim().min(1).max(250);
+const longText = z.string().trim().min(1).max(6000);
+const safeText = schema => schema.refine(value => !value.includes("\0"), "Invalid text");
+const supportedDocumentTypes = ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
+const supportedPhotoTypes = ["image/jpeg", "image/png", "image/webp"];
+const evidenceTypes = z.enum(["PHOTO", "QR", "READING", "FILE", "COMMENT"]);
+
+const fileInput = {
+  filename: z.string().min(1).max(255).regex(/^[^\x00-\x1f\x7f/\\]+$/),
+  mimeType: z.string().min(3).max(150).regex(/^[\w.+-]+\/[\w.+-]+$/),
+  contentBase64: z.string().min(4).max(MAX_BASE64_CHARS),
+};
+
+const documentInput = z.object({ ...fileInput, mimeType: z.enum(supportedDocumentTypes) });
+const requirementFields = {
+  title: safeText(shortText),
+  sourceReference: safeText(z.string().trim().max(250)).transform(value => value || null).nullable().optional(),
+  instructions: safeText(longText),
+  expectedResult: safeText(longText),
+  evidenceTypes: z.array(evidenceTypes).min(1).max(5).transform(values => [...new Set(values)]).default(["COMMENT"]),
+  scheduleKind: z.enum(["MONTHLY", "INTERVAL", "FIXED"]).default("MONTHLY"),
+  intervalMonths: z.number().int().min(1).max(120).nullable().optional(),
+  fixedDate: date.nullable().optional(),
+  fixedWindowStart: date.nullable().optional(),
+  photoCriteria: z.array(safeText(shortText)).max(20).nullish().transform(value => value ?? []),
+};
+const draftRequirement = z.object(requirementFields);
+const requirementConfig = z.object({
+  ...requirementFields,
+  assigneeId: id.nullable().optional(),
+  zoneId: id.nullable().optional(),
+  escalationUserId: id.nullable().optional(),
+  lastCheckedOn: date.nullable().optional(),
+  baselineEvidence: safeText(longText).nullable().optional(),
+  requiresReview: z.boolean().default(false),
+  expectedQrCode: safeText(shortText).nullable().optional(),
+  expectedAssetId: id.nullable().optional(),
+  reminderTime: clock.default("09:00"),
+  reminderOffsetsDays: z.array(z.number().int().min(1).max(90)).max(10).transform(values => [...new Set(values)]).default([7, 1]),
+  repeatHours: z.number().int().min(1).max(168).default(6),
+  escalateAfterDays: z.number().int().min(0).max(60).default(2),
+  monthlyDueDay: z.number().int().min(1).max(31).default(31),
+});
+const requirementStatus = z.enum(["DRAFT", "ACTIVE", "RETIRED"]);
+const createRequirementInput = requirementConfig.extend({
+  locationId: id, versionId: id.nullable().optional(), status: requirementStatus.optional(),
+});
+const updateRequirementInput = requirementConfig.partial().extend({ status: requirementStatus.optional() });
+const submissionInput = z.object({
+  checkedOn: date,
+  evidence: z.array(z.object({
+    type: evidenceTypes,
+    value: safeText(longText).optional(),
+    filename: fileInput.filename.optional(),
+    mimeType: fileInput.mimeType.optional(),
+    contentBase64: fileInput.contentBase64.optional(),
+  })).min(1).max(12),
+});
+const extractedRequirements = z.object({
+  requirements: z.array(draftRequirement).max(300),
+  unreadableSections: z.array(safeText(shortText)).max(300).default([]),
+});
+const photoVerdict = z.object({
+  verdict: z.enum(["ACCEPTED", "REWORK", "NONCOMPLIANT"]),
+  explanation: safeText(longText),
+});
+
+class AuditError extends Error {
+  constructor(status, code) {
+    super(code);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function decodeFile(value) {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value) || value.length % 4 !== 0) throw new AuditError(400, "INVALID_FILE_CONTENT");
+  const data = Buffer.from(value, "base64");
+  if (!data.length || data.length > MAX_FILE_BYTES) throw new AuditError(400, "INVALID_FILE_SIZE");
+  return data;
+}
+
+function validateFileSignature(mimeType, data) {
+  const header = data.subarray(0, 12);
+  const valid = {
+    "application/pdf": () => header.subarray(0, 5).toString() === "%PDF-",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": () => header.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4])),
+    "image/png": () => header.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+    "image/jpeg": () => header.subarray(0, 3).equals(Buffer.from([255, 216, 255])),
+    "image/webp": () => header.subarray(0, 4).toString() === "RIFF" && header.subarray(8, 12).toString() === "WEBP",
+  }[mimeType];
+  if (valid && !valid()) throw new AuditError(400, "INVALID_FILE_CONTENT");
+}
+
+const asDate = value => value.toISOString().slice(0, 10);
+const utc = value => new Date(`${value}T00:00:00Z`);
+
+export function addAuditMonths(value, months, preferredDay = Number(value.slice(8, 10))) {
+  const next = utc(value.slice(0, 8) + "01");
+  next.setUTCMonth(next.getUTCMonth() + months);
+  const monthEnd = new Date(next);
+  monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1, 0);
+  next.setUTCDate(Math.min(preferredDay, monthEnd.getUTCDate()));
+  return asDate(next);
+}
+
+function addDays(value, days) {
+  const next = utc(value);
+  next.setUTCDate(next.getUTCDate() + days);
+  return asDate(next);
+}
+
+function laterDate(first, second) {
+  return first > second ? first : second;
+}
+
+function getStandaloneDates(config, latestFixedDate) {
+  const leadDays = Math.max(0, ...config.reminderOffsetsDays);
+  if (config.scheduleKind === "INTERVAL" && config.lastCheckedOn && config.intervalMonths) {
+    const dueDate = addAuditMonths(config.lastCheckedOn, config.intervalMonths);
+    const opensOn = laterDate(addDays(dueDate, -leadDays), addDays(config.lastCheckedOn, 1));
+    return { dueDate, opensOn, scheduleFrom: opensOn };
+  }
+  if (config.scheduleKind !== "FIXED" || !config.fixedDate) return null;
+  if (latestFixedDate && !config.intervalMonths) return null;
+  let months = 0;
+  if (latestFixedDate) {
+    const base = utc(config.fixedDate);
+    const latest = utc(latestFixedDate);
+    const elapsed = (latest.getUTCFullYear() - base.getUTCFullYear()) * 12 + latest.getUTCMonth() - base.getUTCMonth();
+    if (config.fixedDate <= latestFixedDate) months = (Math.floor(elapsed / config.intervalMonths) + 1) * config.intervalMonths;
+  }
+  const dueDate = addAuditMonths(config.fixedDate, months);
+  const opensOn = config.fixedWindowStart ? addAuditMonths(config.fixedWindowStart, months) : addDays(dueDate, -leadDays);
+  const firstReminder = addDays(dueDate, -leadDays);
+  return { dueDate, opensOn, scheduleFrom: opensOn < firstReminder ? opensOn : firstReminder };
+}
+
+function serializedRequirement(row) {
+  return {
+    id: row.id, locationId: row.location_id, versionId: row.version_id, status: row.status,
+    ...row.configuration,
+    zoneId: row.configuration.zoneId ?? null, zoneName: row.configuration.zoneName ?? null,
+  };
+}
+
+function compareRequirements(before, after) {
+  const available = new Set(before);
+  const pairs = after.map(current => {
+    const currentTitle = current.configuration.title.toLowerCase();
+    const candidates = [...available].filter(row => row.configuration.title.toLowerCase() === currentTitle);
+    const source = current.configuration.sourceReference;
+    const exact = candidates.filter(row => row.configuration.sourceReference === source);
+    const previous = exact.length === 1 ? exact[0] : candidates.length === 1 ? candidates[0] : null;
+    if (previous) available.delete(previous);
+    return { previous, current };
+  });
+  return { pairs, removed: [...available] };
+}
+
+function samePolicy(before, after) {
+  const properties = ["instructions", "expectedResult", "evidenceTypes", "scheduleKind", "intervalMonths", "fixedDate", "fixedWindowStart", "photoCriteria"];
+  return properties.every(property => {
+    const value = config => Array.isArray(config[property]) ? [...config[property]].sort() : config[property] ?? null;
+    return JSON.stringify(value(before)) === JSON.stringify(value(after));
+  });
+}
+
+function configurationForWrite(input, status) {
+  const config = requirementConfig.parse(input);
+  if (config.scheduleKind === "INTERVAL" && !config.intervalMonths && status === "ACTIVE") {
+    throw new AuditError(400, "INTERVAL_MONTHS_REQUIRED");
+  }
+  if (config.scheduleKind === "FIXED") {
+    if (!config.fixedDate && status === "ACTIVE") throw new AuditError(400, "FIXED_DATE_REQUIRED");
+    if (config.fixedWindowStart && (!config.fixedDate || config.fixedWindowStart > config.fixedDate)) {
+      throw new AuditError(400, "INVALID_CHECK_WINDOW");
+    }
+  }
+  return config;
+}
+
+async function transaction(db, fn) {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function localDate(db, locationId) {
+  return (await db.query("SELECT to_char(now() AT TIME ZONE timezone,'YYYY-MM-DD') AS today FROM locations WHERE id=$1", [locationId])).rows[0]?.today;
+}
+
+async function confirmCheck(client, check, checkedOn) {
+  await client.query(
+    "UPDATE compliance_checks SET status='COMPLETED',checked_on=$2,completed_at=now() WHERE id=$1",
+    [check.id, checkedOn],
+  );
+  await client.query(
+    `UPDATE compliance_requirements SET configuration=jsonb_set(configuration,'{lastCheckedOn}',to_jsonb($2::text)),updated_at=now()
+     WHERE id=$1 AND COALESCE(configuration->>'lastCheckedOn','')<$2`,
+    [check.requirement_id, checkedOn],
+  );
+}
+
+function requireManager(req) {
+  if (!managerRoles.includes(req.user.role)) throw new AuditError(403, "COMPLIANCE_MANAGER_REQUIRED");
+}
+
+const checkActive = "(c.status NOT IN ('COMPLETED','SUPERSEDED'))";
+const standalonePointer = `
+  (SELECT max(c.due_date)::text FROM compliance_checks c JOIN compliance_requirements prior ON prior.id=c.requirement_id
+    WHERE prior.series_id=r.series_id AND c.occurrence_key LIKE 'FIXED:%' AND c.status='COMPLETED') AS last_fixed,
+  EXISTS (SELECT 1 FROM compliance_checks c WHERE c.requirement_id=r.id AND c.audit_id IS NULL AND ${checkActive}) AS has_open,
+  (SELECT max(a.month)::text FROM compliance_checks c JOIN compliance_monthly_audits a ON a.id=c.audit_id
+    JOIN compliance_requirements prior ON prior.id=c.requirement_id
+    WHERE prior.series_id=r.series_id AND c.status<>'SUPERSEDED') AS last_month`;
+
+export async function scheduleComplianceChecks(db) {
+  await transaction(db, async client => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('questcontrol-compliance-scheduler'))");
+    const { rows } = await client.query(
+      `SELECT r.*, to_char(now() AT TIME ZONE l.timezone,'YYYY-MM-DD') AS today,
+        to_char(COALESCE(r.activated_at,r.created_at) AT TIME ZONE l.timezone,'YYYY-MM-01') AS activation_month, ${standalonePointer}
+       FROM compliance_requirements r JOIN locations l ON l.id=r.location_id
+       WHERE r.status='ACTIVE' ORDER BY r.id FOR UPDATE OF r`,
+    );
+    for (const requirement of rows) {
+      const config = requirement.configuration;
+      let periods = [];
+      if (config.scheduleKind === "MONTHLY") {
+        const current = requirement.today.slice(0, 7) + "-01";
+        const firstMonth = requirement.last_month ? laterDate(addAuditMonths(requirement.last_month, 1), requirement.activation_month)
+          : requirement.activation_month;
+        for (let start = firstMonth;
+          start <= current; start = addAuditMonths(start, 1)) {
+          periods.push({ auditMonth: start, opensOn: start, dueDate: addAuditMonths(start, 0, config.monthlyDueDay) });
+        }
+      } else if (!requirement.has_open) {
+        const dates = getStandaloneDates(config, requirement.last_fixed);
+        if (dates && dates.scheduleFrom <= requirement.today) periods = [dates];
+      }
+
+      for (const period of periods) {
+        const auditId = period.auditMonth ? (await client.query(
+          `INSERT INTO compliance_monthly_audits(location_id,month) VALUES($1,$2)
+           ON CONFLICT(location_id,month) DO UPDATE SET month=excluded.month
+           WHERE NOT EXISTS (SELECT 1 FROM compliance_audit_reports r WHERE r.audit_id=compliance_monthly_audits.id)
+           RETURNING id`,
+          [requirement.location_id, period.auditMonth],
+        )).rows[0]?.id : null;
+        if (period.auditMonth && !auditId) continue;
+        const occurrenceKey = `${config.scheduleKind}:${period.auditMonth ?? period.dueDate}`;
+        await client.query(
+          `INSERT INTO compliance_checks(requirement_id,location_id,audit_id,occurrence_key,snapshot,assignee_id,opens_on,due_date)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(requirement_id,occurrence_key) DO NOTHING`,
+          [requirement.id, requirement.location_id, auditId, occurrenceKey, serializedRequirement(requirement),
+            config.assigneeId ?? requirement.created_by, period.opensOn, period.dueDate],
+        );
+      }
+    }
+    await client.query(
+      `INSERT INTO compliance_monthly_audits(location_id,month)
+       SELECT DISTINCT r.location_id, date_trunc('month',now() AT TIME ZONE l.timezone)::date
+       FROM compliance_requirements r JOIN locations l ON l.id=r.location_id WHERE r.status='ACTIVE'
+       ON CONFLICT(location_id,month) DO NOTHING`,
+    );
+  });
+}
+
+async function queueNotifications(db) {
+  await db.query(
+    `INSERT INTO compliance_notifications(audit_id,recipient_id,event_key,message)
+     SELECT DISTINCT a.id,COALESCE((r.configuration->>'assigneeId')::uuid,r.created_by),a.id||':monthly',
+       'Начался ежемесячный аудит QuestControl · '||l.name||' · '||to_char(a.month,'YYYY-MM')
+     FROM compliance_monthly_audits a JOIN compliance_requirements r ON r.location_id=a.location_id AND r.status='ACTIVE'
+     JOIN locations l ON l.id=a.location_id
+     WHERE a.month=date_trunc('month',now() AT TIME ZONE l.timezone)::date
+       AND (now() AT TIME ZONE l.timezone)::time >= '09:00'::time
+       AND COALESCE((r.configuration->>'assigneeId')::uuid,r.created_by) IS NOT NULL
+     ON CONFLICT(recipient_id,event_key) DO NOTHING`,
+  );
+  await db.query(
+    `WITH reminders AS (
+       SELECT c.id,l.name,c.due_date,c.status,c.assignee_id,c.snapshot,
+         now() AT TIME ZONE l.timezone AS local_now,
+         c.due_date+(c.snapshot->>'reminderTime')::time AS local_due
+       FROM compliance_checks c JOIN locations l ON l.id=c.location_id
+       WHERE ${checkActive} AND (c.assignee_id IS NOT NULL OR c.snapshot->>'escalationUserId' IS NOT NULL)
+     ), due_events AS (
+       SELECT r.*, choice.recipient_id, choice.event, choice.message_type
+       FROM reminders r
+       CROSS JOIN LATERAL (
+         SELECT r.assignee_id AS recipient_id, 'repeat:'||
+           floor(extract(epoch FROM r.local_now-r.local_due)/((r.snapshot->>'repeatHours')::integer*3600)) AS event,
+           CASE WHEN r.local_now::date>r.due_date THEN 'Проверка просрочена'
+           ELSE 'Срок проверки наступил' END AS message_type
+         WHERE r.local_now>=r.local_due AND r.assignee_id IS NOT NULL
+         UNION ALL
+         SELECT r.assignee_id, 'lead:'||offset_day, 'Скоро срок проверки'
+         FROM jsonb_array_elements_text(r.snapshot->'reminderOffsetsDays') AS offsets(offset_day)
+         WHERE r.due_date-offset_day::integer=r.local_now::date
+           AND r.local_now::time >= r.local_due::time AND r.assignee_id IS NOT NULL
+         UNION ALL
+         SELECT (r.snapshot->>'escalationUserId')::uuid, 'escalated', 'Проверка просрочена'
+         WHERE r.snapshot->>'escalationUserId' IS NOT NULL AND r.local_now>=
+           r.local_due+make_interval(days => (r.snapshot->>'escalateAfterDays')::integer)
+       ) AS choice
+     )
+     INSERT INTO compliance_notifications(check_id,recipient_id,event_key,message)
+     SELECT id,recipient_id,id||':'||event,
+       message_type||' · '||name||' · '||(snapshot->>'title')||' · '||to_char(local_due,'DD.MM.YYYY HH24:MI')
+     FROM due_events ON CONFLICT(recipient_id,event_key) DO NOTHING`,
+  );
+}
+
+const retryDelayMinutes = attempts => Math.min(60, 2 ** Math.min(attempts, 6));
+
+async function claimVersion(db) {
+  const claim = randomUUID();
+  return (await db.query(
+    `UPDATE compliance_document_versions v
+     SET extraction_status='PROCESSING',claim_token=$1,next_attempt_at=now()+interval '20 minutes',attempts=attempts+1
+     WHERE v.id=(SELECT id FROM compliance_document_versions
+       WHERE extraction_status IN ('QUEUED','PROCESSING') AND next_attempt_at<=now()
+       ORDER BY next_attempt_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1)
+     RETURNING v.*, (SELECT location_id FROM compliance_documents WHERE id=v.document_id) AS location_id`,
+    [claim],
+  )).rows[0];
+}
+
+async function extractDocument(db, runAi) {
+  const job = await claimVersion(db);
+  if (!job) return;
+  const extendLease = setInterval(() => {
+    void db.query(
+      "UPDATE compliance_document_versions SET next_attempt_at=now()+interval '20 minutes' WHERE id=$1 AND claim_token=$2",
+      [job.id, job.claim_token],
+    ).catch(() => {});
+  }, 60_000).unref();
+  try {
+    const result = extractedRequirements.parse(await runAi("extractRequirements", {
+      filename: job.filename, mimeType: job.mime_type, base64: job.content.toString("base64"),
+    }));
+    await transaction(db, async client => {
+      const version = (await client.query(
+        "SELECT id FROM compliance_document_versions WHERE id=$1 AND claim_token=$2 FOR UPDATE",
+        [job.id, job.claim_token],
+      )).rows[0];
+      if (!version) return;
+      for (const item of result.requirements) {
+        const config = configurationForWrite(item, "DRAFT");
+        await client.query(
+          `INSERT INTO compliance_requirements(location_id,version_id,status,configuration,created_by)
+           VALUES($1,$2,'DRAFT',$3,$4)`,
+          [job.location_id, job.id, config, job.created_by],
+        );
+      }
+      await client.query(
+        `UPDATE compliance_document_versions SET extraction_status='READY',extraction_error=NULL,
+         unreadable_sections=$2,claim_token=NULL WHERE id=$1`,
+        [job.id, JSON.stringify(result.unreadableSections)],
+      );
+    });
+  } catch (error) {
+    const reason = error instanceof z.ZodError || error instanceof AuditError ? "INVALID_AGENT_RESULT" : "AGENT_UNAVAILABLE";
+    await db.query(
+      `UPDATE compliance_document_versions SET extraction_status=$3,extraction_error=$4,claim_token=NULL,
+       next_attempt_at=now()+make_interval(mins => $5) WHERE id=$1 AND claim_token=$2`,
+      [job.id, job.claim_token, job.attempts < 6 ? "QUEUED" : "FAILED", reason, retryDelayMinutes(job.attempts)],
+    );
+  } finally {
+    clearInterval(extendLease);
+  }
+}
+
+async function claimPhoto(db) {
+  const claim = randomUUID();
+  return (await db.query(
+    `UPDATE compliance_evidence e
+     SET claim_token=$1,next_attempt_at=now()+interval '20 minutes',attempts=attempts+1
+     WHERE e.id=(SELECT photo.id FROM compliance_evidence photo
+       JOIN compliance_submissions s ON s.id=photo.submission_id JOIN compliance_checks c ON c.id=s.check_id
+       WHERE photo.type='PHOTO' AND photo.verdict IS NULL AND photo.next_attempt_at<=now() AND c.status='PENDING_AI'
+       ORDER BY photo.next_attempt_at FOR UPDATE OF photo SKIP LOCKED LIMIT 1)
+     RETURNING e.*`,
+    [claim],
+  )).rows[0];
+}
+
+async function evaluateEvidence(db, runAi) {
+  const job = await claimPhoto(db);
+  if (!job) return;
+  try {
+    const check = (await db.query(
+      `SELECT c.*,s.checked_on::text AS submitted_check_date FROM compliance_submissions s
+       JOIN compliance_checks c ON c.id=s.check_id WHERE s.id=$1`,
+      [job.submission_id],
+    )).rows[0];
+    if (!check) return;
+    const criteria = check.snapshot.photoCriteria.length ? check.snapshot.photoCriteria : [check.snapshot.expectedResult];
+    const result = photoVerdict.parse(await runAi("evaluatePhoto", {
+      mimeType: job.mime_type, base64: job.content.toString("base64"), title: check.snapshot.title, criteria,
+    }));
+    await transaction(db, async client => {
+      await client.query("SELECT id FROM compliance_requirements WHERE id=$1 FOR UPDATE", [check.requirement_id]);
+      const pendingCheck = (await client.query(
+        "SELECT id FROM compliance_checks WHERE id=$1 AND status='PENDING_AI' FOR UPDATE",
+        [check.id],
+      )).rows[0];
+      if (!pendingCheck) return;
+      const updated = await client.query(
+        `UPDATE compliance_evidence SET verdict=$3,explanation=$4,claim_token=NULL WHERE id=$1 AND claim_token=$2`,
+        [job.id, job.claim_token, result.verdict, result.explanation],
+      );
+      if (!updated.rowCount) return;
+      const { rows } = await client.query(
+        "SELECT verdict FROM compliance_evidence WHERE submission_id=$1 AND type='PHOTO'",
+        [job.submission_id],
+      );
+      if (rows.some(row => row.verdict === null)) return;
+      const status = ["NONCOMPLIANT", "REWORK"].find(value => rows.some(row => row.verdict === value))
+        || (check.snapshot.requiresReview ? "UNDER_REVIEW" : "COMPLETED");
+      if (status === "COMPLETED") {
+        await confirmCheck(client, check, check.submitted_check_date);
+      } else {
+        await client.query("UPDATE compliance_checks SET status=$2 WHERE id=$1", [check.id, status]);
+      }
+    });
+  } catch {
+    await db.query(
+      `UPDATE compliance_evidence SET claim_token=NULL,explanation='Ожидает повторной проверки агентом.',
+       next_attempt_at=now()+make_interval(mins => $3) WHERE id=$1 AND claim_token=$2`,
+      [job.id, job.claim_token, retryDelayMinutes(job.attempts)],
+    );
+  }
+}
+
+async function deliverNotifications(db, sendNotification) {
+  if (!sendNotification) return;
+  const claim = randomUUID();
+  const { rows } = await db.query(
+    `UPDATE compliance_notifications n
+     SET claim_token=$1,next_attempt_at=now()+interval '5 minutes',attempts=attempts+1
+     WHERE n.id IN (SELECT pending.id FROM compliance_notifications pending
+       JOIN telegram_connections t ON t.user_id=pending.recipient_id
+       LEFT JOIN compliance_checks c ON c.id=pending.check_id
+       WHERE pending.sent_at IS NULL AND pending.next_attempt_at<=now()
+         AND (c.id IS NULL OR ${checkActive})
+       ORDER BY pending.created_at FOR UPDATE OF pending SKIP LOCKED LIMIT 10)
+     RETURNING n.*,(SELECT chat_id FROM telegram_connections WHERE user_id=n.recipient_id) AS chat_id`,
+    [claim],
+  );
+  await Promise.all(rows.map(async entry => {
+    try {
+      const sent = await sendNotification(entry.chat_id, entry.message);
+      if (sent === false) throw new Error("Telegram unavailable");
+      await db.query("UPDATE compliance_notifications SET sent_at=now(),claim_token=NULL WHERE id=$1 AND claim_token=$2", [entry.id, claim]);
+    } catch {
+      await db.query(
+        `UPDATE compliance_notifications SET claim_token=NULL,next_attempt_at=now()+make_interval(mins => $3)
+         WHERE id=$1 AND claim_token=$2`,
+        [entry.id, claim, retryDelayMinutes(entry.attempts)],
+      );
+    }
+  }));
+}
+
+export function registerComplianceAudits(app, { db, auth, locationAllowed, audit, runAi, sendNotification, renderReport, sendReport }) {
+  const runReports = createComplianceReportWorker({ db, renderReport, sendReport });
+  const route = handler => [auth, async (req, res, next) => {
+    try {
+      if (!eligibleRoles.includes(req.user.role)) throw new AuditError(403, "COMPLIANCE_ACCESS_DENIED");
+      await handler(req, res);
+    } catch (error) {
+      if (error instanceof AuditError || error instanceof ComplianceReportError) return res.status(error.status).json({ error: error.code });
+      return next(error);
+    }
+  }];
+
+  async function requireLocation(req, locationId) {
+    if (!await locationAllowed(req, locationId)) throw new AuditError(403, "LOCATION_FORBIDDEN");
+    const today = await localDate(db, locationId);
+    if (!today) throw new AuditError(404, "LOCATION_NOT_FOUND");
+    return today;
+  }
+
+  async function verifyAssignee(client, userId, locationId) {
+    if (!userId) return;
+    const { rows } = await client.query(
+      `SELECT 1 FROM users u JOIN roles r ON r.id=u.role_id
+       WHERE u.id=$1 AND u.is_active AND u.deleted_at IS NULL AND r.name=ANY($3::text[])
+       AND (r.name='OWNER' OR EXISTS (SELECT 1 FROM user_locations WHERE user_id=u.id AND location_id=$2))`,
+      [userId, locationId, eligibleRoles],
+    );
+    if (!rows.length) throw new AuditError(400, "INVALID_COMPLIANCE_ASSIGNEE");
+  }
+
+  async function findVersion(versionId, client = db, includeFile = false) {
+    const row = (await client.query(
+      `SELECT v.id,v.document_id,v.version_number,v.filename,d.location_id,d.active_version_id
+       ${includeFile ? ",v.content" : ""} FROM compliance_document_versions v
+       JOIN compliance_documents d ON d.id=v.document_id WHERE v.id=$1`,
+      [versionId],
+    )).rows[0];
+    if (!row) throw new AuditError(404, "DOCUMENT_VERSION_NOT_FOUND");
+    return row;
+  }
+
+  async function locateQr(client, value, locationId) {
+    const qrToken = parseInventoryQr(value);
+    if (!qrToken) throw new AuditError(400, "INVALID_INVENTORY_QR");
+    const asset = (await client.query(
+      `SELECT a.id FROM inventory_assets a JOIN inventory_items i ON i.id=a.item_id
+       WHERE a.qr_token=$1 AND i.location_id=$2 AND a.retired_at IS NULL AND i.is_active`,
+      [qrToken, locationId],
+    )).rows[0];
+    if (!asset) throw new AuditError(400, "QR_ASSET_NOT_FOUND_IN_LOCATION");
+    return asset.id;
+  }
+
+  async function configForRequest(client, input, status, locationId, today, prior) {
+    const config = configurationForWrite(input, status);
+    if (config.lastCheckedOn && config.lastCheckedOn > today) throw new AuditError(400, "CHECK_DATE_IN_FUTURE");
+    if (config.lastCheckedOn && config.lastCheckedOn !== prior?.lastCheckedOn && !config.baselineEvidence) {
+      throw new AuditError(400, "BASELINE_EVIDENCE_REQUIRED");
+    }
+    await verifyAssignee(client, config.assigneeId, locationId);
+    await verifyAssignee(client, config.escalationUserId, locationId);
+    if (config.zoneId) {
+      const zone = (await client.query("SELECT name FROM rooms WHERE id=$1 AND location_id=$2 FOR SHARE", [config.zoneId, locationId])).rows[0];
+      if (!zone) throw new AuditError(400, "INVALID_COMPLIANCE_ZONE");
+      config.zoneName = zone.name;
+    } else {
+      config.zoneId = null;
+      config.zoneName = null;
+    }
+
+    delete config.expectedQrCode;
+    delete config.expectedAssetId;
+    if (input.expectedQrCode) {
+      config.expectedAssetId = prior?.expectedQrCode === input.expectedQrCode && prior.expectedAssetId
+        ? prior.expectedAssetId : await locateQr(client, input.expectedQrCode, locationId);
+      config.expectedQrCode = input.expectedQrCode;
+    }
+    return config;
+  }
+
+  async function storeVersion(client, documentId, versionNumber, input, actorId) {
+    const content = decodeFile(input.contentBase64);
+    validateFileSignature(input.mimeType, content);
+    return (await client.query(
+      `INSERT INTO compliance_document_versions(document_id,version_number,filename,mime_type,content,created_by)
+       VALUES($1,$2,$3,$4,$5,$6) RETURNING id`,
+      [documentId, versionNumber, input.filename, input.mimeType, content, actorId],
+    )).rows[0].id;
+  }
+
+  function sendFile(res, file) {
+    res.set("Cache-Control", "private, no-store");
+    res.attachment(file.filename);
+    res.set("Content-Type", "application/octet-stream");
+    res.send(file.content);
+  }
+
+  app.get("/compliance/documents", ...route(async (req, res) => {
+    requireManager(req);
+    const locationId = id.parse(req.query.locationId);
+    await requireLocation(req, locationId);
+    const { rows } = await db.query(
+      `SELECT d.id,d.title,d.kind,d.active_version_id AS "activeVersionId",
+       COALESCE((SELECT jsonb_agg(jsonb_build_object('id',v.id,'versionNumber',v.version_number,'filename',v.filename,
+         'mimeType',v.mime_type,'extractionStatus',v.extraction_status,'extractionError',v.extraction_error,
+         'unreadableSections',v.unreadable_sections,'createdAt',v.created_at) ORDER BY v.version_number DESC)
+        FROM compliance_document_versions v WHERE v.document_id=d.id),'[]') AS versions
+       FROM compliance_documents d WHERE d.location_id=$1 ORDER BY d.created_at DESC`,
+      [locationId],
+    );
+    res.json({ documents: rows });
+  }));
+
+  app.post("/compliance/documents", ...route(async (req, res) => {
+    requireManager(req);
+    const input = documentInput.extend({
+      locationId: id, title: safeText(shortText), kind: z.enum(["LICENSE", "INTERNAL"]),
+    }).parse(req.body);
+    await requireLocation(req, input.locationId);
+    const result = await transaction(db, async client => {
+      const documentId = (await client.query(
+        "INSERT INTO compliance_documents(location_id,title,kind,created_by) VALUES($1,$2,$3,$4) RETURNING id",
+        [input.locationId, input.title, input.kind, req.user.sub],
+      )).rows[0].id;
+      const versionId = await storeVersion(client, documentId, 1, input, req.user.sub);
+      return { documentId, versionId, extractionStatus: "QUEUED" };
+    });
+    await audit(req, "compliance.document.create", "compliance_document", result.documentId, null, result);
+    res.status(201).json(result);
+  }));
+
+  app.post("/compliance/documents/:id/versions", ...route(async (req, res) => {
+    requireManager(req);
+    const documentId = id.parse(req.params.id);
+    const input = documentInput.parse(req.body);
+    const target = (await db.query("SELECT location_id FROM compliance_documents WHERE id=$1", [documentId])).rows[0];
+    if (!target) throw new AuditError(404, "DOCUMENT_NOT_FOUND");
+    await requireLocation(req, target.location_id);
+    const result = await transaction(db, async client => {
+      const document = (await client.query("SELECT * FROM compliance_documents WHERE id=$1 FOR UPDATE", [documentId])).rows[0];
+      if (!document) throw new AuditError(404, "DOCUMENT_NOT_FOUND");
+      const versionNumber = (await client.query(
+        "SELECT COALESCE(max(version_number),0)+1 AS next FROM compliance_document_versions WHERE document_id=$1",
+        [documentId],
+      )).rows[0].next;
+      const versionId = await storeVersion(client, documentId, versionNumber, input, req.user.sub);
+      return { documentId, versionId, extractionStatus: "QUEUED" };
+    });
+    await audit(req, "compliance.document.version", "compliance_document", documentId, null, result);
+    res.status(201).json(result);
+  }));
+
+  app.get("/compliance/versions/:id/file", ...route(async (req, res) => {
+    const version = await findVersion(id.parse(req.params.id), db, true);
+    await requireLocation(req, version.location_id);
+    if (!managerRoles.includes(req.user.role)) {
+      const visible = (await db.query(
+        `SELECT 1 FROM compliance_checks c JOIN compliance_requirements r ON r.id=c.requirement_id
+         WHERE r.version_id=$1 AND c.assignee_id=$2 LIMIT 1`,
+        [version.id, req.user.sub],
+      )).rowCount;
+      if (!visible) throw new AuditError(403, "DOCUMENT_ACCESS_FORBIDDEN");
+    }
+    sendFile(res, version);
+  }));
+
+  app.post("/compliance/versions/:id/extract", ...route(async (req, res) => {
+    requireManager(req);
+    const version = await findVersion(id.parse(req.params.id));
+    await requireLocation(req, version.location_id);
+    const updated = await db.query(
+      `UPDATE compliance_document_versions SET extraction_status='QUEUED',extraction_error=NULL,attempts=0,next_attempt_at=now()
+       WHERE id=$1 AND extraction_status IN ('FAILED','QUEUED')`, [version.id],
+    );
+    if (!updated.rowCount) throw new AuditError(409, "EXTRACTION_ALREADY_RUNNING_OR_COMPLETE");
+    res.json({ versionId: version.id, extractionStatus: "QUEUED" });
+  }));
+
+  app.get("/compliance/versions/:id/changes", ...route(async (req, res) => {
+    requireManager(req);
+    const version = await findVersion(id.parse(req.params.id));
+    await requireLocation(req, version.location_id);
+    const baselineVersionId = (await db.query(
+      `SELECT id FROM compliance_document_versions WHERE document_id=$1 AND version_number<$2
+       ORDER BY (id=$3) DESC NULLS LAST,version_number DESC LIMIT 1`,
+      [version.document_id, version.version_number, version.active_version_id],
+    )).rows[0]?.id ?? null;
+    const { rows } = await db.query(
+      "SELECT * FROM compliance_requirements WHERE version_id IN ($1,$2) ORDER BY id",
+      [version.id, baselineVersionId],
+    );
+    const { pairs, removed } = compareRequirements(
+      rows.filter(row => row.version_id === baselineVersionId && row.status !== "DRAFT"),
+      rows.filter(row => row.version_id === version.id && row.status !== "RETIRED"),
+    );
+    const added = pairs.filter(({ previous }) => !previous).map(({ current }) => serializedRequirement(current));
+    const modified = pairs.filter(({ previous, current }) => previous && (
+      !samePolicy(previous.configuration, current.configuration) ||
+      previous.configuration.sourceReference !== current.configuration.sourceReference
+    )).map(({ previous, current }) => ({ before: serializedRequirement(previous), after: serializedRequirement(current) }));
+    res.json({ baselineVersionId, added, modified, removed: removed.map(serializedRequirement) });
+  }));
+
+  app.post("/compliance/versions/:id/activate", ...route(async (req, res) => {
+    requireManager(req);
+    const version = await findVersion(id.parse(req.params.id));
+    const { requirementIds } = z.object({ requirementIds: z.array(id).max(300).transform(values => [...new Set(values)]) }).parse(req.body);
+    const today = await requireLocation(req, version.location_id);
+    await transaction(db, async client => {
+      const document = (await client.query("SELECT * FROM compliance_documents WHERE id=$1 FOR UPDATE", [version.document_id])).rows[0];
+      const requirements = (await client.query(
+        "SELECT * FROM compliance_requirements WHERE version_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",
+        [version.id, requirementIds],
+      )).rows;
+      if (requirements.length !== requirementIds.length) throw new AuditError(400, "REQUIREMENT_VERSION_MISMATCH");
+      const priorRequirements = document.active_version_id === version.id ? [] : (await client.query(
+        "SELECT * FROM compliance_requirements WHERE version_id=$1 AND status='ACTIVE' ORDER BY id FOR UPDATE",
+        [document.active_version_id],
+      )).rows;
+      for (const { previous, current } of compareRequirements(priorRequirements, requirements).pairs) {
+        const config = { ...current.configuration };
+        if (previous && samePolicy(previous.configuration, config)) {
+          const priorConfig = previous.configuration;
+          config.lastCheckedOn ??= priorConfig.lastCheckedOn;
+          config.baselineEvidence ??= priorConfig.baselineEvidence;
+          config.assigneeId ??= priorConfig.assigneeId;
+          await client.query("UPDATE compliance_requirements SET series_id=$2 WHERE id=$1", [current.id, previous.series_id]);
+        }
+        const validated = await configForRequest(client, config, "ACTIVE", version.location_id, today, config);
+        await client.query("UPDATE compliance_requirements SET configuration=$2 WHERE id=$1", [current.id, validated]);
+      }
+      const previous = (await client.query(
+        `UPDATE compliance_requirements SET status='RETIRED',updated_at=now()
+         WHERE status='ACTIVE' AND (version_id=$1 OR version_id=$2) AND NOT (id=ANY($3::uuid[])) RETURNING id`,
+        [document.active_version_id, version.id, requirementIds],
+      )).rows.map(row => row.id);
+      await client.query(
+        "UPDATE compliance_checks SET status='SUPERSEDED' WHERE requirement_id=ANY($1::uuid[]) AND status<>'COMPLETED'",
+        [previous],
+      );
+      await client.query(
+        `UPDATE compliance_requirements SET status='ACTIVE',updated_at=now(),
+         activated_at=CASE WHEN status='ACTIVE' THEN activated_at ELSE now() END WHERE id=ANY($1::uuid[])`,
+        [requirementIds],
+      );
+      await client.query("UPDATE compliance_documents SET active_version_id=$2 WHERE id=$1", [version.document_id, version.id]);
+    });
+    await audit(req, "compliance.document.activate", "compliance_document", version.document_id, null, { versionId: version.id, requirementIds });
+    res.json({ versionId: version.id });
+  }));
+
+  app.get("/compliance/requirements", ...route(async (req, res) => {
+    requireManager(req);
+    const locationId = id.parse(req.query.locationId);
+    await requireLocation(req, locationId);
+    const { rows } = await db.query(
+      `SELECT * FROM compliance_requirements WHERE location_id=$1
+       ORDER BY CASE status WHEN 'ACTIVE' THEN 0 WHEN 'DRAFT' THEN 1 ELSE 2 END,created_at DESC`,
+      [locationId],
+    );
+    res.json({ requirements: rows.map(serializedRequirement) });
+  }));
+
+  app.get("/compliance/assignees", ...route(async (req, res) => {
+    requireManager(req);
+    const locationId = id.parse(req.query.locationId);
+    await requireLocation(req, locationId);
+    const { rows } = await db.query(
+      `SELECT u.id,u.display_name AS "displayName",r.name AS role,(t.user_id IS NOT NULL) AS "telegramLinked"
+       FROM users u JOIN roles r ON r.id=u.role_id LEFT JOIN telegram_connections t ON t.user_id=u.id
+       WHERE u.is_active AND u.deleted_at IS NULL AND r.name=ANY($2::text[])
+        AND (r.name='OWNER' OR EXISTS (SELECT 1 FROM user_locations ul WHERE ul.user_id=u.id AND ul.location_id=$1))
+       ORDER BY lower(u.display_name),u.id`,
+      [locationId, eligibleRoles],
+    );
+    res.json({ assignees: rows });
+  }));
+
+  app.post("/compliance/requirements/draft", ...route(async (req, res) => {
+    requireManager(req);
+    const input = z.object({ locationId: id, description: safeText(longText) }).parse(req.body);
+    await requireLocation(req, input.locationId);
+    let result;
+    try {
+      result = z.object({ requirement: draftRequirement }).parse(await runAi("draftRequirement", { description: input.description }));
+    } catch {
+      throw new AuditError(503, "COMPLIANCE_DRAFT_AGENT_UNAVAILABLE");
+    }
+    res.json(result);
+  }));
+
+  app.post("/compliance/requirements", ...route(async (req, res) => {
+    requireManager(req);
+    const input = createRequirementInput.parse(req.body);
+    const today = await requireLocation(req, input.locationId);
+    const status = input.status ?? (input.versionId ? "DRAFT" : "ACTIVE");
+    const row = await transaction(db, async client => {
+      if (input.versionId) {
+        const version = await findVersion(input.versionId, client);
+        if (version.location_id !== input.locationId) throw new AuditError(400, "REQUIREMENT_VERSION_MISMATCH");
+        if (status === "ACTIVE" && version.active_version_id !== version.id) {
+          throw new AuditError(409, "DOCUMENT_VERSION_NOT_ACTIVE");
+        }
+      }
+      const config = await configForRequest(client, input, status, input.locationId, today);
+      return (await client.query(
+        `INSERT INTO compliance_requirements(location_id,version_id,status,configuration,created_by,activated_at)
+         VALUES($1,$2,$3,$4,$5,CASE WHEN $3='ACTIVE' THEN now() END) RETURNING *`,
+        [input.locationId, input.versionId ?? null, status, config, req.user.sub],
+      )).rows[0];
+    });
+    await audit(req, "compliance.requirement.create", "compliance_requirement", row.id, null, { locationId: row.location_id, status });
+    res.status(201).json(serializedRequirement(row));
+  }));
+
+  app.patch("/compliance/requirements/:id", ...route(async (req, res) => {
+    requireManager(req);
+    const requirementId = id.parse(req.params.id);
+    const input = updateRequirementInput.parse(req.body);
+    const target = (await db.query("SELECT location_id FROM compliance_requirements WHERE id=$1", [requirementId])).rows[0];
+    if (!target) throw new AuditError(404, "REQUIREMENT_NOT_FOUND");
+    const today = await requireLocation(req, target.location_id);
+    const row = await transaction(db, async client => {
+      const before = (await client.query("SELECT * FROM compliance_requirements WHERE id=$1 FOR UPDATE", [requirementId])).rows[0];
+      if (!before) throw new AuditError(404, "REQUIREMENT_NOT_FOUND");
+      const status = input.status ?? before.status;
+      if (status === "ACTIVE" && before.version_id) {
+        const version = await findVersion(before.version_id, client);
+        if (version.active_version_id !== version.id) throw new AuditError(409, "DOCUMENT_VERSION_NOT_ACTIVE");
+      }
+      const config = await configForRequest(client, { ...before.configuration, ...input }, status, before.location_id, today, before.configuration);
+      if (status !== "ACTIVE") {
+        await client.query(
+          "UPDATE compliance_checks SET status='SUPERSEDED' WHERE requirement_id=$1 AND status<>'COMPLETED'", [requirementId],
+        );
+      } else {
+        const reminderKeys = ["zoneId", "zoneName", "assigneeId", "reminderTime", "reminderOffsetsDays", "repeatHours", "escalationUserId", "escalateAfterDays"];
+        const changed = reminderKeys.filter(key => JSON.stringify(config[key]) !== JSON.stringify(before.configuration[key]));
+        if (changed.length) {
+          const settings = Object.fromEntries(changed.map(key => [key, config[key] ?? null]));
+          const assignee = config.assigneeId ?? before.created_by;
+          await client.query(
+            `UPDATE compliance_checks c SET assignee_id=$2,snapshot=c.snapshot||$3::jsonb
+              WHERE c.requirement_id=$1 AND ${checkActive}`,
+            [requirementId, assignee, settings],
+          );
+          await client.query(
+            `DELETE FROM compliance_notifications n USING compliance_checks c
+              WHERE n.check_id=c.id AND c.requirement_id=$1 AND ${checkActive} AND n.sent_at IS NULL
+              AND n.recipient_id IS DISTINCT FROM c.assignee_id AND n.recipient_id IS DISTINCT FROM $2::uuid`,
+            [requirementId, config.escalationUserId ?? null],
+          );
+        }
+      }
+      return (await client.query(
+        `UPDATE compliance_requirements SET configuration=$2,status=$3,updated_at=now(),
+         activated_at=CASE WHEN $3='ACTIVE' AND status<>'ACTIVE' THEN now() ELSE activated_at END WHERE id=$1 RETURNING *`,
+        [requirementId, config, status],
+      )).rows[0];
+    });
+    await audit(req, "compliance.requirement.update", "compliance_requirement", row.id, null, { locationId: row.location_id, status: row.status });
+    res.json(serializedRequirement(row));
+  }));
+
+  async function lockCheck(client, checkId) {
+    await client.query(
+      `SELECT r.id FROM compliance_requirements r JOIN compliance_checks c ON c.requirement_id=r.id WHERE c.id=$1 FOR UPDATE OF r`,
+      [checkId],
+    );
+    const check = (await client.query(
+      "SELECT *,opens_on::text AS opens_on_text FROM compliance_checks WHERE id=$1 FOR UPDATE", [checkId],
+    )).rows[0];
+    if (!check) throw new AuditError(404, "COMPLIANCE_CHECK_NOT_FOUND");
+    return check;
+  }
+
+  async function requireCheck(req, checkId) {
+    const check = (await db.query(
+      "SELECT location_id,assignee_id FROM compliance_checks WHERE id=$1", [checkId],
+    )).rows[0];
+    if (!check) throw new AuditError(404, "COMPLIANCE_CHECK_NOT_FOUND");
+    const today = await requireLocation(req, check.location_id);
+    if (!managerRoles.includes(req.user.role) && check.assignee_id !== req.user.sub) {
+      throw new AuditError(403, "CHECK_ASSIGNEE_REQUIRED");
+    }
+    return { check, today };
+  }
+
+  app.get("/compliance/checks", ...route(async (req, res) => {
+    const input = z.object({ locationId: id, month: month.optional() }).parse(req.query);
+    const today = await requireLocation(req, input.locationId);
+    const requestedMonth = input.month ?? today.slice(0, 7);
+    const monthStart = requestedMonth + "-01";
+    const currentMonth = requestedMonth === today.slice(0, 7);
+    const restrictToUser = !managerRoles.includes(req.user.role);
+    const params = [input.locationId, monthStart, addAuditMonths(monthStart, 1), restrictToUser, req.user.sub, currentMonth];
+    const auditRecord = (await db.query(
+      `SELECT id,location_id,month::text AS month,created_at AS "createdAt" FROM compliance_monthly_audits WHERE location_id=$1 AND month=$2`,
+      params.slice(0, 2),
+    )).rows[0] ?? null;
+    const checks = (await db.query(
+      `SELECT c.id,c.requirement_id AS "requirementId",c.assignee_id AS "assigneeId",c.status,
+       c.due_date::text AS "dueDate",c.opens_on::text AS "opensOn",c.checked_on::text AS "checkedOn",
+       c.completed_at AS "completedAt",c.snapshot AS requirement,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object('id',s.id,'checkedOn',s.checked_on,'submittedAt',s.submitted_at,
+         'submittedBy',s.submitted_by,'reviewedAt',s.reviewed_at,'reviewerId',s.reviewer_id,'reviewComment',s.review_comment,
+         'evidence',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.type,'value',e.value,'filename',e.filename,
+           'mimeType',e.mime_type,'verdict',e.verdict,'explanation',e.explanation) ORDER BY e.id)
+           FROM compliance_evidence e WHERE e.submission_id=s.id),'[]')) ORDER BY s.submitted_at DESC)
+         FROM compliance_submissions s WHERE s.check_id=c.id),'[]') AS submissions
+       FROM compliance_checks c WHERE c.location_id=$1 AND (NOT $4::boolean OR c.assignee_id=$5)
+       AND ((c.due_date >= $2 AND c.due_date < $3) OR ($6::boolean AND c.due_date<$2 AND ${checkActive})
+         OR ($6::boolean AND c.audit_id IS NULL AND ${checkActive}))
+       ORDER BY c.due_date,c.snapshot->>'title'`,
+      params,
+    )).rows.map(check => ({
+      ...check,
+      overdue: check.dueDate < today && !["COMPLETED", "SUPERSEDED"].includes(check.status),
+      completedLate: check.checkedOn !== null && check.checkedOn > check.dueDate,
+    }));
+    const next = currentMonth ? (await db.query(
+      `SELECT r.*, ${standalonePointer} FROM compliance_requirements r WHERE r.location_id=$1 AND r.status='ACTIVE'
+       AND r.configuration->>'scheduleKind'<>'MONTHLY'
+       AND (NOT $2::boolean OR COALESCE((r.configuration->>'assigneeId')::uuid,r.created_by)=$3)`,
+      [input.locationId, restrictToUser, req.user.sub],
+    )).rows : [];
+    const upcoming = next.filter(row => !row.has_open).flatMap(row => {
+      const dates = getStandaloneDates(row.configuration, row.last_fixed);
+      const summary = {
+        requirementId: row.id, title: row.configuration.title, lastCheckedOn: row.configuration.lastCheckedOn ?? null,
+        zoneId: row.configuration.zoneId ?? null, zoneName: row.configuration.zoneName ?? null,
+      };
+      if (dates) return [{ ...summary, dueDate: dates.dueDate, status: "UPCOMING" }];
+      if (row.configuration.scheduleKind === "INTERVAL" && !row.configuration.lastCheckedOn) {
+        return [{ ...summary, dueDate: null, status: "BASELINE_REQUIRED" }];
+      }
+      if (row.configuration.scheduleKind === "FIXED" && row.last_fixed) {
+        return [{ ...summary, dueDate: null, status: "COMPLETED" }];
+      }
+      return [];
+    });
+    const notifications = (await db.query(
+      `SELECT n.id,n.check_id AS "checkId",n.audit_id AS "auditId",n.message,n.created_at AS "createdAt",
+        n.sent_at AS "telegramSentAt"
+       FROM compliance_notifications n
+       LEFT JOIN compliance_checks c ON c.id=n.check_id
+       LEFT JOIN compliance_monthly_audits a ON a.id=n.audit_id
+       WHERE n.recipient_id=$1 AND COALESCE(c.location_id,a.location_id)=$2
+       ORDER BY n.created_at DESC LIMIT 50`,
+      [req.user.sub, input.locationId],
+    )).rows;
+    let monthlyAudit = auditRecord && { id: auditRecord.id, month: auditRecord.month, createdAt: auditRecord.createdAt };
+    if (monthlyAudit && !restrictToUser) {
+      const report = (await db.query(
+        `SELECT ${auditReportFields} FROM compliance_audit_reports WHERE audit_id=$1`, [monthlyAudit.id],
+      )).rows[0];
+      monthlyAudit = { ...monthlyAudit, report: auditReportJson(report),
+        reportCanFinalize: !report && (await auditReportReadiness(db, auditRecord)).ready };
+    }
+    res.json({ month: requestedMonth, audit: monthlyAudit, checks, upcoming, notifications });
+  }));
+
+  async function auditReportReadiness(client, monthlyAudit) {
+    const checks = await auditChecks(client, monthlyAudit);
+    if (!checks.length || checks.some(check => check.status !== "COMPLETED")) {
+      return { ready: false, checks };
+    }
+    const upcoming = (await client.query(
+      `SELECT r.*, ${standalonePointer} FROM compliance_requirements r WHERE r.location_id=$1
+       AND r.status='ACTIVE' AND r.configuration->>'scheduleKind'<>'MONTHLY'`, [monthlyAudit.location_id],
+    )).rows;
+    const nextMonth = addAuditMonths(monthlyAudit.month, 1);
+    const scheduledLater = upcoming.filter(row => !row.has_open).some(row => {
+      const due = getStandaloneDates(row.configuration, row.last_fixed)?.dueDate;
+      return due && due >= monthlyAudit.month && due < nextMonth;
+    });
+    return { ready: !scheduledLater, checks };
+  }
+
+  async function requireMonthlyAudit(req) {
+    requireManager(req);
+    const auditId = id.parse(req.params.id);
+    const record = (await db.query(
+      "SELECT id,location_id,month::text FROM compliance_monthly_audits WHERE id=$1", [auditId],
+    )).rows[0];
+    if (!record) throw new AuditError(404, "AUDIT_NOT_FOUND");
+    await requireLocation(req, record.location_id);
+    return record;
+  }
+
+  app.post("/compliance/audits/:id/finalize", ...route(async (req, res) => {
+    const monthlyAudit = await requireMonthlyAudit(req);
+    const { recipientId = req.user.sub } = z.object({ recipientId: id.optional() }).strict().parse(req.body);
+    // Materialize checks due now before freezing the finished period.
+    await scheduleComplianceChecks(db);
+    const result = await transaction(db, async client => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('questcontrol-compliance-scheduler'))");
+      await client.query("SELECT id FROM compliance_monthly_audits WHERE id=$1 FOR UPDATE", [monthlyAudit.id]);
+      const existing = (await client.query(
+        `SELECT ${auditReportFields} FROM compliance_audit_reports WHERE audit_id=$1`, [monthlyAudit.id],
+      )).rows[0];
+      if (existing) return { report: existing, created: false };
+      const recipient = await findAuditReportRecipient(client, recipientId, monthlyAudit.location_id);
+      if (!recipient) throw new AuditError(400, "INVALID_REPORT_RECIPIENT");
+      const { checks, ready } = await auditReportReadiness(client, monthlyAudit);
+      if (!checks.length) throw new AuditError(409, "AUDIT_EMPTY");
+      if (!ready) throw new AuditError(409, "AUDIT_CHECKS_INCOMPLETE");
+      const report = (await client.query(
+        `INSERT INTO compliance_audit_reports (audit_id,check_ids,finalized_by,recipient_id,telegram_status)
+         VALUES($1,$2,$3,$4,$5) RETURNING ${auditReportFields}`,
+        [monthlyAudit.id, checks.map(check => check.id), req.user.sub, recipientId, recipient.chat_id ? "PENDING" : "WAITING_LINK"],
+      )).rows[0];
+      return { report, created: true };
+    });
+    if (result.created) await audit(req, "compliance.audit.finalize", "compliance_audit", monthlyAudit.id, null, auditReportJson(result.report));
+    res.status(result.created ? 202 : 200).json(auditReportJson(result.report));
+  }));
+
+  app.get("/compliance/audits/:id/report", ...route(async (req, res) => {
+    const monthlyAudit = await requireMonthlyAudit(req);
+    const file = (await db.query(
+      "SELECT pdf FROM compliance_audit_reports WHERE audit_id=$1 AND status='READY'", [monthlyAudit.id],
+    )).rows[0];
+    if (!file) throw new AuditError(409, "AUDIT_REPORT_NOT_READY");
+    res.set("Cache-Control", "private, no-store").type("application/pdf").attachment(auditReportFilename(monthlyAudit)).send(Buffer.from(file.pdf));
+  }));
+
+  app.post("/compliance/audits/:id/report/retry", ...route(async (req, res) => {
+    const monthlyAudit = await requireMonthlyAudit(req);
+    const input = z.object({ recipientId: id.optional() }).strict().parse(req.body);
+    const changed = await transaction(db, async client => {
+      const before = (await client.query(
+        `SELECT audit_id,status,telegram_status,recipient_id,(claim_token IS NOT NULL AND next_attempt_at>now()) AS busy
+         FROM compliance_audit_reports WHERE audit_id=$1 FOR UPDATE`, [monthlyAudit.id],
+      )).rows[0];
+      if (!before) throw new AuditError(404, "AUDIT_REPORT_NOT_FOUND");
+      if (before.telegram_status === "SENT") throw new AuditError(409, "REPORT_ALREADY_SENT");
+      if (before.busy) throw new AuditError(409, "REPORT_BUSY");
+      const recipientId = input.recipientId ?? before.recipient_id;
+      const recipient = await findAuditReportRecipient(client, recipientId, monthlyAudit.location_id);
+      if (!recipient) throw new AuditError(400, "INVALID_REPORT_RECIPIENT");
+      const after = (await client.query(
+        `UPDATE compliance_audit_reports SET status=CASE WHEN pdf IS NULL THEN 'QUEUED' ELSE 'READY' END,
+         telegram_status=$2,recipient_id=$3,error=NULL,attempts=0,claim_token=NULL,next_attempt_at=now()
+         WHERE audit_id=$1 RETURNING ${auditReportFields}`,
+        [monthlyAudit.id, recipient.chat_id ? "PENDING" : "WAITING_LINK", recipientId],
+      )).rows[0];
+      return after;
+    });
+    await audit(req, "compliance.audit.report_retry", "compliance_audit", monthlyAudit.id, null, auditReportJson(changed));
+    res.status(202).json(auditReportJson(changed));
+  }));
+
+  app.post("/compliance/checks/:id/submit", ...route(async (req, res) => {
+    const checkId = id.parse(req.params.id);
+    const input = submissionInput.parse(req.body);
+    const { today } = await requireCheck(req, checkId);
+    const result = await transaction(db, async client => {
+      const check = await lockCheck(client, checkId);
+      if (!["OPEN", "REWORK", "NONCOMPLIANT"].includes(check.status)) {
+        throw new AuditError(409, "CHECK_NOT_ACCEPTING_SUBMISSIONS");
+      }
+      if (input.checkedOn > today || input.checkedOn < check.opens_on_text) {
+        throw new AuditError(400, "CHECK_DATE_OUTSIDE_WINDOW");
+      }
+      const provided = new Set(input.evidence.map(evidence => evidence.type));
+      if (check.snapshot.evidenceTypes.some(type => !provided.has(type))) throw new AuditError(400, "REQUIRED_EVIDENCE_MISSING");
+      let totalFileBytes = 0;
+      const evidence = [];
+      for (const item of input.evidence) {
+        if (["PHOTO", "FILE"].includes(item.type)) {
+          if (!item.filename || !item.mimeType || !item.contentBase64) throw new AuditError(400, "EVIDENCE_FILE_REQUIRED");
+          if (item.type === "PHOTO" && !supportedPhotoTypes.includes(item.mimeType)) {
+            throw new AuditError(400, "UNSUPPORTED_EVIDENCE_PHOTO");
+          }
+          const data = decodeFile(item.contentBase64);
+          validateFileSignature(item.mimeType, data);
+          totalFileBytes += data.length;
+          if (totalFileBytes > MAX_FILE_BYTES) throw new AuditError(400, "EVIDENCE_FILES_TOO_LARGE");
+          evidence.push({ type: item.type, value: item.value, filename: item.filename, mimeType: item.mimeType, data });
+          continue;
+        }
+        if (!item.value) throw new AuditError(400, "EVIDENCE_VALUE_REQUIRED");
+        if (item.type === "QR") {
+          const assetId = await locateQr(client, item.value, check.location_id);
+          if (check.snapshot.expectedAssetId && assetId !== check.snapshot.expectedAssetId) {
+            throw new AuditError(400, "QR_ASSET_MISMATCH");
+          }
+        }
+        evidence.push({ type: item.type, value: item.value });
+      }
+      const submissionId = (await client.query(
+        "INSERT INTO compliance_submissions(check_id,submitted_by,checked_on) VALUES($1,$2,$3) RETURNING id",
+        [checkId, req.user.sub, input.checkedOn],
+      )).rows[0].id;
+      for (const item of evidence) {
+        await client.query(
+          "INSERT INTO compliance_evidence(submission_id,type,value,filename,mime_type,content) VALUES($1,$2,$3,$4,$5,$6)",
+          [submissionId, item.type, item.value ?? null, item.filename ?? null, item.mimeType ?? null, item.data ?? null],
+        );
+      }
+      const status = provided.has("PHOTO") ? "PENDING_AI" : check.snapshot.requiresReview ? "UNDER_REVIEW" : "COMPLETED";
+      if (status === "COMPLETED") await confirmCheck(client, check, input.checkedOn);
+      else await client.query("UPDATE compliance_checks SET status=$2 WHERE id=$1", [checkId, status]);
+      return { checkId, submissionId, status };
+    });
+    await audit(req, "compliance.check.submit", "compliance_check", checkId, null, result);
+    res.status(201).json(result);
+  }));
+
+  app.post("/compliance/checks/:id/review", ...route(async (req, res) => {
+    requireManager(req);
+    const checkId = id.parse(req.params.id);
+    const input = z.object({ accept: z.boolean(), comment: safeText(longText).optional() }).parse(req.body);
+    if (!input.accept && !input.comment) throw new AuditError(400, "REVIEW_COMMENT_REQUIRED");
+    await requireCheck(req, checkId);
+    const result = await transaction(db, async client => {
+      const check = await lockCheck(client, checkId);
+      if (check.status !== "UNDER_REVIEW") throw new AuditError(409, "CHECK_NOT_AWAITING_REVIEW");
+      const submission = (await client.query(
+        "SELECT id,checked_on::text AS checked_on FROM compliance_submissions WHERE check_id=$1 ORDER BY submitted_at DESC LIMIT 1",
+        [checkId],
+      )).rows[0];
+      await client.query(
+        "UPDATE compliance_submissions SET reviewer_id=$2,review_comment=$3,reviewed_at=now() WHERE id=$1",
+        [submission.id, req.user.sub, input.comment ?? null],
+      );
+      if (input.accept) await confirmCheck(client, check, submission.checked_on);
+      else await client.query("UPDATE compliance_checks SET status='REWORK' WHERE id=$1", [checkId]);
+      return { checkId, submissionId: submission.id, status: input.accept ? "COMPLETED" : "REWORK" };
+    });
+    await audit(req, "compliance.check.review", "compliance_check", checkId, null, result);
+    res.json(result);
+  }));
+
+  app.get("/compliance/evidence/:id/file", ...route(async (req, res) => {
+    const proof = (await db.query(
+      `SELECT e.filename,e.content,s.check_id FROM compliance_evidence e JOIN compliance_submissions s ON s.id=e.submission_id
+       WHERE e.id=$1 AND e.content IS NOT NULL`,
+      [id.parse(req.params.id)],
+    )).rows[0];
+    if (!proof) throw new AuditError(404, "EVIDENCE_FILE_NOT_FOUND");
+    await requireCheck(req, proof.check_id);
+    sendFile(res, proof);
+  }));
+
+  let scheduling = false;
+  let extracting = false;
+  let evaluating = false;
+  async function runOnce() {
+    const pending = [];
+    if (!scheduling) {
+      scheduling = true;
+      pending.push(scheduleComplianceChecks(db).then(() => queueNotifications(db))
+        .then(() => deliverNotifications(db, sendNotification)).finally(() => { scheduling = false; }));
+    }
+    if (!extracting) {
+      extracting = true;
+      pending.push(extractDocument(db, runAi).finally(() => { extracting = false; }));
+    }
+    if (!evaluating) {
+      evaluating = true;
+      pending.push(evaluateEvidence(db, runAi).finally(() => { evaluating = false; }));
+    }
+    if (runReports) pending.push(runReports());
+    const results = await Promise.allSettled(pending);
+    const failed = results.find(item => item.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+
+  return { runOnce };
+}

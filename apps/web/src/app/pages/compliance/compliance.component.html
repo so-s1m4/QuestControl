@@ -1,0 +1,401 @@
+<main>
+<section class="compliance">
+  <header class="heading">
+    <div><h1>Аудиты</h1><p>Проверки по документам, лицензиям и внутренним требованиям</p></div>
+    @if (tab !== 'settings') {
+      <button type="button" class="secondary" [disabled]="loading()" (click)="reload()">Обновить</button>
+    }
+  </header>
+  @if (tab !== 'settings') {
+    <div class="filters">
+      <label>Локация
+        <select aria-label="Локация" [ngModel]="locationId" (ngModelChange)="changeLocation($event)">
+          @for (location of locations(); track location.id) { <option [value]="location.id">{{ location.name }}</option> }
+        </select>
+      </label>
+      @if (tab !== 'documents') {
+        <label>Зона
+          <select aria-label="Зона" [ngModel]="zoneId()" (ngModelChange)="changeZone($event)">
+            <option value="">Все зоны</option>
+            <option [value]="wholeLocation">Вся локация</option>
+            @for (zone of zones(); track zone.id) { <option [value]="zone.id">{{ zone.name }}</option> }
+          </select>
+        </label>
+      }
+      <label>Месяц <input type="month" [(ngModel)]="month" (ngModelChange)="changeScope()"></label>
+    </div>
+    @if (tab !== 'documents' && zonesError()) {
+      <div class="actions">
+        <p class="feedback error" role="alert">{{ zonesError() }}</p>
+        <button type="button" class="secondary" (click)="loadZones()">Обновить зоны</button>
+      </div>
+    }
+    @if (error()) { <p class="feedback error" role="alert">{{ error() }}</p> }
+    @if (notice()) { <p class="feedback" role="status">{{ notice() }}</p> }
+    @if (loading()) { <p role="status">Обновляем аудит…</p> }
+  }
+  @if (manager) {
+    <nav aria-label="Разделы аудита" class="tabs">
+      <button type="button" [class.active]="tab === 'checks'" (click)="tab = 'checks'">Проверки</button>
+      <button type="button" [class.active]="tab === 'documents'" (click)="tab = 'documents'">Документы</button>
+      <button type="button" [class.active]="tab === 'requirements'" (click)="tab = 'requirements'">Требования</button>
+      <button type="button" [class.active]="tab === 'settings'" (click)="openAiSettings()">Настройки ИИ</button>
+    </nav>
+  }
+  @if (tab === 'checks') {
+    @if (manager) {
+      <section class="panel" aria-labelledby="audit-final-report">
+        <h2 id="audit-final-report">Итоговый отчёт</h2>
+        @if (audit().audit; as period) {
+          <p class="meta">{{ reportMonth(period.month) }} · {{ period.report ? 'Аудит завершён' : 'Аудит открыт' }}</p>
+          @if (zoneId()) {
+            <p class="meta">Отчёт включает все зоны локации за этот месяц.</p>
+          }
+          @if (period.report; as report) {
+            <dl class="report-status" aria-live="polite">
+              <div>
+                <dt>PDF с доказательствами</dt>
+                <dd>{{ reportLabels[report.status] }}
+                  @if (report.generatedAt) { <span class="meta"> · {{ report.generatedAt | date:'dd.MM.yyyy, HH:mm' }}</span> }
+                </dd>
+              </div>
+              <div>
+                <dt>Telegram @if (assignedName(report.recipientId); as name) { · {{ name }} }</dt>
+                <dd>{{ report.status !== 'READY' && report.telegramStatus === 'PENDING' ? 'Ожидает готовности PDF' : deliveryLabels[report.telegramStatus] }}
+                  @if (report.sentAt) { <span class="meta"> · {{ report.sentAt | date:'dd.MM.yyyy, HH:mm' }}</span> }
+                </dd>
+              </div>
+            </dl>
+            @if (reportIssue(report); as issue) { <p class="meta">{{ issue }}</p> }
+            @if (report.status === 'READY') {
+              <button type="button" class="secondary" (click)="downloadAuditReport(period)">Скачать PDF</button>
+            }
+          } @else if (!period.reportCanFinalize) {
+            <p class="meta">Итоговый отчёт можно сформировать после выполнения всех проверок со сроком в этом месяце.</p>
+          } @else {
+            <p class="meta">Завершение закроет аудит. Система сформирует PDF с доказательствами и отправит его выбранному получателю в Telegram.</p>
+          }
+          @if (!period.report || canRetryReport(period.report)) {
+            <div class="report-actions actions">
+              <label>Получатель PDF в Telegram
+                <select aria-label="Получатель PDF в Telegram" [(ngModel)]="reportRecipientId" [disabled]="busy() || loading()">
+                  <option value="">Выберите получателя</option>
+                  @for (person of reportRecipients(); track person.id) {
+                    <option [value]="person.id">{{ person.displayName }}{{ person.telegramLinked ? '' : ' · Telegram не привязан' }}</option>
+                  }
+                </select>
+              </label>
+              @if (period.report; as report) {
+                <button type="button" [disabled]="busy() || loading() || !reportRecipientId" (click)="retryAuditReport(period)">
+                  {{ report.status === 'FAILED' ? 'Повторить формирование PDF' : 'Повторить отправку' }}
+                </button>
+              } @else {
+                <button type="button" [disabled]="busy() || loading() || !period.reportCanFinalize || !reportRecipientId"
+                  (click)="finalizeAudit(period)">Завершить аудит и отправить PDF</button>
+              }
+            </div>
+          }
+        } @else if (!loading()) {
+          <p class="meta">В этом месяце нет проверок для итогового отчёта.</p>
+        }
+      </section>
+    }
+    <div class="panes">
+      <section class="panel">
+        <h2>Проверки за месяц</h2>
+        @for (group of checkGroups(); track group.key) {
+          <h3>{{ group.name }}</h3>
+          @for (check of group.items; track check.id) {
+            <button class="list-row" type="button" [class.selected]="selected()?.id === check.id" (click)="openCheck(check)">
+              <strong>{{ check.requirement.title }}</strong>
+              <span class="meta">Срок {{ check.dueDate }} · {{ label(check.status) }} @if (check.overdue) { · Просрочено } @else if (check.completedLate) { · Выполнено после срока }</span>
+            </button>
+          }
+        } @empty { <p>В этом месяце нет проверок.</p> }
+        @if (upcoming().length) {
+          <h3>Отдельные сроки</h3>
+          <ul class="summary">
+            @for (item of upcoming(); track item.requirementId) {
+              <li>
+                <b>{{ item.title }}</b> <span>{{ zoneName(item) }} · {{ item.dueDate || '—' }} · {{ label(item.status) }}</span>
+                @if (item.lastCheckedOn) { <span class="meta">Последняя проверка · {{ item.lastCheckedOn }}</span> }
+              </li>
+            }
+          </ul>
+        }
+        @if (audit().notifications.length) {
+          <h3>{{ zoneId() ? 'Напоминания по локации' : 'Напоминания' }}</h3>
+          <ul class="summary">
+            @for (notification of audit().notifications; track $index) {
+              <li>{{ notification.message || notification.title }}</li>
+            }
+          </ul>
+        }
+      </section>
+      @if (selected(); as check) {
+        <section class="panel details">
+          <h2>{{ check.requirement.title }}</h2>
+          <p class="meta">{{ zoneName(check.requirement) }} · {{ label(check.status) }} · срок {{ check.dueDate }} @if (assignedName(check.assigneeId); as name) { · {{ name }} }</p>
+          @if (check.requirement.lastCheckedOn) { <p class="meta">Предыдущая проверка · {{ check.requirement.lastCheckedOn }}</p> }
+          @if (check.requirement.sourceReference) { <p class="meta">Источник · {{ check.requirement.sourceReference }}</p> }
+          <h3>Что проверить</h3><p>{{ check.requirement.instructions }}</p>
+          <h3>Как выглядит соответствие</h3><p>{{ check.requirement.expectedResult }}</p>
+          @if (check.requirement.photoCriteria.length) {
+            <h3>Критерии для фотографии</h3>
+            <ul>@for (criterion of check.requirement.photoCriteria; track $index) { <li>{{ criterion }}</li> }</ul>
+          }
+          <h3>Обязательные доказательства</h3>
+          <ul>@for (type of check.requirement.evidenceTypes; track type) { <li>{{ evidenceLabels[type] }}</li> }</ul>
+          @if (canSubmit(check)) {
+            <form class="stack" (ngSubmit)="submitEvidence(check)">
+              <label>Дата фактической проверки <input type="date" name="checkedOn" [(ngModel)]="checkedOn" required></label>
+              @for (entry of evidence; track entry.type; let index = $index) {
+                <label>{{ evidenceLabels[entry.type] }}
+                  @if (entry.type === 'PHOTO' || entry.type === 'FILE') {
+                    <input type="file" [attr.accept]="entry.type === 'PHOTO' ? 'image/jpeg,image/png,image/webp' : null"
+                      [attr.capture]="entry.type === 'PHOTO' ? 'environment' : null" (change)="entry.file = file($event) || undefined" required>
+                  } @else if (entry.type === 'QR') {
+                    <input [name]="'evidence-' + index" [(ngModel)]="entry.value" placeholder="Отсканируйте QR-код" readonly required>
+                  } @else {
+                    <textarea [name]="'evidence-' + index" [(ngModel)]="entry.value" required rows="2"></textarea>
+                  }
+                </label>
+                @if (entry.type === 'QR') { <app-qr-scanner (scanned)="entry.value = $event" /> }
+              }
+              <button [disabled]="busy()">Отправить доказательства</button>
+            </form>
+          }
+          @if (manager && check.status === 'UNDER_REVIEW') {
+            <div class="stack">
+              <label>Комментарий к приёмке <textarea [(ngModel)]="reviewComment" rows="2"></textarea></label>
+              <div class="actions">
+                <button type="button" [disabled]="busy()" (click)="review(check, true)">Принять</button>
+                <button type="button" class="secondary" [disabled]="busy()" (click)="review(check, false)">Вернуть на доработку</button>
+              </div>
+            </div>
+          }
+          @if (check.submissions.length) {
+            <h3>История доказательств</h3>
+            @for (submission of check.submissions; track submission.id) {
+              <article class="history">
+                <strong>Проверено {{ submission.checkedOn }}</strong>
+                @for (item of submission.evidence; track item.id) {
+                  <div>
+                    <b>{{ evidenceLabels[item.type] }}</b>
+                    @if (item.filename) { <button type="button" class="text-button" (click)="download('/evidence/' + item.id + '/file', item.filename)">{{ item.filename }}</button> }
+                    @if (item.value) { <p>{{ item.value }}</p> }
+                    @if (item.verdict) { <p><b>{{ label(item.verdict) }}</b> · {{ item.explanation }}</p> }
+                  </div>
+                }
+              </article>
+            }
+          }
+        </section>
+      }
+    </div>
+  }
+  @if (manager && tab === 'documents') {
+    <section class="panel">
+      <h2>Загрузка документа</h2>
+      <form class="form-grid" (ngSubmit)="uploadDocument()">
+        <label>Документ<select name="documentId" [(ngModel)]="documentId">
+          <option value="">Новый документ</option>
+          @for (doc of documents(); track doc.id) { <option [value]="doc.id">Новая версия · {{ doc.title }}</option> }
+        </select></label>
+        @if (!documentId) {
+          <label>Название<input name="documentTitle" [(ngModel)]="documentTitle" required></label>
+          <label>Тип<select name="documentKind" [(ngModel)]="documentKind"><option value="LICENSE">Лицензия</option><option value="INTERNAL">Внутренний документ</option></select></label>
+        }
+        <label>Файл PDF или DOCX<input type="file" accept=".pdf,.docx" (change)="documentFile = file($event)" required></label>
+        <div class="wide"><button [disabled]="busy() || !documentFile || !locationId">Загрузить и извлечь требования</button></div>
+      </form>
+    </section>
+    @for (doc of documents(); track doc.id) {
+      <section class="panel">
+        <h2>{{ doc.title }}</h2>
+        <p class="meta">{{ doc.kind === 'LICENSE' ? 'Лицензия' : 'Внутренний документ' }}</p>
+        @for (version of doc.versions; track version.id) {
+          <article class="history">
+            <strong>Версия {{ version.versionNumber }} · {{ label(version.extractionStatus) }} @if (doc.activeVersionId === version.id) { · Действует }</strong>
+            <div class="actions">
+              <button type="button" class="secondary" (click)="download('/versions/' + version.id + '/file', version.filename)">Скачать оригинал</button>
+              @if (version.extractionStatus === 'READY' && doc.activeVersionId !== version.id && doc.activeVersionId) {
+                <button type="button" class="secondary" [disabled]="busy()" (click)="compareVersion(version)">Сравнить с действующей версией</button>
+              }
+              @if (version.extractionStatus === 'FAILED') {
+                <button type="button" class="secondary" [disabled]="busy()" (click)="retryVersion(version)">Повторить обработку</button>
+              }
+            </div>
+            @if (changes(); as comparison) {
+              @if (comparison.versionId === version.id) {
+                <div class="summary">
+                  <b>Изменения требований</b>
+                  <ul>
+                    @for (item of comparison.result.added; track item.id) { <li>Добавлено · {{ item.title }}</li> }
+                    @for (item of comparison.result.removed; track item.id) { <li>Убрано · {{ item.title }}</li> }
+                    @for (item of comparison.result.modified; track item.after.id) {
+                      <li>Изменено · {{ item.after.title }}<span>{{ item.before.instructions }} → {{ item.after.instructions }}</span></li>
+                    }
+                  </ul>
+                </div>
+              }
+            }
+            @if (version.extractionError) { <p>{{ message(version.extractionError) }}</p> }
+            @if (version.unreadableSections.length) {
+              <p>Требуют сверки с оригиналом</p>
+              <ul>@for (section of version.unreadableSections; track $index) { <li>{{ section }}</li> }</ul>
+            }
+            @for (draft of getDrafts(version.id); track draft.id) {
+              <div class="draft">
+                <label class="checkbox"><input type="checkbox" [checked]="!skippedDrafts[draft.id]" (change)="skippedDrafts[draft.id] = !skippedDrafts[draft.id]">
+                  {{ draft.title }}</label>
+                @if (draft.sourceReference) { <span class="meta">{{ draft.sourceReference }}</span> }
+                <span class="meta">{{ zoneName(draft) }}</span>
+                <button type="button" class="text-button" (click)="tab = 'requirements'; editRequirement(draft)">Сверить и изменить</button>
+              </div>
+            }
+            @if (getDrafts(version.id).length) {
+              <button type="button" [disabled]="busy()" (click)="activateVersion(version)">Утвердить версию и отмеченные пункты</button>
+            }
+          </article>
+        }
+      </section>
+    }
+  }
+  @if (manager && tab === 'requirements') {
+    <section class="panel">
+      <h2>Каталог требований</h2>
+      <button type="button" (click)="editRequirement()">Добавить вручную</button>
+      <form class="inline-form" (ngSubmit)="draftRequirement()">
+        <label>Описание для агента
+          <input name="aiDescription" [(ngModel)]="aiDescription" placeholder="Проверять звук каждые шесть месяцев" required>
+        </label>
+        <button [disabled]="busy() || !locationId">Сформулировать с ИИ</button>
+      </form>
+      @for (group of requirementGroups(); track group.key) {
+        <h3>{{ group.name }}</h3>
+        @for (requirement of group.items; track requirement.id) {
+          <button type="button" class="list-row" (click)="editRequirement(requirement)">
+            <strong>{{ requirement.title }}</strong><span class="meta">{{ label(requirement.status) }} · {{ schedule(requirement) }}</span>
+          </button>
+        }
+      } @empty { <p>Здесь ещё нет требований.</p> }
+    </section>
+    @if (edited(); as form) {
+      <section class="panel">
+        <h2>{{ form.id ? 'Редактирование требования' : 'Новое требование' }}</h2>
+        <form class="form-grid" (ngSubmit)="saveRequirement(form)">
+          <label>Название<input name="title" [(ngModel)]="form.title" required></label>
+          <label>Зона требования<select name="requirementZone" aria-label="Зона требования" [ngModel]="form.zoneId ?? null" (ngModelChange)="form.zoneId = $event">
+            <option [ngValue]="null">Вся локация</option>
+            @if (form.zoneId && !hasZone(form.zoneId)) {
+              <option [ngValue]="form.zoneId" disabled>{{ zoneName(form) }}</option>
+            }
+            @for (zone of zones(); track zone.id) { <option [ngValue]="zone.id">{{ zone.name }}</option> }
+          </select></label>
+          <label>Пункт документа<input name="sourceReference" [(ngModel)]="form.sourceReference"></label>
+          <label>Что проверить<textarea name="instructions" [(ngModel)]="form.instructions" required></textarea></label>
+          <label>Как выглядит соответствие<textarea name="expectedResult" [(ngModel)]="form.expectedResult" required></textarea></label>
+          <fieldset class="wide">
+            <legend>Обязательные доказательства</legend>
+            @for (type of evidenceTypes; track type) {
+              <label class="checkbox"><input type="checkbox" [checked]="form.evidenceTypes.includes(type)" (change)="toggleEvidence(form, type)">{{ evidenceLabels[type] }}</label>
+            }
+          </fieldset>
+          @if (form.evidenceTypes.includes('PHOTO')) {
+            <label class="wide">Что должно быть видно на фото (по одному критерию в строке)
+              <textarea name="photoCriteria" [(ngModel)]="photoCriteria" required></textarea>
+            </label>
+          }
+          @if (form.evidenceTypes.includes('QR')) {
+            <div>
+              <label>QR-код нужного устройства<input name="expectedQrCode" [(ngModel)]="form.expectedQrCode" placeholder="Код с этикетки устройства"></label>
+              <app-qr-scanner (scanned)="form.expectedQrCode = $event" />
+            </div>
+          }
+          <label>Правило срока<select name="scheduleKind" [(ngModel)]="form.scheduleKind">
+            <option value="MONTHLY">Ежемесячно</option><option value="INTERVAL">От фактической даты проверки</option><option value="FIXED">Фиксированная дата или окно</option>
+          </select></label>
+          @if (form.scheduleKind === 'MONTHLY') {
+            <label>День ежемесячной проверки<input type="number" name="monthlyDueDay" min="1" max="31" [(ngModel)]="form.monthlyDueDay" required></label>
+          } @else {
+            <label>{{ form.scheduleKind === 'INTERVAL' ? 'Интервал, месяцев' : 'Повторять каждые N месяцев (необязательно)' }}
+              <input type="number" name="intervalMonths" min="1" max="120" [(ngModel)]="form.intervalMonths" [required]="form.scheduleKind === 'INTERVAL'"></label>
+          }
+          @if (form.scheduleKind === 'FIXED') {
+            <label>Крайний срок<input name="fixedDate" type="date" [(ngModel)]="form.fixedDate" required></label>
+            <label>Начало допустимого окна<input name="fixedWindowStart" type="date" [(ngModel)]="form.fixedWindowStart"></label>
+          }
+          <label>Последняя фактическая проверка<input type="date" name="lastCheckedOn" [(ngModel)]="form.lastCheckedOn"></label>
+          @if (form.lastCheckedOn) { <label>Подтверждение прошлой проверки<textarea name="baselineEvidence" [(ngModel)]="form.baselineEvidence" placeholder="Номер протокола или ссылка"></textarea></label> }
+          <label>Исполнитель<select name="assigneeId" [(ngModel)]="form.assigneeId">
+            <option [ngValue]="null">Выберите исполнителя</option>
+            @for (user of assignees(); track user.id) { <option [value]="user.id">{{ user.displayName }}</option> }
+          </select></label>
+          <label>Эскалация руководителю<select name="escalationUserId" [(ngModel)]="form.escalationUserId">
+            <option [ngValue]="null">Выберите руководителя</option>
+            @for (user of assignees(); track user.id) {
+              @if (user.role === 'ADMIN' || user.role === 'OWNER') { <option [value]="user.id">{{ user.displayName }}</option> }
+            }
+          </select></label>
+          <label>Время напоминания<input name="reminderTime" type="time" [(ngModel)]="form.reminderTime" required></label>
+          <label>За сколько дней напомнить (через запятую)<input name="reminderDays" [(ngModel)]="reminderDays"></label>
+          <label>Повторять каждые N часов<input name="repeatHours" type="number" min="1" max="168" [(ngModel)]="form.repeatHours" required></label>
+          <label>Эскалация через N дней<input name="escalateAfterDays" type="number" min="0" max="60" [(ngModel)]="form.escalateAfterDays" required></label>
+          <label class="checkbox"><input type="checkbox" name="requiresReview" [(ngModel)]="form.requiresReview">Ручная приёмка руководителем</label>
+          <label>Статус<select name="status" [(ngModel)]="form.status" [disabled]="!!form.versionId && form.status === 'DRAFT'">
+            <option value="DRAFT">Черновик</option><option value="ACTIVE">Действует</option><option value="RETIRED">Архив</option>
+          </select></label>
+          <div class="actions wide">
+            <button [disabled]="busy()">Сохранить</button>
+            <button type="button" class="secondary" (click)="edited.set(null)">Отмена</button>
+          </div>
+        </form>
+      </section>
+    }
+  }
+  @if (manager && tab === 'settings') {
+    <section class="panel" aria-labelledby="audit-ai-models">
+      <h2 id="audit-ai-models">Модели ИИ для аудита</h2>
+      <p class="meta">Выбор применяется во всех локациях.</p>
+      @if (aiSettingsError()) { <p class="feedback error" role="alert">{{ aiSettingsError() }}</p> }
+      @if (aiSettingsNotice()) { <p class="feedback" role="status">{{ aiSettingsNotice() }}</p> }
+      @if (aiSettingsLoading()) { <p role="status">Загружаем модели из AI Router…</p> }
+      @if (aiSettings(); as settings) {
+        @if (!settings.configured && !aiSettingsLoading()) {
+          <p class="feedback" role="status">AI Router сейчас недоступен или не настроен. Ниже показан сохранённый выбор.</p>
+        }
+        <form class="form-grid" (ngSubmit)="saveAiSettings()">
+          @for (operation of aiOperations; track operation.key) {
+            <label>
+              {{ operation.label }}
+              <select [name]="operation.key" [(ngModel)]="aiModelSelection[operation.key]"
+                [disabled]="!settings.configured || aiSettingsLoading() || aiSettingsSaving()">
+                <option [ngValue]="null">
+                  По умолчанию@if (settings.models[operation.key].defaultModel; as model) { · {{ model }} }
+                </option>
+                @if (unavailableAiModel(settings, operation.key); as model) {
+                  <option [ngValue]="model" disabled>{{ model }} · недоступна</option>
+                }
+                @for (model of settings.models[operation.key].models; track model) {
+                  <option [ngValue]="model">{{ model }}</option>
+                }
+              </select>
+            </label>
+          }
+          <div class="actions wide">
+            <button type="submit" [disabled]="!canSaveAiSettings(settings)">
+              {{ aiSettingsSaving() ? 'Сохраняем…' : 'Сохранить модели' }}
+            </button>
+            <button type="button" class="secondary" [disabled]="aiSettingsLoading() || aiSettingsSaving()" (click)="loadAiSettings()">
+              Обновить список моделей
+            </button>
+          </div>
+        </form>
+      } @else if (!aiSettingsLoading()) {
+        <button type="button" class="secondary" (click)="loadAiSettings()">Повторить загрузку</button>
+      }
+    </section>
+  }
+</section>
+</main>

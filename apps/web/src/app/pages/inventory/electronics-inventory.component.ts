@@ -1,0 +1,495 @@
+import { HttpClient, HttpErrorResponse } from "@angular/common/http";
+import { Component, OnChanges, OnDestroy, OnInit, SimpleChanges, computed, inject, input, output, signal } from "@angular/core";
+import { FormsModule } from "@angular/forms";
+import { firstValueFrom } from "rxjs";
+import { QrScannerComponent, decodeImageQr } from "../../shared/qr-scanner.component";
+
+type Location = { id: string; name: string };
+type StockItem = { id: string; name: string; category: string };
+type Zone = { id: string; name: string };
+type Verdict = "ACCEPTED" | "REWORK" | "NONCOMPLIANT";
+type Asset = {
+  id: string; item_id: string; item_name: string; expected_storage: string; qr_code?: string;
+  zone_id: string | null; zone_name: string | null;
+  label_scanned_at: string | null; check_id: string | null; verdict: Verdict | null; explanation: string | null;
+};
+type Count = {
+  id: string; period: string; due_at: string; timezone: string; completed_at: string | null;
+  assignee_name?: string; item_count?: number; checked_count?: number;
+};
+type EntryStatus = "UNACCOUNTED" | "FOUND" | "MOVED" | "MISSING";
+type Entry = {
+  asset_id: string; item_name: string; expected_storage: string; actual_storage: string | null;
+  expected_zone_id: string | null; expected_zone_name: string | null;
+  status: EntryStatus; method: "QR" | "MANUAL" | null; note: string | null; checked_by_name: string | null;
+};
+type Schedule = { assignee_id: string | null; start_day: number; due_day: number; reminder_hour: number; enabled: boolean };
+type Inventory = {
+  assets: Asset[]; counts: Count[]; schedule: Schedule | null; assignees: { id: string; display_name: string }[];
+  canManageSchedule: boolean; canManageAssets: boolean;
+};
+type Check = { id: string; submitted_at: string; verdict: Verdict | null; explanation: string | null };
+type CountDetail = { count: Count; entries: Entry[] };
+
+const api = "/api/inventory/electronics";
+const dayLimit = 31;
+const maxPhotoSize = 5 * 1024 * 1024;
+const allowedPhotos = ["image/jpeg", "image/png", "image/webp"];
+const noZone = "unassigned";
+
+function groupByZoneAndStorage<T extends { expected_storage: string }>(items: T[], zoneFor: (item: T) => Zone | null) {
+  const zones = new Map<string, { name: string; places: Map<string, T[]> }>();
+  for (const item of items) {
+    const zone = zoneFor(item);
+    const key = zone?.id || noZone;
+    let group = zones.get(key);
+    if (!group) {
+      group = { name: zone?.name || "Без зоны", places: new Map() };
+      zones.set(key, group);
+    }
+    const list = group.places.get(item.expected_storage) || [];
+    list.push(item);
+    group.places.set(item.expected_storage, list);
+  }
+  return Array.from(zones, ([id, zone]) => ({
+    id, name: zone.name, places: Array.from(zone.places, ([name, items]) => ({ name, items })),
+  }));
+}
+
+function toBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function normalizePhoto(file: File): Promise<Blob> {
+  if (allowedPhotos.includes(file.type) && file.size <= maxPhotoSize) return file;
+  const image = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement("canvas");
+    const scale = Math.min(1, 1900 / Math.max(image.width, image.height));
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Image canvas unavailable");
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const output = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    if (!output || output.size > maxPhotoSize) throw new Error("Image upload too large");
+    return output;
+  } finally {
+    image.close();
+  }
+}
+
+@Component({
+  selector: "app-electronics-inventory",
+  standalone: true,
+  imports: [FormsModule, QrScannerComponent],
+  templateUrl: "./electronics-inventory.component.html",
+  styleUrl: "./electronics-inventory.component.css",
+})
+export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestroy {
+  readonly locations = input.required<Location[]>();
+  readonly requestedLocationId = input("");
+  readonly requestedZoneId = input("");
+  readonly locationSelected = output<string>();
+  private readonly http = inject(HttpClient);
+  readonly locationId = signal("");
+  readonly zoneId = signal("");
+  readonly zones = signal<Zone[]>([]);
+  readonly zonesError = signal("");
+  readonly inventory = signal<Inventory | null>(null);
+  readonly items = signal<StockItem[]>([]);
+  readonly assetId = signal("");
+  readonly asset = computed(() => this.inventory()?.assets.find(entry => entry.id === this.assetId()));
+  readonly detail = signal<CountDetail | null>(null);
+  readonly groups = computed(() => groupByZoneAndStorage(
+    (this.detail()?.entries || []).filter(entry => this.inSelectedZone(entry.expected_zone_id)),
+    entry => entry.expected_zone_id ? { id: entry.expected_zone_id, name: entry.expected_zone_name || "Зона" } : null,
+  ));
+  readonly assetGroups = computed(() => groupByZoneAndStorage(
+    (this.inventory()?.assets || []).filter(asset => this.inSelectedZone(asset.zone_id)),
+    asset => asset.zone_id ? { id: asset.zone_id, name: asset.zone_name || "Зона" } : null,
+  ));
+  readonly progress = computed(() => this.detail()?.entries.filter(entry => entry.status !== "UNACCOUNTED").length || 0);
+  readonly counts = computed(() => this.inventory()?.counts.filter(count => !count.completed_at) || []);
+  readonly history = computed(() => this.inventory()?.counts.filter(count => count.completed_at) || []);
+  readonly selectedChecks = signal<Check[] | null>(null);
+  readonly evidenceUrl = signal("");
+  readonly pending = signal(false);
+  readonly loading = signal(false);
+  readonly notice = signal("");
+  readonly error = signal("");
+  readonly dayLimit = dayLimit;
+  readonly noZone = noZone;
+  itemId = "";
+  expectedStorage = "";
+  assetZoneId = "";
+  editedStorage = "";
+  editedZoneId = "";
+  assigneeId = "";
+  startDay = 1;
+  dueDay = 7;
+  reminderHour = 9;
+  enabled = true;
+  editEntry: Entry | null = null;
+  editStatus: Exclude<EntryStatus, "UNACCOUNTED"> = "FOUND";
+  actualStorage = "";
+  reason = "";
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private active = true;
+
+  ngOnChanges(changes: SimpleChanges) {
+    const available = this.locations();
+    if (!available.length) return;
+    const requestedLocation = this.requestedLocationId();
+    const scopeChanged = changes["requestedLocationId"] || changes["requestedZoneId"];
+    if (!scopeChanged && this.locationId()) return;
+    const location = requestedLocation;
+    if (location && !available.some(item => item.id === location)) {
+      void this.changeLocation("");
+      this.error.set("Эта локация вам недоступна.");
+      return;
+    }
+    if (location !== this.locationId() || scopeChanged) {
+      void this.changeLocation(location, this.requestedZoneId());
+    }
+  }
+
+  ngOnInit() {
+    this.timer = setInterval(() => {
+      if (this.locationId() && (this.inventory()?.assets.some(asset => asset.check_id && !asset.verdict) || this.counts().length === 0)) {
+        void this.load(this.locationId());
+      }
+    }, 15_000);
+  }
+
+  ngOnDestroy() {
+    this.active = false;
+    if (this.timer !== null) clearInterval(this.timer);
+    this.revokeEvidence();
+  }
+
+  private async request(action: () => Promise<void>, fallback: string) {
+    if (this.pending()) return;
+    this.pending.set(true);
+    this.error.set("");
+    this.notice.set("");
+    try {
+      await action();
+    } catch (error) {
+      const errors: Record<string, string> = {
+        FORBIDDEN: "Для этого действия нужны права техника или администратора.",
+        LOCATION_FORBIDDEN: "Эта локация вам недоступна.",
+        ZONE_NOT_IN_LOCATION: "Эта зона больше не относится к выбранной локации.",
+        LABEL_MISMATCH: "Этот QR принадлежит другой этикетке. Отсканируйте код выбранного предмета.",
+        LABEL_CHANGED: "Этикетка изменилась. Откройте предмет заново.",
+        LABEL_SCAN_REQUIRED: "Сначала отсканируйте приклеенную этикетку.",
+        PHOTO_LABEL_MISMATCH: "На фото читается QR другого предмета.",
+        INVALID_PHOTO: "Загрузите корректное фото в формате JPEG, PNG или WebP до 5 МБ.",
+        PHOTO_ALREADY_PENDING: "Фото уже проверяется. Дождитесь результата.",
+        INVALID_ASSIGNEE: "У выбранного сотрудника нет доступа к этой локации.",
+        INVALID_INVENTORY_QR: "Это не QR оборудования QuestControl.",
+        QR_NOT_IN_COUNT: "Такого предмета нет в этой инвентаризации. Проверьте этикетку.",
+        UNACCOUNTED_ITEMS: "Разберите все оставшиеся позиции перед завершением.",
+        MANUAL_REASON_REQUIRED: "Укажите причину ручной отметки.",
+        ACTUAL_STORAGE_REQUIRED: "Укажите фактическое место хранения.",
+        COUNT_ALREADY_CLOSED: "Инвентаризация уже завершена.",
+      };
+      const code = error instanceof HttpErrorResponse ? error.error?.error : undefined;
+      this.error.set(errors[code] || fallback);
+    } finally {
+      this.pending.set(false);
+    }
+  }
+
+  async changeLocation(id: string, zoneId = "") {
+    this.locationId.set(id);
+    this.zones.set([]);
+    this.zonesError.set("");
+    this.changeZone(zoneId);
+    this.inventory.set(null);
+    this.items.set([]);
+    this.itemId = "";
+    this.expectedStorage = "";
+    this.assigneeId = "";
+    this.startDay = 1;
+    this.dueDay = 7;
+    this.reminderHour = 9;
+    this.enabled = true;
+    this.selectAsset("");
+    this.detail.set(null);
+    this.error.set("");
+    this.notice.set("");
+    if (id) await this.load(id, true);
+  }
+
+  changeZone(id: string) {
+    this.zoneId.set(id);
+    this.assetZoneId = id === noZone ? "" : id;
+    this.editEntry = null;
+    const selected = this.asset();
+    if (selected && !this.inSelectedZone(selected.zone_id)) this.selectAsset("");
+  }
+
+  private inSelectedZone(zoneId: string | null) {
+    const filter = this.zoneId();
+    return !filter || filter === (zoneId || noZone);
+  }
+
+  private async load(location: string, withSettings = false) {
+    if (withSettings) this.loading.set(true);
+    try {
+      const [result, stock, zoneList] = await Promise.all([
+        firstValueFrom(this.http.get<Inventory>(api, { params: { locationId: location } })),
+        withSettings ? firstValueFrom(this.http.get<StockItem[]>("/api/inventory", { params: { locationId: location } })) : this.items(),
+        withSettings ? firstValueFrom(this.http.get<{ zones: Zone[] }>(`/api/locations/${encodeURIComponent(location)}/zones`))
+          .then(response => response.zones).catch(() => null) : this.zones(),
+      ]);
+      if (location !== this.locationId() || !this.active) return;
+      this.inventory.set(result);
+      if (withSettings) {
+        this.items.set(stock);
+        this.loadSchedule(result.schedule);
+        this.zones.set(zoneList || []);
+        this.zonesError.set(zoneList ? "" : "Не удалось загрузить список зон.");
+        const filter = this.zoneId();
+        if (zoneList && filter && filter !== noZone && !zoneList.some(zone => zone.id === filter)) {
+          this.changeZone("");
+          this.notice.set("Выбранная зона недоступна. Показана вся локация.");
+        }
+      }
+    } catch {
+      if (location === this.locationId() && withSettings) this.error.set("Не удалось загрузить оборудование.");
+    } finally {
+      if (location === this.locationId() && withSettings) this.loading.set(false);
+    }
+  }
+
+  refresh() {
+    const location = this.locationId();
+    if (location) void this.load(location, true);
+  }
+
+  private loadSchedule(schedule: Schedule | null) {
+    if (!schedule) return;
+    this.assigneeId = schedule.assignee_id || "";
+    this.startDay = schedule.start_day;
+    this.dueDay = schedule.due_day;
+    this.reminderHour = schedule.reminder_hour;
+    this.enabled = schedule.enabled;
+  }
+
+  createAsset() {
+    if (!this.itemId || !this.expectedStorage.trim()) return;
+    const location = this.locationId();
+    const zoneId = this.zonesError() ? null : this.assetZoneId || null;
+    void this.request(async () => {
+      const asset = await firstValueFrom(this.http.post<{ id: string }>(`${api}/assets`, {
+        itemId: this.itemId, expectedStorage: this.expectedStorage.trim(), zoneId,
+      }));
+      await this.load(location);
+      if (!this.inSelectedZone(zoneId)) this.changeZone(zoneId || noZone);
+      this.expectedStorage = "";
+      this.selectAsset(asset.id);
+      this.notice.set("Этикетка готова к печати.");
+    }, "Не удалось зарегистрировать предмет.");
+  }
+
+  selectAsset(id: string) {
+    this.assetId.set(id);
+    this.editedStorage = this.asset()?.expected_storage || "";
+    this.editedZoneId = this.asset()?.zone_id || "";
+    this.selectedChecks.set(null);
+    this.revokeEvidence();
+  }
+
+  saveStorage(asset: Asset) {
+    if (!this.editedStorage.trim()) return;
+    void this.request(async () => {
+      const zoneId = this.editedZoneId || null;
+      await firstValueFrom(this.http.patch(`${api}/assets/${asset.id}`, { expectedStorage: this.editedStorage.trim(), zoneId }));
+      await this.load(this.locationId());
+      if (!this.inSelectedZone(zoneId)) this.changeZone(zoneId || noZone);
+      this.notice.set("Место хранения обновлено.");
+    }, "Не удалось сохранить место хранения.");
+  }
+
+  printLabel(asset: Asset) {
+    if (!asset.qr_code) return;
+    const code = asset.qr_code;
+    void this.request(async () => {
+      const [pdfModule, fontModule] = await Promise.all([import("pdfmake/build/pdfmake"), import("pdfmake/build/vfs_fonts")]);
+      const pdf = (pdfModule as unknown as { default?: typeof pdfModule }).default || pdfModule;
+      const fonts = ((fontModule as unknown as { default?: Record<string, string> }).default || fontModule) as Record<string, string>;
+      pdf.createPdf({
+        pageSize: { width: 200, height: 136 },
+        pageMargins: [10, 10, 10, 10],
+        content: [
+          { qr: code, fit: 78, alignment: "center" },
+          { text: asset.item_name.slice(0, 55), alignment: "center", fontSize: 10, bold: true, margin: [0, 4, 0, 0] },
+          { text: "QuestControl · " + asset.id.slice(0, 8), alignment: "center", fontSize: 8 },
+        ],
+      }, undefined, undefined, fonts).download(`questcontrol-label-${asset.id.slice(0, 8)}.pdf`);
+    }, "Не удалось создать этикетку.");
+  }
+
+  reissue(asset: Asset) {
+    if (!confirm("Выпустить новый QR-код? Старая этикетка перестанет работать.")) return;
+    void this.request(async () => {
+      await firstValueFrom(this.http.post(`${api}/assets/${asset.id}/reissue`, {}));
+      await this.load(this.locationId());
+      this.notice.set("Новая этикетка готова. Распечатайте и отсканируйте её.");
+    }, "Не удалось выпустить новую этикетку.");
+  }
+
+  retire(asset: Asset) {
+    if (!confirm("Снять предмет с учёта? Он останется в истории инвентаризаций.")) return;
+    void this.request(async () => {
+      await firstValueFrom(this.http.delete(`${api}/assets/${asset.id}`));
+      this.selectAsset("");
+      await this.load(this.locationId());
+      this.notice.set("Предмет снят с учёта.");
+    }, "Не удалось снять предмет с учёта.");
+  }
+
+  scanLabel(asset: Asset, code: string) {
+    void this.request(async () => {
+      await firstValueFrom(this.http.post(`${api}/assets/${asset.id}/scan`, { code }));
+      await this.load(this.locationId());
+      this.notice.set("Этикетка подтверждена. Сфотографируйте предмет с этикеткой.");
+    }, "Не удалось подтвердить этикетку.");
+  }
+
+  uploadPhoto(asset: Asset, event: Event) {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    void this.request(async () => {
+      const photo = await normalizePhoto(file);
+      const photoCode = await decodeImageQr(photo).catch(() => null);
+      await firstValueFrom(this.http.post(`${api}/assets/${asset.id}/photo`, {
+        mimeType: photo.type, base64: await toBase64(photo), ...(photoCode ? { photoCode } : {}),
+      }));
+      await this.load(this.locationId());
+      this.notice.set("Фото отправлено на проверку. Статус обновится автоматически.");
+    }, "Не удалось отправить фото. Попробуйте выбрать JPEG, PNG или WebP.");
+  }
+
+  loadChecks(asset: Asset) {
+    if (this.selectedChecks()) {
+      this.selectedChecks.set(null);
+      this.revokeEvidence();
+      return;
+    }
+    void this.request(async () => {
+      const checks = await firstValueFrom(this.http.get<Check[]>(`${api}/assets/${asset.id}/checks`));
+      if (this.assetId() === asset.id) this.selectedChecks.set(checks);
+    }, "Не удалось загрузить историю фото.");
+  }
+
+  viewEvidence(asset: Asset, check: Check) {
+    void this.request(async () => {
+      const blob = await firstValueFrom(this.http.get(`${api}/assets/${asset.id}/checks/${check.id}/photo`, { responseType: "blob" }));
+      if (this.assetId() !== asset.id || !this.active) return;
+      this.revokeEvidence();
+      this.evidenceUrl.set(URL.createObjectURL(blob));
+    }, "Не удалось открыть фото.");
+  }
+
+  private revokeEvidence() {
+    const image = this.evidenceUrl();
+    if (image) URL.revokeObjectURL(image);
+    this.evidenceUrl.set("");
+  }
+
+  saveSchedule() {
+    const location = this.locationId();
+    if (!location || !this.assigneeId || this.dueDay < this.startDay) return;
+    void this.request(async () => {
+      await firstValueFrom(this.http.put(`${api}/schedule/${location}`, {
+        assigneeId: this.assigneeId, startDay: this.startDay, dueDay: this.dueDay,
+        reminderHour: this.reminderHour, enabled: this.enabled,
+      }));
+      await this.load(location, true);
+      this.notice.set("Расписание сохранено.");
+    }, "Не удалось сохранить расписание.");
+  }
+
+  showCount(count: Count) {
+    this.selectAsset("");
+    this.editEntry = null;
+    void this.request(() => this.fetchCount(count.id), "Не удалось загрузить инвентаризацию.");
+  }
+
+  private async fetchCount(countId: string) {
+    const result = await firstValueFrom(this.http.get<CountDetail>(`${api}/counts/${countId}`));
+    this.detail.set(result);
+  }
+
+  scanCount(count: Count, code: string) {
+    void this.request(async () => {
+      const result = await firstValueFrom(this.http.post<{ assetId: string; itemName: string; alreadyCounted: boolean }>(`${api}/counts/${count.id}/scan`, { code }));
+      await this.fetchCount(count.id);
+      await this.load(this.locationId());
+      const entry = this.detail()?.entries.find(item => item.asset_id === result.assetId);
+      const expected = entry && !this.inSelectedZone(entry.expected_zone_id) ? ` · По плану: ${entry.expected_zone_name || "Без зоны"}` : "";
+      this.notice.set(`${result.itemName} · ${result.alreadyCounted ? "Уже учтён" : "Отмечен как найденный"}${expected}`);
+    }, "Не удалось учесть предмет.");
+  }
+
+  openEntry(entry: Entry) {
+    this.editEntry = entry;
+    this.editStatus = entry.status === "UNACCOUNTED" ? "MISSING" : entry.status;
+    this.actualStorage = entry.actual_storage === entry.expected_storage ? "" : entry.actual_storage || "";
+    this.reason = entry.note || "";
+  }
+
+  saveEntry(count: Count) {
+    const entry = this.editEntry;
+    if (!entry) return;
+    void this.request(async () => {
+      await firstValueFrom(this.http.patch(`${api}/counts/${count.id}/entries/${entry.asset_id}`, {
+        status: this.editStatus,
+        ...(this.actualStorage.trim() ? { actualStorage: this.actualStorage.trim() } : {}),
+        ...(this.reason.trim() ? { note: this.reason.trim() } : {}),
+      }));
+      this.editEntry = null;
+      await this.fetchCount(count.id);
+      await this.load(this.locationId());
+    }, "Не удалось сохранить результат.");
+  }
+
+  closeCount(count: Count) {
+    void this.request(async () => {
+      await firstValueFrom(this.http.post(`${api}/counts/${count.id}/close`, {}));
+      await this.fetchCount(count.id);
+      await this.load(this.locationId());
+      this.notice.set("Инвентаризация завершена. Итог доступен в истории.");
+    }, "Не удалось завершить инвентаризацию.");
+  }
+
+  periodLabel(value: string) {
+    return new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(value + "T00:00:00Z"));
+  }
+
+  dueLabel(count: Count) {
+    return new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", timeZone: count.timezone }).format(new Date(Date.parse(count.due_at) - 1));
+  }
+
+  isOverdue(count: Count) {
+    return !count.completed_at && Date.parse(count.due_at) <= Date.now();
+  }
+
+  verdictLabel(value: Verdict | null) {
+    return value === "ACCEPTED" ? "Принято" : value === "REWORK" ? "На доработку" : value === "NONCOMPLIANT" ? "Не соответствует" : "Ожидает проверки";
+  }
+
+  entryLabel(value: EntryStatus) {
+    return { UNACCOUNTED: "Не проверен", FOUND: "Найден", MOVED: "Перемещён", MISSING: "Отсутствует" }[value];
+  }
+}

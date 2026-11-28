@@ -107,7 +107,7 @@ test("the record endpoint uses the signed-in recorder and retains committed time
     const route = source.slice(routeStart, source.indexOf("\n});", routeStart) + 4);
     let handler;
     const pool = { query: (sql, params) => db.query(sql, params), connect: async () => ({ query: (sql, params) => db.query(sql, params), release() {} }) };
-    const external = { id: "visit", product: { effective_name: "General Pass" }, start: { time: "14:00" }, order: {}, owner: {} };
+    const external = { id: "visit", externalId: "visit", canImport: true, product: { effective_name: "General Pass" }, start: { time: "14:00" }, order: {}, owner: {} };
     const dependencies = {
       app: { post: (...args) => { handler = args.at(-1); } }, auth: () => {}, permit: () => () => {}, z, db: pool,
       locationAllowed: async () => true, fetchTimeToGrowBookings: async () => [external],

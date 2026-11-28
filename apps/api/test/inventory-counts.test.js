@@ -1,0 +1,177 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import express from "express";
+import { PGlite } from "@electric-sql/pglite";
+import { createDueInventoryCounts, parseInventoryQr, registerInventoryCounts } from "../src/inventory-counts.js";
+
+const migration = name => readFile(new URL(`../../../infra/postgres/migrations/${name}.sql`, import.meta.url), "utf8");
+const photo = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9]).toString("base64");
+
+async function createDatabase(t) {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(`
+    CREATE TABLE roles(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL);
+    CREATE TABLE users(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), display_name text NOT NULL,
+      role_id uuid REFERENCES roles(id),is_active boolean NOT NULL DEFAULT true);
+    CREATE TABLE locations(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL,timezone text NOT NULL);
+    CREATE TABLE rooms(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), location_id uuid NOT NULL REFERENCES locations(id), name text NOT NULL);
+    CREATE TABLE user_locations(user_id uuid REFERENCES users(id),location_id uuid REFERENCES locations(id));
+    CREATE TABLE telegram_connections(user_id uuid REFERENCES users(id),chat_id bigint);
+    CREATE TABLE sessions(id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+    CREATE TABLE games(id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+  `);
+  for (const file of ["024a-inventory-items", "025-session-inventory", "043-electronics-inventory", "046-inventory-zones"]) await db.exec(await migration(file));
+  await db.exec(`
+    INSERT INTO roles(name) VALUES ('TECHNICIAN'), ('OWNER');
+    INSERT INTO users(display_name,role_id) SELECT 'Team ' || name,id FROM roles;
+    INSERT INTO locations(name,timezone) VALUES ('Club Wien','Europe/Vienna'),('Club Other','Europe/Vienna');
+    INSERT INTO rooms(location_id,name) SELECT id, 'Zone ' || name FROM locations;
+    INSERT INTO user_locations(user_id,location_id)
+      SELECT u.id,l.id FROM users u JOIN roles r ON u.role_id=r.id CROSS JOIN locations l
+      WHERE r.name='TECHNICIAN' AND l.name='Club Wien';
+    INSERT INTO telegram_connections(user_id,chat_id) SELECT user_id,123 FROM user_locations;
+    INSERT INTO inventory_items(location_id,name,category)
+      SELECT id,'VR headset','Электроника' FROM locations WHERE name='Club Wien';
+  `);
+  const { rows: [location] } = await db.query("SELECT id FROM locations WHERE name='Club Wien'");
+  const { rows: [item] } = await db.query("SELECT id FROM inventory_items");
+  const { rows: [zone, foreignZone] } = await db.query("SELECT id FROM rooms ORDER BY name DESC");
+  const { rows: [technician, owner] } = await db.query("SELECT id FROM users ORDER BY display_name DESC");
+  const pool = { query: (...args) => db.query(...args), connect: async () => ({ query: (...args) => db.query(...args), release() {} }) };
+  return { db, pool, location: location.id, item: item.id, zone: zone.id, foreignZone: foreignZone.id, technician: technician.id, owner: owner.id };
+}
+
+test("monthly inventory catches up and preserves a stable snapshot with month-end dates", async t => {
+  const { db, location, item, zone, technician } = await createDatabase(t);
+  await db.query(`INSERT INTO inventory_count_schedules(location_id,assignee_id,start_month,start_day,due_day,reminder_hour)
+    VALUES($1,$2,'2026-01-01',25,31,9)`, [location, technician]);
+  const { rows: [headset] } = await db.query(`INSERT INTO inventory_assets(item_id,expected_storage,created_at,zone_id)
+    VALUES($1,'Shelf 1','2026-01-05',$2) RETURNING id`, [item, zone]);
+  const january = new Date("2026-01-25T10:00:00Z");
+  await createDueInventoryCounts(db, january);
+  await db.query("UPDATE rooms SET name='Renamed zone' WHERE id=$1", [zone]);
+  await db.query("UPDATE inventory_assets SET expected_storage='Shelf 2' WHERE id=$1", [headset.id]);
+  await db.query(`INSERT INTO inventory_assets(item_id,expected_storage,created_at)
+    VALUES($1,'Shelf 3','2026-02-05')`, [item]);
+  const recovery = new Date("2026-04-26T10:00:00Z");
+  await createDueInventoryCounts(db, recovery);
+  await createDueInventoryCounts(db, recovery);
+  await db.query("DELETE FROM rooms WHERE id=$1", [zone]);
+  assert.equal((await db.query("SELECT zone_id FROM inventory_assets WHERE id=$1", [headset.id])).rows[0].zone_id, null);
+  const { rows: snapshots } = await db.query(`SELECT c.period::text,e.expected_zone_id,e.expected_zone_name
+    FROM inventory_count_entries e JOIN inventory_counts c ON c.id=e.count_id WHERE e.asset_id=$1 ORDER BY c.period`, [headset.id]);
+  assert.deepEqual(snapshots.map(snapshot => snapshot.expected_zone_id), [zone, zone, zone, zone]);
+  assert.deepEqual(snapshots.map(snapshot => snapshot.expected_zone_name), ["Zone Club Wien", "Renamed zone", "Renamed zone", "Renamed zone"]);
+  const { rows } = await db.query(`SELECT c.period::text, (c.due_at AT TIME ZONE c.timezone)::date::text AS expires,
+    array_agg(e.expected_storage ORDER BY e.expected_storage) AS places
+    FROM inventory_counts c JOIN inventory_count_entries e ON e.count_id=c.id GROUP BY c.id ORDER BY c.period`);
+  assert.deepEqual(rows, [
+    { period: "2026-01-01", expires: "2026-02-01", places: ["Shelf 1"] },
+    { period: "2026-02-01", expires: "2026-03-01", places: ["Shelf 2", "Shelf 3"] },
+    { period: "2026-03-01", expires: "2026-04-01", places: ["Shelf 2", "Shelf 3"] },
+    { period: "2026-04-01", expires: "2026-05-01", places: ["Shelf 2", "Shelf 3"] },
+  ]);
+  await db.exec(await migration("024a-inventory-items"));
+  await db.exec(await migration("043-electronics-inventory"));
+  await db.exec(await migration("046-inventory-zones"));
+  assert.equal((await db.query("SELECT count(*)::integer AS total FROM inventory_counts")).rows[0].total, 4);
+});
+
+test("inventory routes require scan before photo and support scoped, idempotent monthly QR reconciliation", async t => {
+  const { db, pool, location, item, zone, foreignZone, technician, owner } = await createDatabase(t);
+  const app = express();
+  const photos = [];
+  const reminders = [];
+  app.use(express.json());
+  const { runOnce } = registerInventoryCounts(app, {
+    db: pool,
+    auth(req, res, next) {
+      const isOwner = req.get("x-role") === "OWNER";
+      req.user = { role: isOwner ? "OWNER" : "TECHNICIAN", sub: isOwner ? owner : technician };
+      next();
+    },
+    async locationAllowed(req, id, client = pool) {
+      if (req.user.role === "OWNER") return true;
+      return (await client.query("SELECT 1 FROM user_locations WHERE user_id=$1 AND location_id=$2", [req.user.sub, id])).rows.length > 0;
+    },
+    audit: async () => {},
+    runAi: async (operation, input) => {
+      photos.push({ operation, input });
+      return { verdict: "ACCEPTED", explanation: "Виден шлем и наклеенная этикетка." };
+    },
+    telegramEnabled: () => true,
+    sendTelegram: async (recipient, message) => reminders.push({ recipient, message }),
+  });
+  app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const service = `http://127.0.0.1:${server.address().port}/inventory/electronics`;
+  async function call(path, status, { method = "GET", body, role = "TECHNICIAN" } = {}) {
+    const response = await fetch(service + path, {
+      method, headers: { "x-role": role, "Content-Type": "application/json" },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const result = status === 204 ? null : await response.json();
+    assert.equal(response.status, status, JSON.stringify(result));
+    return result;
+  }
+  assert.equal((await call("/assets", 400, { method: "POST", body: {
+    itemId: item, expectedStorage: "Shelf 1", zoneId: foreignZone,
+  } })).error, "ZONE_NOT_IN_LOCATION");
+  const first = await call("/assets", 201, { method: "POST", body: { itemId: item, expectedStorage: "Shelf 1", zoneId: zone } });
+  const second = await call("/assets", 201, { method: "POST", body: { itemId: item, expectedStorage: "Shelf 2" } });
+  assert.equal((await call(`/assets/${first.id}`, 400, { method: "PATCH", body: { zoneId: foreignZone } })).error, "ZONE_NOT_IN_LOCATION");
+  assert.ok(parseInventoryQr(first.qr_code));
+  assert.notEqual(first.qr_code, second.qr_code);
+  const upload = `/assets/${first.id}/photo`;
+  assert.equal((await call(upload, 409, { method: "POST", body: { mimeType: "image/jpeg", base64: photo } })).error, "LABEL_SCAN_REQUIRED");
+  await call(`/assets/${first.id}/scan`, 409, { method: "POST", body: { code: second.qr_code } });
+  await call(`/assets/${first.id}/scan`, 200, { method: "POST", body: { code: first.qr_code } });
+  await call(upload, 409, { method: "POST", body: { mimeType: "image/jpeg", base64: photo, photoCode: second.qr_code } });
+  const check = await call(upload, 202, { method: "POST", body: { mimeType: "image/jpeg", base64: photo, photoCode: first.qr_code } });
+  let results;
+  for (let index = 0; index < 15; index += 1) {
+    results = await call(`/assets/${first.id}/checks`, 200);
+    if (results[0]?.verdict) break;
+    await delay(10);
+  }
+  assert.equal(results[0]?.verdict, "ACCEPTED");
+  assert.equal(photos.length, 1);
+  assert.equal(photos[0].operation, "evaluatePhoto");
+  assert.equal(photos[0].input.base64, photo);
+  const evidence = await fetch(`${service}/assets/${first.id}/checks/${check.id}/photo`);
+  assert.equal(evidence.headers.get("content-type"), "image/jpeg");
+  assert.equal(Buffer.from(await evidence.arrayBuffer()).toString("base64"), photo);
+
+  await call(`/schedule/${location}`, 204, {
+    method: "PUT", role: "OWNER", body: { assigneeId: technician, startDay: 1, dueDay: 1, reminderHour: 0 },
+  });
+  await runOnce();
+  await runOnce();
+  assert.equal(reminders.length, 1);
+  const board = await call(`?locationId=${location}`, 200);
+  assert.equal(board.counts.length, 1);
+  assert.deepEqual(board.assets.map(asset => [asset.zone_id, asset.zone_name]), [[zone, "Zone Club Wien"], [null, null]]);
+  await call(`/assets/${first.id}`, 204, { method: "PATCH", body: { zoneId: null } });
+  const countUrl = `/counts/${board.counts[0].id}`;
+  await call(countUrl + "/close", 409, { method: "POST" });
+  const scan = { method: "POST", body: { code: first.qr_code } };
+  assert.equal((await call(countUrl + "/scan", 200, scan)).alreadyCounted, false);
+  assert.equal((await call(countUrl + "/scan", 200, scan)).alreadyCounted, true);
+  await call(countUrl + `/entries/${first.id}`, 204, { method: "PATCH", body: { status: "MOVED", actualStorage: "Shelf 5" } });
+  await call(countUrl + `/entries/${second.id}`, 400, { method: "PATCH", body: { status: "FOUND" } });
+  await call(countUrl + `/entries/${second.id}`, 204, { method: "PATCH", body: { status: "MISSING", note: "Searched storage" } });
+  await call(countUrl + "/close", 204, { method: "POST" });
+  const report = await call(countUrl, 200);
+  assert.ok(report.count.completed_at);
+  assert.deepEqual(report.entries.map(entry => [entry.expected_zone_id, entry.expected_zone_name]), [[zone, "Zone Club Wien"], [null, null]]);
+  assert.deepEqual(report.entries.map(entry => [entry.status, entry.actual_storage, entry.method]), [
+    ["MOVED", "Shelf 5", "QR"], ["MISSING", null, "MANUAL"],
+  ]);
+  await call(countUrl + "/scan", 409, scan);
+});

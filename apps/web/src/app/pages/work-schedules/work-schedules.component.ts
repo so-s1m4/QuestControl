@@ -1,10 +1,11 @@
-import { Component, inject, signal } from "@angular/core";
+import { Component, effect, inject, signal, untracked } from "@angular/core";
 import { DatePipe } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 import { HttpClient } from "@angular/common/http";
 import { RouterLink } from "@angular/router";
 import { ActivatedRoute } from "@angular/router";
-import { forkJoin } from "rxjs";
+import { forkJoin, Subscription } from "rxjs";
+import { LocationScopeService } from "../../core/location-scope.service";
 import { buildWorkTimePdf } from "./work-time-pdf";
 
 type User={id:string;display_name:string;is_active:boolean;location_ids?:string[]};
@@ -35,8 +36,22 @@ type BookingOption={id:string;customer_name:string;product_name:string|null;star
 .time-dialog{width:min(720px,100%);padding:0;border:1px solid #dfe2ec;border-radius:22px;background:#fff;color:#172033;box-shadow:0 30px 100px #11182766}.time-dialog>header{align-items:flex-start;padding:25px 28px 22px;border-color:#e7eaf0}.time-dialog>header>div{align-items:flex-start;gap:14px}.time-dialog .time-header-icon{display:grid;flex:none;width:42px;height:42px;place-items:center;border-radius:13px;background:#eef0ff;color:#5158ea;font-size:24px}.time-dialog>header small,.field-kicker{display:block;color:#686ff1;font-size:10px;font-weight:900;letter-spacing:.08em}.time-dialog h3{margin-top:3px;font-size:25px;letter-spacing:-.04em}.time-dialog>header p{margin:5px 0 0;color:#7d8799;font-size:12px}.time-dialog .close-time-modal{display:grid;width:38px;height:38px;place-items:center;border-radius:11px;background:#f4f5f8;color:#687388;font-size:25px}.time-dialog .close-time-modal:hover:not(:disabled){background:#eceef3;color:#1c2638;transform:none}.time-dialog form{grid-template-columns:1fr!important;gap:13px!important;margin:0!important;padding:22px 28px 25px!important}.time-dialog label{display:grid;gap:7px;color:#465269;font-size:11px;font-weight:800}.time-dialog input,.time-dialog select{min-height:46px;border:1px solid #d8deea;border-radius:11px;background:#fff;color:#1f293b;font-size:14px;font-weight:700;box-shadow:0 1px 1px #10182805}.time-dialog input:focus,.time-dialog select:focus{border-color:#646bfa;box-shadow:0 0 0 3px #656bf51c}.time-person-grid{display:grid;grid-template-columns:1fr 1fr;gap:13px}.time-date-card,.time-booking-card,.time-range{border:1px solid #e3e7ef;border-radius:15px;background:#fafbfe}.time-date-card{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:16px 17px}.time-date-card>div{display:grid;gap:3px}.time-dialog b{font-size:14px}.time-date-card small,.time-booking-card>small{color:#7c8799;font-size:10px}.time-date-card label{min-width:175px}.time-date-card input{min-height:42px;background:#fff}.time-booking-card{padding:16px 17px}.booking-card-heading,.time-range-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:10px}.booking-card-heading>div,.time-range-heading>div{display:grid;gap:3px}.booking-count{display:grid;min-width:27px;height:24px;place-items:center;border-radius:999px;background:#e7f8ef;color:#128151;font-size:11px;font-weight:900}.time-dialog .booking-select{display:block}.time-dialog .booking-select select{width:100%}.time-booking-card>small{display:block;margin-top:8px}.time-range{padding:16px 17px;background:linear-gradient(135deg,#f5f6ff,#fbfbff)}.time-range-heading>span{color:#7e8796;font-size:10px}.time-range .two-cols{position:relative;grid-column:auto;grid-template-columns:1fr 28px 1fr;gap:8px;align-items:end}.time-range .two-cols i{display:grid;height:45px;place-items:center;color:#838a9a;font-style:normal}.time-range label>span{font-size:10px}.time-note>span{display:flex;align-items:center;gap:6px}.time-note em{color:#98a1b0;font-size:9px;font-style:normal;font-weight:600}.time-dialog footer{margin-top:2px;padding-top:17px;border-color:#e7eaf0}.time-dialog footer .cancel{color:#667085}.time-dialog .save-time{display:flex;align-items:center;gap:9px;padding:11px 17px;border-radius:11px;background:#565cf0;box-shadow:0 9px 18px #565cf040}.time-dialog .save-time span{font-size:18px;line-height:12px}@media(max-width:760px){main>section>header{display:grid!important}.header-buttons{display:flex}.header-buttons button{width:100%}.page-tabs{width:100%}.page-tabs button{min-width:0;flex:1}.page-tabs button small{display:none}.schedule-toolbar{justify-content:flex-end}.schedule-toolbar .today{left:0}.week-nav{gap:4px}.week-nav b{min-width:130px}.roster{margin-bottom:20px}.roster-head,.roster-row{grid-template-columns:130px repeat(7,125px);min-width:1005px}.shift-head button{opacity:1}.time-title{align-items:stretch;flex-direction:column}.time-title label{width:100%}.month-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.time-section{margin-bottom:85px}.routine-dialog{padding:20px}.routine-dialog form{grid-template-columns:1fr!important}.routine-dialog label,.responsibility,.weekday-block,.two-cols,.routine-dialog footer{grid-column:1}.weekday-picker{grid-template-columns:repeat(4,1fr)}.quick-days{flex-wrap:wrap}.weekday-block>div:first-child{align-items:start;flex-direction:column;gap:8px}.two-cols{grid-template-columns:1fr}.time-dialog{max-height:calc(100vh - 18px);padding:0;border-radius:20px}.time-dialog>header{padding:21px 20px 18px}.time-dialog h3{font-size:21px}.time-dialog form{padding:18px 20px 22px!important}.time-person-grid{grid-template-columns:1fr}.time-date-card{align-items:stretch;flex-direction:column}.time-date-card label{min-width:0}.time-range .two-cols{grid-template-columns:1fr 20px 1fr}.time-dialog .responsibility,.time-dialog .two-cols,.time-dialog footer{grid-column:1/-1}}
 `]})
 export class WorkSchedulesComponent{
+ private readonly scope=inject(LocationScopeService);
+ private rosterRequest?:Subscription;
+ private monthRequest?:Subscription;
  private http=inject(HttpClient);private route=inject(ActivatedRoute);activeView=signal<"schedule"|"time">("time");users=signal<User[]>([]);locations=signal<Location[]>([]);shifts=signal<Shift[]>([]);timeEntries=signal<TimeEntry[]>([]);monthlyEntries=signal<TimeEntry[]>([]);bookingOptions=signal<BookingOption[]>([]);saving=signal(false);savingTime=signal(false);error=signal("");notice=signal("");modalOpen=signal(false);timeModalOpen=signal(false);editingShift=signal<Shift|null>(null);weekStart=signal(this.monday(new Date()));summaryMonth=this.localDate(new Date()).slice(0,7);userId="";locationId="";startsAt="";endsAt="";responsibility="";recurring=true;repeatFrom=this.localDate(new Date());repeatTo=this.localDate(new Date());startTime="09:00";endTime="18:00";weekdays:number[]=[];applySeriesEdit=true;sourceWeekdays:number[]=[];seriesWeekdays:number[]=[];editFrom="";editTo="";timeUserId="";timeLocationId="";timeBookingId="";timeEntryDate="";arrivedTime="";leftTime="";timeNote="";weekdayOptions=[{value:1,label:"Пн"},{value:2,label:"Вт"},{value:3,label:"Ср"},{value:4,label:"Чт"},{value:5,label:"Пт"},{value:6,label:"Сб"},{value:7,label:"Вс"}];
- constructor(){this.http.get<WorkTimeOptions>("/api/work-time-options").subscribe({next:r=>{this.users.set(r.users.filter(u=>u.is_active));this.locations.set(r.locations);this.locationId=r.locations[0]?.id||"";this.load();this.loadMonthly();if(this.route.snapshot.queryParamMap.get("time")==="1"){this.activeView.set("time");this.openTimeEntry()}},error:()=>this.error.set("Не удалось загрузить сотрудников и локации.")});}
+ constructor(){
+  this.http.get<WorkTimeOptions>("/api/work-time-options").subscribe({
+   next:r=>{this.users.set(r.users.filter(u=>u.is_active));this.locations.set(r.locations);this.locationId=this.scope.locationId()||r.locations[0]?.id||"";if(this.route.snapshot.queryParamMap.get("time")==="1"){this.activeView.set("time");this.openTimeEntry()}},
+   error:()=>this.error.set("Не удалось загрузить сотрудников и локации."),
+  });
+  effect(onCleanup=>{
+   if(!this.scope.ready())return;
+   const locationId=this.scope.locationId();
+   untracked(()=>{this.shifts.set([]);this.timeEntries.set([]);this.monthlyEntries.set([]);this.load(locationId);this.loadMonthly(locationId);});
+   onCleanup(()=>{this.rosterRequest?.unsubscribe();this.monthRequest?.unsubscribe();});
+  });
+ }
  monday(value:Date){const d=new Date(value);d.setHours(0,0,0,0);return d;}
  localDate(d:Date){const copy=new Date(d.getTime()-d.getTimezoneOffset()*60000);return copy.toISOString().slice(0,10)}
  days(){return Array.from({length:7},(_,i)=>{const date=new Date(this.weekStart());date.setDate(date.getDate()+i);return{date,key:this.localDate(date),today:this.localDate(date)===this.localDate(new Date())}})}
@@ -46,8 +61,23 @@ export class WorkSchedulesComponent{
  locationLabel(name:string){return name.replace(/_/g," ")}
  moveWeek(days:number){const d=new Date(this.weekStart());d.setDate(d.getDate()+days);this.weekStart.set(d);this.load()}
  goToday(){this.weekStart.set(this.monday(new Date()));this.load()}
- load(){const ds=this.days();forkJoin({shifts:this.http.get<Shift[]>(`/api/work-schedules?from=${ds[0].key}&to=${ds[6].key}`),entries:this.http.get<TimeEntry[]>(`/api/work-time-entries?from=${ds[0].key}&to=${ds[6].key}`)}).subscribe({next:r=>{this.shifts.set(r.shifts);this.timeEntries.set(r.entries)},error:()=>this.error.set("Не удалось загрузить график или учёт времени.")})}
- loadMonthly(){if(!/^\d{4}-\d{2}$/.test(this.summaryMonth))return;const from=`${this.summaryMonth}-01`,date=new Date(`${from}T00:00:00Z`),to=new Date(Date.UTC(date.getUTCFullYear(),date.getUTCMonth()+1,0)).toISOString().slice(0,10);this.http.get<TimeEntry[]>(`/api/work-time-entries?from=${from}&to=${to}`).subscribe({next:entries=>this.monthlyEntries.set(entries),error:()=>this.error.set("Не удалось загрузить месячный итог.")})}
+ private periodParams(from:string,to:string,locationId:string):Record<string,string>{
+  return locationId ? {from,to,locationId} : {from,to};
+ }
+ load(locationId=this.scope.locationId()){
+  this.rosterRequest?.unsubscribe();
+  const dates=this.days();
+  const params=this.periodParams(dates[0].key,dates[6].key,locationId);
+  this.rosterRequest=forkJoin({shifts:this.http.get<Shift[]>("/api/work-schedules",{params}),entries:this.http.get<TimeEntry[]>("/api/work-time-entries",{params})})
+   .subscribe({next:r=>{this.shifts.set(r.shifts);this.timeEntries.set(r.entries)},error:()=>this.error.set("Не удалось загрузить график или учёт времени.")});
+ }
+ loadMonthly(locationId=this.scope.locationId()){
+  if(!/^\d{4}-\d{2}$/.test(this.summaryMonth))return;
+  this.monthRequest?.unsubscribe();
+  const from=`${this.summaryMonth}-01`,date=new Date(`${from}T00:00:00Z`),to=new Date(Date.UTC(date.getUTCFullYear(),date.getUTCMonth()+1,0)).toISOString().slice(0,10);
+  this.monthRequest=this.http.get<TimeEntry[]>("/api/work-time-entries",{params:this.periodParams(from,to,locationId)})
+   .subscribe({next:entries=>this.monthlyEntries.set(entries),error:()=>this.error.set("Не удалось загрузить месячный итог.")});
+ }
  entryMinutes(entry:TimeEntry){return Math.max(0,Math.round((new Date(entry.left_at).getTime()-new Date(entry.arrived_at).getTime())/60000))}
  workedMinutes(entries:TimeEntry[]){const intervals=entries.map(entry=>[new Date(entry.arrived_at).getTime(),new Date(entry.left_at).getTime()] as [number,number]).filter(([start,end])=>end>start).sort((a,b)=>a[0]-b[0]);let total=0,currentStart=0,currentEnd=0;for(const [start,end] of intervals){if(!currentEnd){currentStart=start;currentEnd=end}else if(start<=currentEnd){currentEnd=Math.max(currentEnd,end)}else{total+=currentEnd-currentStart;currentStart=start;currentEnd=end}}if(currentEnd)total+=currentEnd-currentStart;return Math.round(total/60000)}
  monthTotalMinutes(){return this.monthlySummary().reduce((sum,item)=>sum+item.minutes,0)}
@@ -61,7 +91,7 @@ export class WorkSchedulesComponent{
  duration(entry:TimeEntry){return this.formatMinutes(this.entryMinutes(entry))}
  token(){try{return JSON.parse(atob((sessionStorage.getItem("access_token")||"").split(".")[1]))}catch{return {}}}
  currentUserId(){return String(this.token().sub||"")}
- openTimeEntry(){const now=new Date(),left=new Date(now.getTime()+8*3600000);this.timeUserId=this.users().find(user=>user.id===this.currentUserId())?.id||this.users()[0]?.id||"";this.timeLocationId=this.locations()[0]?.id||"";this.timeEntryDate=this.localDate(now);this.arrivedTime=this.localTime(now);this.leftTime=this.localTime(left);this.timeBookingId="";this.timeNote="";this.timeModalOpen.set(true);this.loadBookingOptions()}
+ openTimeEntry(){const now=new Date(),left=new Date(now.getTime()+8*3600000);this.timeUserId=this.users().find(user=>user.id===this.currentUserId())?.id||this.users()[0]?.id||"";this.timeLocationId=this.scope.locationId()||this.locations()[0]?.id||"";this.timeEntryDate=this.localDate(now);this.arrivedTime=this.localTime(now);this.leftTime=this.localTime(left);this.timeBookingId="";this.timeNote="";this.timeModalOpen.set(true);this.loadBookingOptions()}
  localDateTime(date:Date){return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)}
  localTime(date:Date){return this.localDateTime(date).slice(11,16)}
  dateChanged(){this.timeBookingId="";this.loadBookingOptions()}

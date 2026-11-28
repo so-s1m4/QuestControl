@@ -1,12 +1,15 @@
-import { Component, inject, signal } from "@angular/core";
-import { DatePipe, DecimalPipe } from "@angular/common";
+import { Component, computed, DestroyRef, effect, inject, signal, untracked } from "@angular/core";
+import { DatePipe, DecimalPipe, NgTemplateOutlet } from "@angular/common";
 import { FormsModule } from "@angular/forms";
-import { HttpClient } from "@angular/common/http";
+import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { ActivatedRoute, Router, RouterLink } from "@angular/router";
 import QRCode from "qrcode";
+import { catchError, forkJoin, of, type Subscription } from "rxjs";
+import { LocationScopeService } from "../../core/location-scope.service";
 
 type Booking = {
   id: string;
+  location_id: string;
   room_id: string;
   room_name: string;
   customer_name: string;
@@ -48,6 +51,10 @@ type Game = {
 };
 type ExternalBooking = {
   id: string;
+  rowKey?: string;
+  incomplete?: boolean;
+  canConfirm?: boolean;
+  canImport?: boolean;
   localBookingId: string | null;
   sessionId: string | null;
   sessionStatus: string | null;
@@ -65,14 +72,14 @@ type ExternalBooking = {
   customerPhone: string | null;
   customerEmail: string | null;
   productName: string;
-  players: number;
-  amountCents: number;
-  pricing?:{pricePerPerson:number;discountAmount:number;discountReason:string;promoCode:string;total:number};
+  players: number | null;
+  amountCents: number | null;
+  pricing?:{pricePerPerson:number;discountAmount:number;discountReason:string;promoCode:string;total:number} | null;
   currency: string;
   paymentStatus: string;
   paymentStatusDisplay: string;
-  checkedIn: number;
-  checkInTotal: number;
+  checkedIn: number | null;
+  checkInTotal: number | null;
   checkInPending?: number;
   checkInPath: string;
   checkInErrors: CheckInError[];
@@ -89,12 +96,14 @@ type ExternalClub = {
   address: string | null;
 };
 type BookingSourceOption={id:string;name:string;locationExternalId:string;locationName:string};
+type ClubOption = ExternalClub & { locationExternalId: string };
+type ExternalCatalog = { clubs: ClubOption[]; defaultId: string | null; error: string };
 type SessionInventoryItem={id:string;name:string;category:string;unit:string;quantity:number;game_id:string|null;recommended:boolean};
 
 @Component({
   selector: "app-bookings",
   standalone: true,
-  imports: [FormsModule, RouterLink, DatePipe, DecimalPipe],
+  imports: [FormsModule, RouterLink, DatePipe, DecimalPipe, NgTemplateOutlet],
   template: ` <main>
     <aside>
       <h1>Q <span>QUESTCONTROL</span></h1>
@@ -111,7 +120,8 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
     </aside>
     <section>
       <div class="mobile-booking-controls">
-        <label>Клуб<select [(ngModel)]="externalClubId" (ngModelChange)="clubChanged()">
+        <label>Источник<select aria-label="Источник" [ngModel]="externalClubId" (ngModelChange)="clubChanged($event)" [disabled]="!externalClubs().length">
+          @if (!externalClubs().length) { <option value="">Нет источника</option> }
           @for (club of externalClubs(); track club.id) {
             <option [value]="club.id">{{ club.name }}</option>
           }
@@ -143,7 +153,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           <button class="archive-close" type="button" aria-label="Закрыть импорт истории" (click)="closeArchiveImport()">×</button
           ><label>С<input type="date" [(ngModel)]="archiveFrom" /></label
           ><label>По<input type="date" [(ngModel)]="archiveTo" /></label
-          ><button [disabled]="archiveLoading()" (click)="importArchive()">
+          ><button [disabled]="archiveLoading() || !externalClubId || !!genericSourceId()" (click)="importArchive()">
             {{
               archiveLoading() ? "Импортируем…" : "Импортировать период"
             }}</button
@@ -152,15 +162,18 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       }
       <div class="external-toolbar">
         <div>
-          <h3>Time to Grow</h3>
+          <h3>Внешние бронирования</h3>
           <span>Подтверждённые бронирования</span>
         </div>
         <div class="external-filters">
           <label
-            >Клуб<select
-              [(ngModel)]="externalClubId"
-              (ngModelChange)="clubChanged()"
+            >Источник<select
+              aria-label="Источник"
+              [ngModel]="externalClubId"
+              (ngModelChange)="clubChanged($event)"
+              [disabled]="!externalClubs().length"
             >
+              @if (!externalClubs().length) { <option value="">Нет источника</option> }
               @for (club of externalClubs(); track club.id) {
                 <option [value]="club.id">{{ club.name }}</option>
               }
@@ -176,7 +189,16 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           }
         </div>
       </div>
-      @if (viewMode() === "calendar") {
+      @if (externalError()) {
+        <p class="error">{{ externalError() }}</p>
+      }
+      @if (noSourceForLocation()) {
+        <p class="muted" role="status">Для выбранной локации нет доступного источника бронирований.</p>
+      }
+      @if (!noSourceForLocation() && viewMode() === "calendar") {
+        @if (calendarError()) {
+          <p class="error">{{ calendarError() }}</p>
+        }
         <div class="calendar-card">
           <div class="calendar-head">
             <button
@@ -227,11 +249,13 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                   ><span class="day-bookings">
                     @for (
                       booking of day.bookings.slice(0, 3);
-                      track booking.id
+                      track booking.rowKey || booking.id
                     ) {
                       <span class="mini-booking"
-                        ><b>{{ booking.startsAt }}</b>
-                        {{ booking.customerName }}</span
+                        ><b>{{ booking.startsAt || "Без времени" }}</b>
+                        {{ booking.customerName }}
+                        @if (booking.incomplete) { <small>Неполные данные</small> }
+                      </span
                       >
                     }
                     @if (day.bookings.length > 3) {
@@ -243,8 +267,16 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
             }
           </div>
         </div>
+        @if (undatedCalendarBookings().length) {
+          <h4 class="booking-group-title">Без даты</h4>
+          <div class="schedule external">
+            @for (booking of undatedCalendarBookings(); track booking.rowKey || booking.id) {
+              <ng-container *ngTemplateOutlet="externalBookingCard; context: { $implicit: booking }"></ng-container>
+            }
+          </div>
+        }
       }
-      @if (viewMode() === "list") {
+      @if (!noSourceForLocation() && viewMode() === "list") {
         <div class="day-page-head">
           <button class="back-calendar" (click)="viewMode.set('calendar')">
             ← К календарю
@@ -261,43 +293,67 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         @if (externalLoading()) {
           <p class="muted">Загружаем расписание…</p>
         }
-        @if (externalError()) {
-          <p class="error">{{ externalError() }}</p>
+        @if (externalLoadError()) {
+          <p class="error">{{ externalLoadError() }}</p>
         }
-        <div class="schedule external">
-          @for (b of externalBookings(); track b.id) {
+        @for (group of dailyBookingGroups(); track group.title) {
+          @if (group.bookings.length) {
+            @if (group.title) { <h4 class="booking-group-title">{{ group.title }}</h4> }
+            <div class="schedule external">
+              @for (booking of group.bookings; track booking.rowKey || booking.id) {
+                <ng-container *ngTemplateOutlet="externalBookingCard; context: { $implicit: booking }"></ng-container>
+              }
+            </div>
+          }
+        }
+        @if (!externalBookings().length && !externalLoading() && !externalLoadError() && !externalError()) {
+          <div class="schedule external">
+            <div class="empty">
+              <b>На эту дату бронирований нет</b>
+              <span>Выберите другую дату.</span>
+            </div>
+          </div>
+        }
+      }
+      <ng-template #externalBookingCard let-b>
             <article
               class="booking-card"
-              [class.open]="expandedExternalId() === b.id"
+              [class.open]="expandedExternalId() === (b.rowKey || b.id)"
               role="button"
               tabindex="0"
-              [attr.aria-expanded]="expandedExternalId() === b.id"
-              (click)="toggleExternalFromCard($event, b.id)"
-              (keydown.enter)="toggleExternalFromCard($event, b.id)"
-              (keydown.space)="toggleExternalFromCard($event, b.id)"
+              [attr.aria-expanded]="expandedExternalId() === (b.rowKey || b.id)"
+              (click)="toggleExternalFromCard($event, b.rowKey || b.id)"
+              (keydown.enter)="toggleExternalFromCard($event, b.rowKey || b.id)"
+              (keydown.space)="toggleExternalFromCard($event, b.rowKey || b.id)"
             >
               <div class="date">
-                <b>{{ b.startsAt }}</b
-                ><span>{{ b.endsAt }}</span>
-                <span class="pill payment-pill" [class.paid]="b.paymentStatus === 'paid'" [class.unpaid]="b.paymentStatus !== 'paid'">
-                  {{ b.paymentStatus === "paid" ? "Paid" : "Not Paid" }}
+                <b>{{ b.startsAt || "—" }}</b>
+                <span>{{ b.endsAt || "—" }}</span>
+                <span class="pill payment-pill" [class.paid]="b.paymentStatus === 'paid'" [class.unpaid]="b.paymentStatus !== 'paid' && hasPaymentStatus(b)">
+                  {{ b.paymentStatus === "paid" ? "Paid" : hasPaymentStatus(b) ? "Not Paid" : "Неизвестно" }}
                 </span>
               </div>
               <div class="booking-main">
                 <strong>{{ b.customerName }}</strong
                 ><span
                   >{{ b.zoneName }} · {{ b.productName }} ·
-                  {{ b.players }} игроков · {{ b.amountCents / 100 }}
-                  {{ b.currency }}</span
+                  {{ b.players == null ? "Число игроков неизвестно" : b.players + " игроков" }} ·
+                  {{ amountLabel(b) }}</span
                 ><small>{{
                   b.selectedGameName ||
                     b.suggestedGameName ||
                     "Игра выбирается на месте"
                 }}</small>
+                @if (b.incomplete) { <small class="incomplete-booking">Неполные данные</small> }
               </div>
-              @if(!isGenericBooking(b)){<button class="confirmation" [class.confirmed]="b.confirmed" [disabled]="confirmingId() === b.id" (click)="toggleExternalConfirmation(b)">{{ b.confirmed ? "Подтверждено" : "Не подтверждено" }}</button>}@else{<span class="pill">{{b.sourceName}}</span>}
+              @if (!isGenericBooking(b)) {
+                <button class="confirmation" [class.confirmed]="b.confirmed"
+                  [disabled]="b.canConfirm === false || confirmingId() === b.id"
+                  [attr.title]="b.canConfirm === false ? 'Для подтверждения нужен идентификатор брони' : null"
+                  (click)="toggleExternalConfirmation(b)">{{ b.confirmed ? "Подтверждено" : "Не подтверждено" }}</button>
+              } @else { <span class="pill">{{ b.sourceName }}</span> }
               <span class="card-chevron" aria-hidden="true">⌄</span>
-              @if (expandedExternalId() === b.id) {
+              @if (expandedExternalId() === (b.rowKey || b.id)) {
                 <div class="booking-details">
                   <section>
                     <h4>Контакты бронирования</h4>
@@ -317,8 +373,8 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                       <div>
                         <dt>Оплата</dt>
                         <dd>
-                          {{ b.paymentStatusDisplay }} ·
-                          {{ b.amountCents / 100 }} {{ b.currency }}
+                          {{ hasPaymentStatus(b) ? b.paymentStatusDisplay : "Статус оплаты неизвестен" }} ·
+                          {{ amountLabel(b) }}
                         </dd>
                       </div>
                     </dl>
@@ -326,9 +382,9 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                   <section>
                     <h4>
                       Прошли check-in
-                      <span class="pill checkin"
-                        >{{ b.checkedIn }}/{{ b.checkInTotal }}</span
-                      >
+                      @if (b.checkedIn != null || b.checkInTotal != null) {
+                        <span class="pill checkin">{{ b.checkedIn ?? "—" }}/{{ b.checkInTotal ?? "—" }}</span>
+                      }
                     </h4>
                     @if (b.checkInPending) {
                       <p>{{ b.checkInPending }} анкет сохранено · ожидают автоматической отправки</p>
@@ -381,23 +437,34 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                   </section>
                   @if(!isGenericBooking(b)){<section class="booking-controls">
                     <h4>Управление бронью</h4>
-                    <div class="control-group">
-                      <span>Check-in гостей</span>
-                      <button class="checkin-qr-button" (click)="openCheckInQr(b)">Показать QR-код</button>
-                      <button class="checkin-link-button" (click)="copyCheckInLink(b)">{{ copiedCheckinId() === b.id ? "Ссылка скопирована ✓" : "Скопировать ссылку" }}</button>
-                      <a class="control-link" [href]="checkInUrl(b)" target="_blank" rel="noopener">Открыть check-in ↗</a>
-                    </div>
-                    <div class="control-group extra-guests-control">
-                      <span>Больше гостей</span>
-                      <p>В брони: {{ b.players }}. Укажите итоговое количество пришедших гостей.</p>
-                      <label>Всего гостей
-                        <input type="number" [min]="b.players + 1" step="1" [(ngModel)]="extraGuestTotals[b.id]" [disabled]="extraGuestBusyId() === b.id" />
-                      </label>
-                      <button class="extra-guests-button" type="button" (click)="authorizeExtraGuests(b)" [disabled]="extraGuestBusyId() === b.id">
-                        {{ extraGuestBusyId() === b.id ? "Разрешаем…" : "Разрешить check-in" }}
-                      </button>
-                      @if (extraGuestMessage(b.id); as message) { <small [class.error-text]="extraGuestError(b.id)">{{ message }}</small> }
-                    </div>
+                    @if (b.canConfirm === false) {
+                      <p class="muted">Для подтверждения нужен идентификатор брони.</p>
+                    }
+                    @if (b.checkInPath) {
+                      <div class="control-group">
+                        <span>Check-in гостей</span>
+                        <button class="checkin-qr-button" (click)="openCheckInQr(b)">Показать QR-код</button>
+                        <button class="checkin-link-button" (click)="copyCheckInLink(b)">{{ copiedCheckinId() === b.id ? "Ссылка скопирована ✓" : "Скопировать ссылку" }}</button>
+                        <a class="control-link" [href]="checkInUrl(b)" target="_blank" rel="noopener">Открыть check-in ↗</a>
+                      </div>
+                      @if (b.players != null) {
+                        <div class="control-group extra-guests-control">
+                          <span>Больше гостей</span>
+                          <p>В брони: {{ b.players }}. Укажите итоговое количество пришедших гостей.</p>
+                          <label>Всего гостей
+                            <input type="number" [min]="b.players + 1" step="1" [(ngModel)]="extraGuestTotals[b.id]" [disabled]="extraGuestBusyId() === b.id" />
+                          </label>
+                          <button class="extra-guests-button" type="button" (click)="authorizeExtraGuests(b)" [disabled]="extraGuestBusyId() === b.id">
+                            {{ extraGuestBusyId() === b.id ? "Разрешаем…" : "Разрешить check-in" }}
+                          </button>
+                          @if (extraGuestMessage(b.id); as message) { <small [class.error-text]="extraGuestError(b.id)">{{ message }}</small> }
+                        </div>
+                      } @else {
+                        <p class="muted">Для добавления гостей нужно знать их количество в брони.</p>
+                      }
+                    } @else {
+                      <p class="muted">Для check-in нужны данные бронирования.</p>
+                    }
                     <div class="control-group">
                       <span>Игровая сессия</span>
                       @if (b.sessionId) {
@@ -411,24 +478,17 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                         @if (b.sessionStatus !== "FINISHED" && b.sessionStatus !== "CANCELLED") {
                           <button class="danger" (click)="sessionExternal(b, 'FINISH')">Завершить сессию</button>
                         }
-                      } @else {
+                      } @else if (canRecordSession(b)) {
                         <button class="start-session" (click)="openSessionRecord(b)">Записать игру</button>
+                      } @else {
+                        <p class="muted">Для записи игры нужны данные бронирования.</p>
                       }
                     </div>
                   </section>}@else{<section class="booking-controls"><h4>Источник</h4><p>Бронь получена через {{b.sourceName}}. Управление check-in и игровой сессией для этого API пока не включено.</p></section>}
                 </div>
               }
             </article>
-          } @empty {
-            @if (!externalLoading() && !externalError()) {
-              <div class="empty">
-                <b>На эту дату бронирований нет</b
-                ><span>Выберите другую дату.</span>
-              </div>
-            }
-          }
-        </div>
-      }
+      </ng-template>
       @if (error()) {
         <p class="error">{{ error() }}</p>
       }
@@ -488,7 +548,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         <button class="qr-close" type="button" aria-label="Закрыть" (click)="closeCheckInQr()">×</button>
         <span class="qr-kicker">Персональный check-in</span>
         <h3 id="checkin-qr-title">{{ booking.customerName }}</h3>
-        <p>{{ booking.date }} · {{ booking.startsAt }} · {{ booking.productName }}</p>
+        <p>{{ booking.date || "Без даты" }} · {{ booking.startsAt || "Без времени" }} · {{ booking.productName }}</p>
         <div class="qr-image-wrap">
           @if (qrLoading()) {
             <span>Создаём QR-код…</span>
@@ -781,6 +841,11 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         margin-top: 12px;
         margin-bottom: 28px;
       }
+      .booking-group-title {
+        margin: 16px 0 0;
+        color: var(--ink);
+        font-size: 14px;
+      }
       .schedule.external article {
         min-width: 0;
         overflow: hidden;
@@ -830,6 +895,10 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         margin-top: 4px;
         color: var(--muted);
       }
+      .booking-main .incomplete-booking {
+        color: var(--ink);
+        font-weight: 700;
+      }
       .pill {
         padding: 7px 10px;
         border-radius: 999px;
@@ -853,7 +922,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         width: fit-content;
         margin-top: 9px;
         padding: 5px 7px;
-        color: #087443;
+        color: var(--muted);
         font-size: 8px;
         font-weight: 900;
         line-height: 1;
@@ -863,6 +932,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       .date .payment-pill.paid {
         border: 1px solid #a6dfbf;
         background: #e8f8ef;
+        color: #087443;
       }
       .date .payment-pill.unpaid {
         border: 1px solid #e8ad00;
@@ -1256,9 +1326,15 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           box-shadow: 0 8px 24px #19213a0d;
           backdrop-filter: blur(14px);
         }
+        :host-context(.dark-theme) .mobile-booking-controls {
+          border-color: var(--line);
+          background: var(--surface);
+          box-shadow: 0 8px 24px #0004;
+        }
         .mobile-booking-controls label { min-width: 0; max-width: 100%; overflow: hidden; gap: 5px; color: #788295; font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
+        :host-context(.dark-theme) .mobile-booking-controls label { color: var(--muted); }
         .mobile-booking-controls input,
-        .mobile-booking-controls select { display: block; min-width: 0; max-width: 100%; min-height: 42px; padding: 9px 10px; border-color: #d8dde7; background: #fff; font-size: 14px !important; text-transform: none; letter-spacing: 0; }
+        .mobile-booking-controls select { display: block; width: 100%; min-width: 0; min-height: 44px; padding: 9px 10px; border-color: #d8dde7; background: #fff; font-size: 14px !important; text-transform: none; letter-spacing: 0; }
         .mobile-booking-controls input[type="date"] { width: 100%; appearance: none; -webkit-appearance: none; }
         .mobile-booking-controls input[type="date"]::-webkit-date-and-time-value { min-width: 0; text-align: left; }
         .archive-import {
@@ -1397,13 +1473,41 @@ export class BookingsComponent {
   private http = inject(HttpClient);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
+  private scope = inject(LocationScopeService);
+  private bookingsRequest?: Subscription;
+  private calendarRequest?: Subscription;
+  private externalRequest?: Subscription;
+  private externalScope: string | null = null;
+  private readonly catalog = signal<ExternalCatalog | null>(null);
   bookings = signal<Booking[]>([]);
   error = signal("");
-  externalClubs = signal<ExternalClub[]>([]);
+  readonly externalClubs = computed(() => {
+    const clubs = this.catalog()?.clubs || [];
+    if (!this.scope.locationId()) return clubs;
+    const externalId = this.scope.selectedLocation()?.external_id;
+    return externalId ? clubs.filter(club => club.locationExternalId === externalId) : [];
+  });
+  readonly noSourceForLocation = computed(() => !!this.catalog() && !!this.scope.locationId() && !this.externalClubs().length);
   externalClubId = "";
   externalBookings = signal<ExternalBooking[]>([]);
+  dailyBookingGroups = computed(() => {
+    const scheduled: ExternalBooking[] = [];
+    const untimed: ExternalBooking[] = [];
+    const undated: ExternalBooking[] = [];
+    for (const booking of this.externalBookings()) {
+      if (!booking.date) undated.push(booking);
+      else if (!booking.startsAt) untimed.push(booking);
+      else scheduled.push(booking);
+    }
+    return [
+      { title: "", bookings: scheduled },
+      { title: "Без времени", bookings: untimed },
+      { title: "Без даты", bookings: undated },
+    ];
+  });
   externalLoading = signal(false);
   externalError = signal("");
+  externalLoadError = signal("");
   expandedExternalId = signal<string | null>(null);
   copiedCheckinId = signal<string | null>(null);
   qrBooking = signal<ExternalBooking | null>(null);
@@ -1437,11 +1541,29 @@ export class BookingsComponent {
     new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   );
   calendarBookings = signal<Record<string, ExternalBooking[]>>({});
+  undatedCalendarBookings = signal<ExternalBooking[]>([]);
   calendarLoading = signal(false);
+  calendarError = signal("");
   weekDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
   constructor() {
     this.route.queryParamMap.subscribe((params) => this.showArchiveImport.set(params.get("history") === "1"));
-    this.load();
+    effect(() => {
+      if (!this.scope.ready()) return;
+      const locationId = this.scope.locationId();
+      untracked(() => this.load(locationId));
+    });
+    effect(() => {
+      const catalog = this.catalog();
+      if (!catalog || !this.scope.ready()) return;
+      const locationId = this.scope.locationId();
+      const choices = this.externalClubs();
+      untracked(() => this.applySourceScope(locationId, choices, catalog));
+    });
+    inject(DestroyRef).onDestroy(() => {
+      this.bookingsRequest?.unsubscribe();
+      this.calendarRequest?.unsubscribe();
+      this.externalRequest?.unsubscribe();
+    });
     this.loadExternalClubs();
     this.http
       .get<Game[]>("/api/games")
@@ -1459,38 +1581,64 @@ export class BookingsComponent {
     const offset = date.getTimezoneOffset() * 60_000;
     return new Date(date.getTime() - offset).toISOString().slice(0, 16);
   }
-  load() {
-    this.http
-      .get<Booking[]>("/api/bookings")
+  load(locationId = this.scope.locationId()) {
+    this.bookingsRequest?.unsubscribe();
+    this.bookings.set([]);
+    this.error.set("");
+    this.bookingsRequest = this.http
+      .get<Booking[]>("/api/bookings", { params: locationId ? { locationId } : {} })
       .subscribe({
-        next: (b) => this.bookings.set(b),
+        next: (b) => this.bookings.set(locationId ? b.filter(booking => booking.location_id === locationId) : b),
         error: () => this.error.set("Не удалось загрузить бронирования."),
       });
   }
   loadExternalClubs() {
     this.externalLoading.set(true);
-    this.http
-      .get<{ data: ExternalClub[]; defaultClubId: string | null }>(
-        "/api/time-to-grow/clubs",
-      )
-      .subscribe({
-        next: (r) => {
-          this.http.get<BookingSourceOption[]>("/api/booking-sources").subscribe({next:sources=>{
-            const options:ExternalClub[]=[...r.data,...sources.map(source=>({id:`source:${source.id}`,name:`API · ${source.name}`,timezone:"Europe/Vienna",address:source.locationName}))];
-            this.externalClubs.set(options);this.externalClubId=r.defaultClubId||options[0]?.id||"";this.loadExternal();this.loadCalendar();
-          },error:()=>{this.externalClubs.set(r.data);this.externalClubId=r.defaultClubId||"";this.loadExternal();this.loadCalendar();}});
-        },
-        error: ({ status }) => {
-          this.externalLoading.set(false);
-          this.externalError.set(
-            status === 503
-              ? "Интеграция Time to Grow ещё не настроена."
-              : "Не удалось загрузить клубы Time to Grow.",
-          );
-        },
-      });
+    forkJoin({
+      grow: this.http.get<{ data: ExternalClub[]; defaultClubId: string | null; error?: string }>("/api/time-to-grow/clubs")
+        .pipe(catchError((failure: HttpErrorResponse) => of({
+          data: [] as ExternalClub[], defaultClubId: null,
+          error: failure.status === 503 ? "Интеграция Time to Grow ещё не настроена." : "Не удалось загрузить клубы Time to Grow.",
+        }))),
+      sources: this.http.get<BookingSourceOption[]>("/api/booking-sources").pipe(catchError(() => of([]))),
+    }).subscribe(({ grow, sources }) => {
+      const clubs: ClubOption[] = [
+        ...grow.data.map(club => ({ ...club, locationExternalId: club.id })),
+        ...sources.map(source => ({
+          id: `source:${source.id}`, name: `API · ${source.name}`, timezone: "Europe/Vienna",
+          address: source.locationName, locationExternalId: source.locationExternalId,
+        })),
+      ];
+      this.catalog.set({ clubs, defaultId: grow.defaultClubId, error: grow.error || "" });
+    });
   }
-  clubChanged() {
+  private applySourceScope(locationId: string, choices: ClubOption[], catalog: ExternalCatalog) {
+    const scopeChanged = locationId !== this.externalScope;
+    this.externalScope = locationId;
+    const keepCurrent = (!scopeChanged || !!locationId) && choices.some(club => club.id === this.externalClubId);
+    const newSource = keepCurrent ? this.externalClubId
+      : choices.find(club => club.id === catalog.defaultId)?.id || choices[0]?.id || "";
+    if (!scopeChanged && this.externalClubId === newSource) return;
+    this.switchSource(newSource);
+    if (!newSource) this.externalError.set(catalog.error);
+  }
+  clubChanged(clubId: string) {
+    const club = this.externalClubs().find(option => option.id === clubId);
+    if (!club || clubId === this.externalClubId) return;
+    const location = this.scope.locations().find(location => location.external_id === club.locationExternalId);
+    if (location) {
+      this.scope.select(location.id);
+      this.externalScope = this.scope.locationId();
+    }
+    this.switchSource(clubId);
+  }
+  private switchSource(clubId: string) {
+    this.externalClubId = clubId;
+    this.externalError.set("");
+    this.expandedExternalId.set(null);
+    this.closeCheckInQr();
+    this.recordBooking.set(null);
+    this.sessionInventory.set([]);
     this.loadExternal();
     this.loadCalendar();
   }
@@ -1511,7 +1659,7 @@ export class BookingsComponent {
   monthBookingCount() {
     return Object.values(this.calendarBookings()).reduce(
       (sum, items) => sum + items.length,
-      0,
+      this.undatedCalendarBookings().length,
     );
   }
   bookingWord(count: number) {
@@ -1560,53 +1708,86 @@ export class BookingsComponent {
     this.loadExternal();
   }
   loadCalendar() {
-    if (!this.externalClubId) return;
+    this.calendarRequest?.unsubscribe();
+    this.calendarError.set("");
+    this.calendarBookings.set({});
+    this.undatedCalendarBookings.set([]);
+    if (!this.externalClubId) {
+      this.calendarLoading.set(false);
+      return;
+    }
     const month = this.calendarMonth(),
       days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
     const from=this.localDate(new Date(month.getFullYear(),month.getMonth(),1));
     const to=this.localDate(new Date(month.getFullYear(),month.getMonth(),days));
     this.calendarLoading.set(true);
-    this.externalError.set("");
     const sourceId=this.genericSourceId(),url=sourceId?`/api/booking-sources/${encodeURIComponent(sourceId)}/bookings?from=${from}&to=${to}`:`/api/time-to-grow/bookings?from=${from}&to=${to}&clubId=${encodeURIComponent(this.externalClubId)}`;
-    this.http.get<{data:ExternalBooking[]}>(url).subscribe({
+    this.calendarRequest = this.http.get<{data:ExternalBooking[]}>(url).subscribe({
       next: (response) => {
         const byDate: Record<string, ExternalBooking[]> = {};
-        for(let index=0;index<days;index++)byDate[this.localDate(new Date(month.getFullYear(),month.getMonth(),index+1))]=[];
-        for(const booking of response.data)(byDate[booking.date]??=[]).push(booking);
+        const undated: ExternalBooking[] = [];
+        for (const booking of response.data) {
+          if (booking.date) (byDate[booking.date] ??= []).push(booking);
+          else undated.push(booking);
+        }
         this.calendarBookings.set(byDate);
+        this.undatedCalendarBookings.set(undated);
         this.calendarLoading.set(false);
       },
-      error: () => {
+      error: (failure) => {
         this.calendarLoading.set(false);
-        this.externalError.set("Не удалось загрузить календарь бронирований.");
+        this.calendarError.set(this.bookingLoadError(failure, "Не удалось загрузить календарь бронирований."));
       },
     });
   }
   loadExternal() {
-    if (!this.externalDate || !this.externalClubId) return;
+    this.externalRequest?.unsubscribe();
+    if (!this.externalDate || !this.externalClubId) {
+      this.externalBookings.set([]);
+      this.externalLoading.set(false);
+      this.externalLoadError.set("");
+      return;
+    }
     this.expandedExternalId.set(null);
+    this.externalBookings.set([]);
     this.externalLoading.set(true);
     this.externalError.set("");
+    this.externalLoadError.set("");
     const sourceId=this.genericSourceId(),url=sourceId?`/api/booking-sources/${encodeURIComponent(sourceId)}/bookings?date=${encodeURIComponent(this.externalDate)}`:`/api/time-to-grow/bookings?date=${encodeURIComponent(this.externalDate)}&clubId=${encodeURIComponent(this.externalClubId)}`;
-    this.http.get<{ data: ExternalBooking[] }>(url)
+    this.externalRequest = this.http.get<{ data: ExternalBooking[] }>(url)
       .subscribe({
         next: (r) => {
           this.externalBookings.set(r.data);
           this.externalLoading.set(false);
         },
-        error: ({ status }) => {
-          this.externalBookings.set([]);
+        error: (failure) => {
           this.externalLoading.set(false);
-          this.externalError.set(
-            status === 503
-              ? "Интеграция Time to Grow ещё не настроена."
-              : "Не удалось загрузить бронирования Time to Grow.",
+          this.externalLoadError.set(
+            this.bookingLoadError(failure, "Не удалось загрузить бронирования Time to Grow."),
           );
         },
       });
   }
+  private bookingLoadError(failure: HttpErrorResponse, fallback: string) {
+    if (failure.status === 503 && !this.genericSourceId()) return "Интеграция Time to Grow ещё не настроена.";
+    if (failure.error?.error === "TIME_TO_GROW_TIMEOUT") return "Time to Grow не ответил вовремя. Попробуйте ещё раз.";
+    if (failure.error?.upstreamStatus === 401 || failure.error?.upstreamStatus === 403) {
+      return "Time to Grow отклонил авторизацию. Проверьте настройки интеграции.";
+    }
+    return fallback;
+  }
   genericSourceId(){return this.externalClubId.startsWith("source:")?this.externalClubId.slice(7):null;}
   isGenericBooking(booking:ExternalBooking){return booking.sourceType==="GENERIC";}
+  amountLabel(booking: ExternalBooking) {
+    return booking.amountCents == null ? "Сумма неизвестна" : `${booking.amountCents / 100} ${booking.currency}`;
+  }
+  hasPaymentStatus(booking: ExternalBooking) {
+    return Boolean(booking.paymentStatus && booking.paymentStatus !== "unknown");
+  }
+  canRecordSession(booking: ExternalBooking) {
+    return !this.isGenericBooking(booking) && booking.canImport !== false &&
+      Boolean(booking.date && booking.startsAt) && booking.players != null && booking.amountCents != null;
+  }
   toggleExternal(id: string) {
     this.expandedExternalId.update((current) => (current === id ? null : id));
   }
@@ -1619,6 +1800,7 @@ export class BookingsComponent {
     this.toggleExternal(id);
   }
   async copyCheckInLink(booking: ExternalBooking) {
+    if (!booking.checkInPath) return;
     const link = this.checkInUrl(booking);
     try {
       await navigator.clipboard.writeText(link);
@@ -1631,6 +1813,7 @@ export class BookingsComponent {
     }
   }
   async openCheckInQr(booking: ExternalBooking) {
+    if (!booking.checkInPath) return;
     this.qrBooking.set(booking);
     this.checkInQrDataUrl.set("");
     this.qrLoading.set(true);
@@ -1668,6 +1851,7 @@ export class BookingsComponent {
   extraGuestMessage(bookingId: string) { return this.extraGuestMessages()[bookingId]?.text || ""; }
   extraGuestError(bookingId: string) { return this.extraGuestMessages()[bookingId]?.error || false; }
   authorizeExtraGuests(booking: ExternalBooking) {
+    if (!booking.checkInPath || booking.players == null) return;
     const totalGuests = Number(this.extraGuestTotals[booking.id] ?? booking.players + 1);
     if (!Number.isInteger(totalGuests) || totalGuests <= booking.players) {
       this.extraGuestMessages.update(messages => ({ ...messages, [booking.id]: { text: `Укажите целое число больше ${booking.players}.`, error: true } }));
@@ -1740,9 +1924,13 @@ export class BookingsComponent {
     );
   }
   openSessionRecord(booking:ExternalBooking){
+    if (!this.canRecordSession(booking)) return;
     const recordingStart=new Date(`${booking.date}T${booking.startsAt.slice(0,5)}`);
+    if (!Number.isFinite(recordingStart.getTime())) return;
     const recordingEnd=new Date(recordingStart.getTime()+60*60_000);
-    const players=booking.checkedIn||booking.players;const pricing=booking.pricing||{pricePerPerson:players?booking.amountCents/100/players:0,discountAmount:0,discountReason:"",promoCode:"",total:booking.amountCents/100};
+    const players=booking.checkedIn||booking.players||0;
+    const total=(booking.amountCents??0)/100;
+    const pricing=booking.pricing||{pricePerPerson:players?total/players:0,discountAmount:0,discountReason:"",promoCode:"",total};
     this.recordBooking.set(booking);this.recordDraft={gameId:booking.gameId||this.gamesForZone(booking.zoneName).find(game=>game.name===booking.suggestedGameName)?.id||"",startedAt:this.localDateTime(recordingStart),endedAt:this.localDateTime(recordingEnd),playerCount:players,pricePerPerson:pricing.pricePerPerson,discountAmount:pricing.discountAmount,discountReason:pricing.discountReason,promoCode:pricing.promoCode};this.recordDeductions={};this.recordError.set("");this.gameSearch="";this.magnetEditorOpen.set(false);this.loadSessionInventory();
   }
   closeSessionRecord(){if(!this.recordSaving()){this.recordBooking.set(null);this.sessionInventory.set([])}}
@@ -1760,6 +1948,7 @@ export class BookingsComponent {
   recordTotal(){return this.recordBooking()?.pricing?.total??Math.max(0,(Number(this.recordDraft.pricePerPerson)||0)*(Number(this.recordDraft.playerCount)||0)-(Number(this.recordDraft.discountAmount)||0))}
   saveSessionRecord(){const booking=this.recordBooking();if(!booking)return;if(!this.recordDraft.gameId){this.recordError.set("Выберите игру.");return}const recordStart=new Date(this.recordDraft.startedAt),recordEnd=new Date(this.recordDraft.endedAt),recordingDuration=recordEnd.getTime()-recordStart.getTime();if(recordingDuration<=0){this.recordError.set("Окончание должно быть позже начала.");return}if(recordingDuration>2*60*60_000){this.recordError.set("Интервал записи не может превышать 2 часа.");return}if(this.deductionTotal()!==0&&this.deductionTotal()!==this.recordDraft.playerCount){this.recordError.set("Спишите магниты для всех игроков или оставьте все значения нулевыми.");return}this.recordSaving.set(true);this.recordError.set("");const deductions=Object.entries(this.recordDeductions).filter(([,quantity])=>quantity>0).map(([itemId,quantity])=>({itemId,quantity}));this.http.post("/api/time-to-grow/sessions/record",{clubId:this.externalClubId,date:booking.date,bookingId:booking.id,gameId:this.recordDraft.gameId,startedAt:recordStart.toISOString(),endedAt:recordEnd.toISOString(),playerCount:this.recordDraft.playerCount,deductions}).subscribe({next:()=>{this.recordSaving.set(false);this.closeSessionRecord();this.loadExternal()},error:({error})=>{this.recordSaving.set(false);this.recordError.set(error?.error==="SESSION_ALREADY_RECORDED"?"Для этой брони сессия уже записана.":error?.error==="INSUFFICIENT_STOCK"?"Магнитов уже недостаточно — обновите выбор.":error?.error==="GOOGLE_SHEETS_IDENTIFIER_MISSING"?"Сессия сохранена, но Google Sheets не подтвердила QC_ID. Откройте «Сессии» и повторите синхронизацию.":error?.details||error?.message||"Не удалось записать сессию.")}})}
   startExternal(b: ExternalBooking) {
+    if (b.canImport === false) return;
     const selectedGameId = this.selectedGames[b.id] || null;
     if (b.requiresGameSelection && !selectedGameId) {
       this.externalError.set("Выберите фактическую VR-игру перед запуском.");
@@ -1823,9 +2012,14 @@ export class BookingsComponent {
       });
   }
   toggleExternalConfirmation(booking: ExternalBooking) {
+    if (booking.canConfirm === false) return;
     this.confirmingId.set(booking.id);
-    this.http.patch<{confirmed:boolean}>(`/api/time-to-grow/bookings/${booking.id}/confirmation`, { clubId: this.externalClubId, confirmed: !booking.confirmed }).subscribe({
-      next: ({confirmed}) => { this.externalBookings.update(items=>items.map(item=>item.id===booking.id?{...item,confirmed}:item)); this.confirmingId.set(null); },
+    this.http.patch<{confirmed:boolean}>(`/api/time-to-grow/bookings/${encodeURIComponent(booking.id)}/confirmation`, { clubId: this.externalClubId, confirmed: !booking.confirmed }).subscribe({
+      next: ({confirmed}) => {
+        this.externalBookings.update(items=>items.map(item=>item.id===booking.id?{...item,confirmed}:item));
+        this.undatedCalendarBookings.update(items=>items.map(item=>item.id===booking.id?{...item,confirmed}:item));
+        this.confirmingId.set(null);
+      },
       error: () => { this.confirmingId.set(null); this.externalError.set("Не удалось изменить подтверждение брони."); },
     });
   }
@@ -1837,7 +2031,7 @@ export class BookingsComponent {
     });
   }
   importArchive() {
-    if (!this.externalClubId || this.archiveFrom > this.archiveTo) return;
+    if (!this.externalClubId || this.genericSourceId() || this.archiveFrom > this.archiveTo) return;
     const dates: string[] = [];
     for (
       let date = new Date(`${this.archiveFrom}T00:00:00Z`),

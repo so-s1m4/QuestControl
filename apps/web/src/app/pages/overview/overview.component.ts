@@ -1,7 +1,10 @@
-import { Component, inject } from "@angular/core";
+import { Component, computed, inject } from "@angular/core";
 import { HttpClient } from "@angular/common/http";
 import { AsyncPipe, DatePipe } from "@angular/common";
 import { RouterLink } from "@angular/router";
+import { toObservable } from "@angular/core/rxjs-interop";
+import { catchError, of, startWith, switchMap } from "rxjs";
+import { LocationScopeService } from "../../core/location-scope.service";
 
 type DashboardDay={day:string;bookings:number};
 type DashboardData={
@@ -15,7 +18,7 @@ type DashboardData={
 
 @Component({selector:"app-overview",standalone:true,imports:[AsyncPipe,DatePipe,RouterLink],template:`
 <main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a class="active" routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="sessions-nav" routerLink="/sessions">Сессии</a><a class="sessions-nav" routerLink="/work-schedules">Графики работы</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/cameras">Камеры</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a><a routerLink="/telegram">Telegram</a><a class="reception-nav" routerLink="/reception/checkin">↗ Check-in гостей</a></nav></aside>
-<section><header><div><h2>Центр управления</h2><p>{{fullDate(today)}}</p></div><button routerLink="/work-schedules" [queryParams]="{time:'1'}">◷ Записать время</button></header>
+<section><header><div><h2>{{scope.selectedLocation()?.name || "Центр управления"}}</h2><p>{{fullDate(today)}}</p></div><button routerLink="/work-schedules" [queryParams]="{time:'1'}">◷ Записать время</button></header>
 @if(data$|async;as data){
   <a class="my-shift" [class.has-shift]="data.myShifts.length" routerLink="/work-schedules"><span class="shift-icon">{{data.myShifts.length?'✓':'—'}}</span><div><small>Моя смена сегодня</small>@if(data.myShifts.length){@for(shift of data.myShifts;track shift.id){<strong>{{shift.starts_at|date:'HH:mm'}}–{{shift.ends_at|date:'HH:mm'}} · {{locationLabel(shift.location_name)}}</strong><p>{{shift.responsibility}}</p>}}@else{<strong>Сегодня смены нет</strong><p>Можно спокойно планировать день.</p>}</div><b>Открыть →</b></a>
 
@@ -44,7 +47,12 @@ type DashboardData={
 export class OverviewComponent{
   private http=inject(HttpClient);
   today=new Date();
-  data$=this.http.get<DashboardData>("/api/dashboard");
+  readonly scope = inject(LocationScopeService);
+  readonly data$ = toObservable(computed(() => this.scope.ready() ? this.scope.locationId() : null)).pipe(
+    switchMap(locationId => locationId === null ? of(null) : this.http.get<DashboardData>("/api/dashboard", {
+      params: locationId ? { locationId } : {},
+    }).pipe(startWith(null), catchError(() => of(null)))),
+  );
   locationLabel(name:string){return name?.replace(/_/g," ")||"Локация"}
   formatCurrency(cents:number){return new Intl.NumberFormat("de-AT",{style:"currency",currency:"EUR",maximumFractionDigits:0}).format(Number(cents||0)/100)}
   recentTotal(days:DashboardDay[]){return days.reduce((sum,day)=>sum+Number(day.bookings||0),0)}

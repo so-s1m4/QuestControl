@@ -1,0 +1,205 @@
+<div class="electronics">
+  <div class="inventory-controls">
+    <label>Локация
+      <select aria-label="Локация" [ngModel]="locationId()" (ngModelChange)="locationSelected.emit($event)" [disabled]="pending()">
+        <option value="">Выберите локацию</option>
+        @for (location of locations(); track location.id) { <option [value]="location.id">{{ location.name }}</option> }
+      </select>
+    </label>
+    @if (locationId() && !loading()) {
+      <label>Зона
+        <select aria-label="Фильтр по зоне" [ngModel]="zoneId()" (ngModelChange)="changeZone($event)" [disabled]="pending()">
+          <option value="">Все зоны</option>
+          @for (zone of zones(); track zone.id) { <option [value]="zone.id">{{ zone.name }}</option> }
+          <option [value]="noZone">Без зоны</option>
+        </select>
+      </label>
+    }
+    <button type="button" class="secondary" (click)="refresh()" [disabled]="!locationId() || loading() || pending()">Обновить</button>
+  </div>
+  @if (error()) { <p role="alert" class="message alert">{{ error() }}</p> }
+  @if (zonesError()) { <p role="alert" class="message alert">{{ zonesError() }}</p> }
+  @if (notice()) { <p role="status" class="message">{{ notice() }}</p> }
+  @if (loading()) { <p>Загружаем оборудование…</p> }
+  @if (inventory(); as data) {
+    <div class="inventory-grid">
+      <section class="inventory-card">
+        <h3>Инвентаризация</h3>
+        @for (count of counts(); track count.id) {
+          <button class="row task" type="button" (click)="showCount(count)" [disabled]="pending()" [class.selected]="count.id === detail()?.count?.id">
+            <span><strong>{{ periodLabel(count.period) }}</strong><small>До {{ dueLabel(count) }}{{ count.assignee_name ? ' · ' + count.assignee_name : '' }}</small></span>
+            <span><b [class.overdue]="isOverdue(count)">{{ isOverdue(count) ? 'Просрочено' : 'Открыто' }}</b><small>{{ count.checked_count }} / {{ count.item_count }}</small></span>
+          </button>
+        } @empty { <p class="muted">Открытых заданий нет.</p> }
+        @if (history().length) {
+          <details class="history">
+            <summary>История инвентаризаций</summary>
+            @for (count of history(); track count.id) {
+              <button class="row" type="button" (click)="showCount(count)" [disabled]="pending()" [class.selected]="count.id === detail()?.count?.id">
+                <span>{{ periodLabel(count.period) }}</span><small>{{ count.checked_count }} / {{ count.item_count }}</small>
+              </button>
+            }
+          </details>
+        }
+      </section>
+      @if (data.canManageSchedule) {
+        <section class="inventory-card">
+          <h3>Ежемесячное расписание</h3>
+          <form (ngSubmit)="saveSchedule()">
+            <label>Ответственный
+              <select [(ngModel)]="assigneeId" name="assignee" required>
+                <option value="">Выберите сотрудника</option>
+                @for (assignee of data.assignees; track assignee.id) { <option [value]="assignee.id">{{ assignee.display_name }}</option> }
+              </select>
+            </label>
+            <div class="schedule-times">
+              <label>День выдачи <input type="number" name="startDay" [(ngModel)]="startDay" min="1" [max]="dayLimit" required /></label>
+              <label>Срок до дня <input type="number" name="dueDay" [(ngModel)]="dueDay" [min]="startDay" [max]="dayLimit" required /></label>
+              <label>Час напоминания <input type="number" name="hour" [(ngModel)]="reminderHour" min="0" max="23" required /></label>
+            </div>
+            <p class="muted">Время локации. Если выбранного числа нет в месяце, берём последний день.</p>
+            <label class="checkbox"><input name="enabled" type="checkbox" [(ngModel)]="enabled" /> Создавать задания ежемесячно</label>
+            <button [disabled]="pending() || !assigneeId || dueDay < startDay">Сохранить расписание</button>
+          </form>
+        </section>
+      }
+    </div>
+
+    @if (detail(); as current) {
+      <section class="inventory-card detail">
+        <div class="detail-heading">
+          <div><h3>Инвентаризация · {{ periodLabel(current.count.period) }}</h3>
+            <p>{{ progress() }} из {{ current.entries.length }} учтены · {{ current.count.completed_at ? 'Завершена' : 'Срок до ' + dueLabel(current.count) }}</p></div>
+          <button type="button" class="secondary" (click)="detail.set(null)" [disabled]="pending()">Свернуть</button>
+        </div>
+        @if (!current.count.completed_at) {
+          <app-qr-scanner [continuous]="true" (scanned)="scanCount(current.count, $event)" />
+        }
+        @for (zone of groups(); track zone.id) {
+          <div class="zone-group">
+            <h4>{{ zone.name }}</h4>
+            @for (place of zone.places; track place.name) {
+              <div class="place">
+                <h5>{{ place.name }}</h5>
+                @for (entry of place.items; track entry.asset_id) {
+              <div class="entry">
+                <div>
+                  <strong>{{ entry.item_name }} <small>· {{ entry.asset_id.slice(0, 8) }}</small></strong>
+                  <small [class.overdue]="entry.status === 'MISSING'">{{ entryLabel(entry.status) }}{{ entry.method === 'QR' ? ' · QR' : entry.method === 'MANUAL' ? ' · вручную' : '' }}</small>
+                  @if (entry.status === 'MOVED') { <small>Найдено здесь · {{ entry.actual_storage }}</small> }
+                  @if (entry.note) { <small>{{ entry.note }}</small> }
+                  @if (current.count.completed_at && entry.checked_by_name) { <small>Проверил · {{ entry.checked_by_name }}</small> }
+                </div>
+                @if (!current.count.completed_at) { <button type="button" class="secondary" (click)="openEntry(entry)" [disabled]="pending()">Уточнить</button> }
+              </div>
+              @if (editEntry?.asset_id === entry.asset_id) {
+                <form class="edit-entry" (ngSubmit)="saveEntry(current.count)">
+                  <label>Результат
+                    <select name="status" [(ngModel)]="editStatus">
+                      <option value="FOUND">Найден</option><option value="MOVED">Найден в другом месте</option><option value="MISSING">Отсутствует</option>
+                    </select>
+                  </label>
+                  @if (editStatus === 'MOVED') { <label>Фактическое место<input name="actual" [(ngModel)]="actualStorage" maxlength="250" required /></label> }
+                  <label>{{ entry.method !== 'QR' && editStatus !== 'MISSING' ? 'Причина ручной отметки' : 'Комментарий' }}
+                    <input name="reason" [(ngModel)]="reason" maxlength="500" />
+                  </label>
+                  <div class="inline-actions"><button [disabled]="pending()">Сохранить</button><button type="button" class="secondary" (click)="editEntry = null">Отмена</button></div>
+                </form>
+              }
+                }
+              </div>
+            }
+          </div>
+        } @empty { <p class="muted">{{ zoneId() ? 'В выбранной зоне нет предметов для этой проверки.' : 'В этом задании нет зарегистрированных предметов.' }}</p> }
+        @if (!current.count.completed_at) {
+          <button type="button" (click)="closeCount(current.count)" [disabled]="pending() || progress() !== current.entries.length">Завершить инвентаризацию</button>
+        }
+      </section>
+    }
+
+    <section class="inventory-card">
+      <h3>Оборудование</h3>
+      @if (data.canManageAssets) {
+        <form class="asset-form" (ngSubmit)="createAsset()">
+          <label>Позиция инвентаря
+            <select name="item" [(ngModel)]="itemId" required>
+              <option value="">Выберите позицию</option>
+              @for (item of items(); track item.id) { <option [value]="item.id">{{ item.name }} · {{ item.category }}</option> }
+            </select>
+          </label>
+          <label>Зона предмета
+            <select aria-label="Зона предмета" name="zone" [(ngModel)]="assetZoneId" [disabled]="!!zonesError()">
+              <option value="">Без зоны</option>
+              @for (zone of zones(); track zone.id) { <option [value]="zone.id">{{ zone.name }}</option> }
+            </select>
+          </label>
+          <label>Ожидаемое место хранения<input name="storage" [(ngModel)]="expectedStorage" placeholder="Шкаф 2 → полка 3" maxlength="250" required /></label>
+          <button [disabled]="pending() || !itemId || !expectedStorage.trim()">Добавить предмет</button>
+        </form>
+        @if (!items().length) { <p class="muted">Сначала создайте позицию на вкладке «Остатки».</p> }
+      }
+      <div class="assets">
+        @for (zone of assetGroups(); track zone.id) {
+          <div class="zone-group">
+            <h4>{{ zone.name }}</h4>
+            @for (place of zone.places; track place.name) {
+              <div class="place">
+                <h5>{{ place.name }}</h5>
+                @for (item of place.items; track item.id) {
+                  <button type="button" class="row" (click)="selectAsset(item.id)" [class.selected]="item.id === assetId()">
+                    <strong>{{ item.item_name }} · {{ item.id.slice(0, 8) }}</strong>
+                    <small>{{ item.check_id ? verdictLabel(item.verdict) : item.label_scanned_at ? 'Ожидает фото' : 'Ожидает QR' }}</small>
+                  </button>
+                }
+              </div>
+            }
+          </div>
+        } @empty { <p class="muted">{{ zoneId() ? 'В выбранной зоне пока нет предметов с QR-кодом.' : 'Для этой локации пока нет единиц с QR-кодом.' }}</p> }
+      </div>
+      @if (asset(); as selected) {
+        <div class="asset-detail">
+          <h4>{{ selected.item_name }} · {{ selected.id.slice(0, 8) }}</h4>
+          @if (selected.explanation) { <p><strong>{{ verdictLabel(selected.verdict) }}</strong> · {{ selected.explanation }}</p> }
+          @if (data.canManageAssets && selected.qr_code) {
+            <form class="inline-actions align-end" (ngSubmit)="saveStorage(selected)">
+              <label>Зона хранения
+                <select name="editedZone" [(ngModel)]="editedZoneId" [disabled]="!!zonesError()">
+                  <option value="">Без зоны</option>
+                  @for (zone of zones(); track zone.id) { <option [value]="zone.id">{{ zone.name }}</option> }
+                </select>
+              </label>
+              <label>Ожидаемое место хранения<input name="editedStorage" [(ngModel)]="editedStorage" maxlength="250" required /></label>
+              <button class="secondary" [disabled]="pending() || !editedStorage.trim() || (editedStorage.trim() === selected.expected_storage && editedZoneId === (selected.zone_id || ''))">Сохранить место</button>
+            </form>
+            <div class="inline-actions">
+              <button type="button" (click)="printLabel(selected)" [disabled]="pending()">Этикетка PDF</button>
+              <button type="button" class="secondary" (click)="reissue(selected)" [disabled]="pending()">Перевыпустить QR</button>
+              @if (data.canManageSchedule) { <button type="button" class="secondary" (click)="retire(selected)" [disabled]="pending()">Снять с учёта</button> }
+            </div>
+            @if (!selected.label_scanned_at) {
+              <p>Распечатайте этикетку, приклейте её к предмету и отсканируйте.</p>
+              <app-qr-scanner (scanned)="scanLabel(selected, $event)" />
+            } @else if (!selected.check_id || selected.verdict) {
+              <label class="photo-label">
+                {{ selected.check_id ? 'Отправить новое фото' : 'Сфотографировать предмет с этикеткой' }}
+                <input type="file" accept="image/*" capture="environment" (change)="uploadPhoto(selected, $event)" [disabled]="pending()" />
+              </label>
+            } @else {
+              <p class="muted">Фото сохранено и ожидает проверки агентом.</p>
+            }
+          }
+          <button type="button" class="secondary" (click)="loadChecks(selected)" [disabled]="pending()">
+            {{ selectedChecks() ? 'Скрыть историю фото' : 'История фото' }}
+          </button>
+          @if (selectedChecks(); as checks) {
+            @for (check of checks; track check.id) {
+              <div class="entry"><div><strong>{{ verdictLabel(check.verdict) }}</strong>@if (check.explanation) { <small>{{ check.explanation }}</small> }</div>
+                <button type="button" class="secondary" (click)="viewEvidence(selected, check)" [disabled]="pending()">Открыть фото</button></div>
+            } @empty { <p class="muted">Фотографии ещё не добавляли.</p> }
+            @if (evidenceUrl()) { <img class="evidence" [src]="evidenceUrl()" alt="Фото оборудования для проверки" /> }
+          }
+        </div>
+      }
+    </section>
+  }
+</div>

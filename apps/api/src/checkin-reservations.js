@@ -42,7 +42,7 @@ export async function findPaginatedCheckinRecord(fetchPage, matches) {
     const found = rows.find(matches);
     if (found) return found;
     if (!rows.length) return null;
-    const pageKey = JSON.stringify(rows.map(row => row.id));
+    const pageKey = JSON.stringify(rows.map(row => row?.id ?? null));
     if (seenPages.has(pageKey)) throw new Error("Time to Grow pagination did not advance");
     seenPages.add(pageKey);
     const pagination = payload.pagination;

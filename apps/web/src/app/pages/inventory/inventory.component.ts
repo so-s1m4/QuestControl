@@ -1,10 +1,12 @@
-import { Component, computed, inject, signal } from "@angular/core";
+import { Component, computed, effect, inject, signal } from "@angular/core";
+import { toSignal } from "@angular/core/rxjs-interop";
 import { HttpClient } from "@angular/common/http";
 import { FormsModule } from "@angular/forms";
-import { RouterLink } from "@angular/router";
+import { ActivatedRoute, RouterLink } from "@angular/router";
+import { LocationScopeService } from "../../core/location-scope.service";
 import { buildInventoryPdf, type InventoryPdfItem } from "./inventory-pdf";
+import { ElectronicsInventoryComponent } from "./electronics-inventory.component";
 
-type Location = { id: string; name: string };
 type Game={id:string;name:string;location_id:string};
 type InventoryItem = {
   id: string;
@@ -42,7 +44,7 @@ type InventoryHistoryItem = {
 @Component({
   selector: "app-inventory",
   standalone: true,
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule, RouterLink, ElectronicsInventoryComponent],
   template: `
     <main>
       <aside>
@@ -57,9 +59,17 @@ type InventoryHistoryItem = {
 
       <section>
         <header>
-          <div><h2>Инвентарь</h2><p>Магниты, расходники и минимальные остатки</p></div>
-          <button type="button" (click)="formOpen.set(!formOpen())">{{ formOpen() ? "Закрыть" : "+ Добавить позицию" }}</button>
+          <div><h2>Инвентарь</h2><p>{{ electronicsOpen() ? 'Учёт оборудования по QR-кодам' : 'Магниты, расходники и минимальные остатки' }}</p></div>
+          @if (!electronicsOpen()) { <button type="button" (click)="formOpen.set(!formOpen())">{{ formOpen() ? "Закрыть" : "+ Добавить позицию" }}</button> }
         </header>
+
+        <div class="inventory-view" aria-label="Разделы инвентаря">
+          <button type="button" [class.secondary]="electronicsOpen()" [attr.aria-pressed]="!electronicsOpen()" (click)="electronicsOpen.set(false)">Остатки</button>
+          <button type="button" [class.secondary]="!electronicsOpen()" [attr.aria-pressed]="electronicsOpen()" (click)="electronicsOpen.set(true)">Электроника</button>
+        </div>
+        @if (electronicsOpen()) {
+          <app-electronics-inventory [locations]="locations()" [requestedLocationId]="locationId()" [requestedZoneId]="requestedZoneId()" (locationSelected)="changeLocation($event)" />
+        } @else {
 
         <div class="toolbar">
           <label class="club-filter">Клуб
@@ -180,10 +190,12 @@ type InventoryHistoryItem = {
             </section>
           </div>
         }
+        }
       </section>
     </main>
   `,
   styles: [`
+    .inventory-view{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
     .toolbar{display:flex;align-items:end;gap:9px;margin:18px 0 0;padding:14px;border:1px solid #e4e7ec;border-radius:16px;background:#fff;box-shadow:0 5px 20px #18213a07;flex-wrap:wrap}.toolbar label{width:min(260px,100%);color:#667085;font-size:10px;font-weight:800}.toolbar .search-filter{flex:1 1 260px}.toolbar .club-filter,.toolbar .category-filter{flex:0 1 190px}.toolbar input,.toolbar select{margin-top:5px;background:#f9fafb}.secondary{border:1px solid #d7dce5;background:#fff;box-shadow:none;color:#344054}.clear-filters{border:0;background:transparent;box-shadow:none;color:#667085;padding-inline:8px}.clear-filters:hover{box-shadow:none;color:#344054}.export{background:#101828}
     .new-item{grid-template-columns:repeat(3,minmax(0,1fr))!important}.form-heading{grid-column:1/-1;display:grid;gap:4px}.form-heading b{font-size:18px}.form-heading span{color:var(--muted);font-size:12px}.notes{grid-column:span 2}.save{min-height:42px;align-self:end}
     .summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px;margin:16px 0 24px}.summary article{display:flex;align-items:center;gap:12px;padding:15px 17px;border:1px solid var(--line);border-radius:14px;background:#fff}.summary article>i{display:grid;width:36px;height:36px;flex:none;place-items:center;border-radius:10px;background:#eef0ff;color:#565ed9;font-style:normal;font-weight:900}.summary span{display:block;color:var(--muted);font-size:10px}.summary b{display:block;margin-top:3px;font-size:23px}.summary .warning{border-color:#f4c7a4;background:#fffaf5}.summary .warning>i{background:#fff0e3;color:#c04f18}.summary .warning b{color:#c04f18}
@@ -199,9 +211,15 @@ type InventoryHistoryItem = {
 })
 export class InventoryComponent {
   private http = inject(HttpClient);
-  locations = signal<Location[]>([]);
+  private route = inject(ActivatedRoute);
+  private scope = inject(LocationScopeService);
+  private queryParams = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
+  private stockGeneration = 0;
+  electronicsOpen = signal(Boolean(this.queryParams().get("locationId")));
+  locations = this.scope.locations;
+  locationId = this.scope.locationId;
+  requestedZoneId = computed(() => this.queryParams().get("zoneId") || "");
   items = signal<InventoryItem[]>([]);
-  locationId = signal("");
   search = signal("");
   categoryFilter = signal("");
   formOpen = signal(false);
@@ -246,12 +264,18 @@ export class InventoryComponent {
   magnetQuantity = computed(() => this.displayNumber(this.filteredItems().filter((item) => /магнит/i.test(item.category)).reduce((total, item) => total + this.number(item.quantity), 0)));
 
   constructor() {
-    this.http.get<Location[]>("/api/locations").subscribe({
-      next: (locations) => { this.locations.set(locations); if (locations.length === 1) this.draft.locationId = locations[0].id; },
-      error: () => this.error.set("Не удалось загрузить список клубов."),
+    effect(() => {
+      if (this.requestedZoneId()) this.electronicsOpen.set(true);
+    });
+    effect(() => {
+      if (!this.scope.ready()) return;
+      this.draft.locationId = this.locationId();
+      this.items.set([]);
+      this.menuItem.set(null);
+      this.historyItemId.set("");
+      this.load();
     });
     this.http.get<Game[]>("/api/games").subscribe({next:games=>this.games.set(games)});
-    this.load();
   }
 
   number(value: number | string) { return Number(value) || 0; }
@@ -277,18 +301,17 @@ export class InventoryComponent {
   }
 
   changeLocation(value: string) {
-    this.locationId.set(value);
-    if (value) this.draft.locationId = value;
-    this.load();
+    this.scope.select(value);
   }
 
   load() {
+    const generation = ++this.stockGeneration;
     this.loading.set(true);
     this.error.set("");
     const query = this.locationId() ? `?locationId=${encodeURIComponent(this.locationId())}` : "";
     this.http.get<InventoryItem[]>(`/api/inventory${query}`).subscribe({
-      next: (items) => { this.items.set(items); this.loading.set(false); },
-      error: () => { this.loading.set(false); this.error.set("Не удалось загрузить инвентарь."); },
+      next: (items) => { if (generation === this.stockGeneration) { this.items.set(items); this.loading.set(false); } },
+      error: () => { if (generation === this.stockGeneration) { this.loading.set(false); this.error.set("Не удалось загрузить инвентарь."); } },
     });
   }
 

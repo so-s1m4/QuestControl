@@ -1,3 +1,4 @@
+import { LocationScopeService } from "../../core/location-scope.service";
 import { Component, inject, signal } from "@angular/core";
 import { DatePipe } from "@angular/common";
 import { FormsModule } from "@angular/forms";
@@ -90,7 +91,7 @@ type VrStatus = {
         <p class="error">{{ error() }}</p>
       }
       <div class="location-groups">
-        @for (l of locations(); track l.id) {
+        @for (l of visibleLocations(); track l.id) {
           <div class="location-group">
             <div class="location-title">
               <h3>{{ l.name }}</h3>
@@ -389,6 +390,7 @@ type VrStatus = {
 })
 export class RoomsComponent {
   private http = inject(HttpClient);
+  readonly scope = inject(LocationScopeService);
   rooms = signal<Room[]>([]);
   games = signal<Game[]>([]);
   devices = signal<Device[]>([]);
@@ -415,7 +417,7 @@ export class RoomsComponent {
     this.http.get<Location[]>("/api/locations").subscribe({
       next: (l) => {
         this.locations.set(l);
-        if (!this.draft.locationId && l[0]) this.draft.locationId = l[0].id;
+        if (!this.draft.locationId && l[0]) this.draft.locationId = this.scope.locationId() || l[0].id;
       },
     });
     this.http.get<VrStatus>("/api/vr/sankt-poelten/status").subscribe({
@@ -427,6 +429,7 @@ export class RoomsComponent {
     if (this.showForm()) {
       this.resetForm();
     } else {
+      this.draft.locationId = this.scope.locationId() || this.draft.locationId;
       this.showForm.set(true);
     }
   }
@@ -512,10 +515,14 @@ export class RoomsComponent {
     this.editingId.set(null);
     this.draft = {
       name: "",
-      locationId: this.locations()[0]?.id || "",
+      locationId: this.scope.locationId() || this.locations()[0]?.id || "",
       kind: "REAL",
       capacity: 4,
     };
+  }
+  visibleLocations() {
+    const locationId = this.scope.locationId();
+    return locationId ? this.locations().filter(location => location.id === locationId) : this.locations();
   }
   roomsForLocation(id: string) {
     return this.rooms().filter((room) => room.location_id === id);

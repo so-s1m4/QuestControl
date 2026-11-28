@@ -21,7 +21,7 @@ services:
       dockerfile: apps/api/Dockerfile
     env_file: .env
     environment:
-      AI_SERVICE_URL: http://ai-service:8088
+      DOCUMENT_RUNNER_URL: http://document-runner:8080
       GO2RTC_BASE_URL: http://host.docker.internal:1984
     volumes:
       - ./infra/postgres/migrations:/app/migrations:ro
@@ -44,50 +44,6 @@ services:
       - ./infra/postgres/migrations:/app/migrations:ro
     restart: "no"
     profiles: [tools, migrate]
-  ai-service:
-    build: ./apps/ai-service
-    env_file: .env
-    environment:
-      PORT: 8088
-      YOLO_MODEL: /app/models/yolo11n.pt
-      PERSON_CONFIDENCE_THRESHOLD: ${PERSON_CONFIDENCE_THRESHOLD:-0.85}
-      HEADSET_MODEL: ${HEADSET_MODEL:-/app/models/current/vr_headset_yolo.pt}
-      HEADSET_MODEL_METADATA: ${HEADSET_MODEL_METADATA:-/app/models/current/model_metadata.json}
-      VLM_MODEL: moondream2
-      VLM_ENDPOINT: ${VLM_ENDPOINT:-http://vlm:11434}
-      API_INTERNAL_URL: http://api:3000
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
-      TUYA_AI_HLS_FALLBACK: ${TUYA_AI_HLS_FALLBACK:-true}
-      TUYA_AI_STREAM_TYPE: ${TUYA_AI_STREAM_TYPE:-2}
-    volumes:
-      - ai_data:/app/data
-      - ai_dataset:/app/dataset
-      - ai_models:/app/models
-    networks: [default]
-    restart: unless-stopped
-  vlm:
-    image: ollama/ollama:latest
-    container_name: quest-vlm
-    volumes:
-      - ollama_data:/root/.ollama
-    environment:
-      - OLLAMA_KEEP_ALIVE=24h
-    restart: unless-stopped
-  vlm-init:
-    image: curlimages/curl:latest
-    depends_on:
-      - vlm
-    restart: "no"
-    command: >
-      sh -c "
-        echo 'Waiting for Ollama to become ready...';
-        until curl -s http://vlm:11434/api/tags > /dev/null; do
-          sleep 2;
-        done;
-        echo 'Pulling Moondream VLM model...';
-        curl -X POST http://vlm:11434/api/pull -d '{\"name\": \"moondream\"}';
-        echo 'Moondream model pull completed.';
-      "
   document-runner:
     build: ./apps/document-runner
     read_only: true
@@ -118,7 +74,7 @@ services:
     depends_on: [api, web]
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
-volumes: { postgres_data: {}, redis_data: {}, ollama_data: {}, ai_data: {}, ai_dataset: {}, ai_models: {} }
+volumes: { postgres_data: {}, redis_data: {} }
 networks:
   document-sandbox:
     internal: true
