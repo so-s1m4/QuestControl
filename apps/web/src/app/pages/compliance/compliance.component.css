@@ -46,6 +46,30 @@ fieldset { min-width: 0; border: 1px solid var(--line, #d8e0eb); border-radius: 
 .report-actions { margin-top: 14px; }
 .report-actions label { min-width: min(220px, 100%); }
 .text-button { background: transparent; color: inherit; text-decoration: underline; }
+.requirement-dialog {
+  position: fixed;
+  inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  width: min(780px, calc(100% - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  max-height: calc(100vh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line, #d8e0eb);
+  border-radius: 16px;
+  background: var(--card, #fff);
+  color: inherit;
+  box-shadow: 0 20px 72px #0006;
+}
+.requirement-dialog::backdrop { background: #0b101ab3; }
+.requirement-editor { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: inherit; }
+.requirement-editor-header, .requirement-editor-actions { padding: 12px 16px; }
+.requirement-editor-header { border-bottom: 1px solid var(--line, #d8e0eb); }
+.requirement-editor-header h2 { margin: 0; font-size: 19px; }
+.requirement-editor-header .feedback { margin: 8px 0 0; overflow-wrap: anywhere; }
+.close-editor { min-width: 44px; min-height: 44px; font-size: 22px; }
+.requirement-editor-fields { padding: 16px; overflow: auto; overscroll-behavior: contain; }
+.requirement-editor-actions { justify-content: flex-end; border-top: 1px solid var(--line, #d8e0eb); }
+.requirement-editor-actions button { min-height: 44px; }
 :host-context(.dark-theme) .compliance { --card: #171b24; --field: #11151d; --ink: #e7ecf6; --muted: #b1bdd4; --line: #343c4d; }
 @media (max-width: 760px) {
   .compliance { padding: 20px 12px calc(100px + env(safe-area-inset-bottom, 0px)); }

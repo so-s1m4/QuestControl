@@ -30,7 +30,7 @@
         <button type="button" class="secondary" (click)="loadZones()">Обновить зоны</button>
       </div>
     }
-    @if (error()) { <p class="feedback error" role="alert">{{ error() }}</p> }
+    @if (error() && !edited()) { <p class="feedback error" role="alert">{{ error() }}</p> }
     @if (notice()) { <p class="feedback" role="status">{{ notice() }}</p> }
     @if (loading()) { <p role="status">Обновляем аудит…</p> }
   }
@@ -263,7 +263,7 @@
                   {{ draft.title }}</label>
                 @if (draft.sourceReference) { <span class="meta">{{ draft.sourceReference }}</span> }
                 <span class="meta">{{ zoneName(draft) }}</span>
-                <button type="button" class="text-button" (click)="tab = 'requirements'; editRequirement(draft)">Сверить и изменить</button>
+                <button type="button" class="text-button" (click)="editRequirement(draft)">Сверить и изменить</button>
               </div>
             }
             @if (getDrafts(version.id).length) {
@@ -293,10 +293,20 @@
         }
       } @empty { <p>Здесь ещё нет требований.</p> }
     </section>
+  }
+  <dialog #requirementDialog class="requirement-dialog" aria-labelledby="requirement-editor-title"
+    (cancel)="closeRequirementEditor($event)">
     @if (edited(); as form) {
-      <section class="panel">
-        <h2>{{ form.id ? 'Редактирование требования' : 'Новое требование' }}</h2>
-        <form class="form-grid" (ngSubmit)="saveRequirement(form)">
+      <form class="requirement-editor" (ngSubmit)="saveRequirement(form)">
+        <header class="requirement-editor-header">
+          <div class="heading">
+            <h2 id="requirement-editor-title">{{ form.id ? 'Редактирование требования' : 'Новое требование' }}</h2>
+            <button type="button" class="secondary close-editor" aria-label="Закрыть редактор" autofocus
+              [disabled]="busy()" (click)="closeRequirementEditor()">×</button>
+          </div>
+          @if (error()) { <p class="feedback error" role="alert">{{ error() }}</p> }
+        </header>
+        <div class="form-grid requirement-editor-fields">
           <label>Название<input name="title" [(ngModel)]="form.title" required></label>
           <label>Зона требования<select name="requirementZone" aria-label="Зона требования" [ngModel]="form.zoneId ?? null" (ngModelChange)="form.zoneId = $event">
             <option [ngValue]="null">Вся локация</option>
@@ -358,14 +368,14 @@
           <label>Статус<select name="status" [(ngModel)]="form.status" [disabled]="!!form.versionId && form.status === 'DRAFT'">
             <option value="DRAFT">Черновик</option><option value="ACTIVE">Действует</option><option value="RETIRED">Архив</option>
           </select></label>
-          <div class="actions wide">
-            <button [disabled]="busy()">Сохранить</button>
-            <button type="button" class="secondary" (click)="edited.set(null)">Отмена</button>
-          </div>
-        </form>
-      </section>
+        </div>
+        <footer class="actions requirement-editor-actions">
+          <button type="button" class="secondary" [disabled]="busy()" (click)="closeRequirementEditor()">Отмена</button>
+          <button [disabled]="busy()">Сохранить</button>
+        </footer>
+      </form>
     }
-  }
+  </dialog>
   @if (manager && tab === 'settings') {
     <section class="panel" aria-labelledby="audit-ai-models">
       <h2 id="audit-ai-models">Модели ИИ для аудита</h2>

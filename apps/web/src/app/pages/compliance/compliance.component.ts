@@ -1,6 +1,6 @@
 import { DatePipe } from "@angular/common";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
-import { Component, computed, DestroyRef, effect, inject, signal, untracked } from "@angular/core";
+import { afterRenderEffect, Component, computed, DestroyRef, ElementRef, effect, inject, signal, untracked, viewChild } from "@angular/core";
 import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { FormsModule } from "@angular/forms";
 import { ActivatedRoute, Router } from "@angular/router";
@@ -181,6 +181,7 @@ export class ComplianceComponent {
   readonly phoneLinked = signal(false);
   private readonly capturedEvidence = signal<{ checkId: string; items: CaptureItem[] } | null>(null);
   readonly edited = signal<Requirement | null>(null);
+  private readonly requirementDialog = viewChild<ElementRef<HTMLDialogElement>>("requirementDialog");
   readonly manager = this.user?.role === "OWNER" || this.user?.role === "ADMIN";
   readonly reportRecipients = computed(() => this.assignees().filter(person => person.role === "OWNER" || person.role === "ADMIN"));
   readonly reportLabels = reportLabels;
@@ -213,6 +214,13 @@ export class ComplianceComponent {
   private focusedCheck = this.route.snapshot.queryParamMap.get("check");
 
   constructor() {
+    afterRenderEffect(() => {
+      const dialog = this.requirementDialog()?.nativeElement;
+      const editing = this.edited();
+      if (!dialog) return;
+      if (editing && !dialog.open) dialog.showModal();
+      if (!editing && dialog.open) dialog.close();
+    });
     this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe(params => {
       const zoneId = params.get("zoneId") || "";
       if (zoneId !== this.zoneId()) {
@@ -590,9 +598,17 @@ export class ComplianceComponent {
 
   editRequirement(requirement?: Requirement) {
     const form = requirement ?? { ...blankRequirement(), zoneId: this.selectedZoneForNewRequirement() };
+    this.error.set("");
     this.edited.set({ ...form, evidenceTypes: [...form.evidenceTypes] });
     this.reminderDays = (form.reminderOffsetsDays || []).join(", ");
     this.photoCriteria = (form.photoCriteria || []).join("\n");
+  }
+
+  closeRequirementEditor(event?: Event) {
+    event?.preventDefault();
+    if (this.busy()) return;
+    this.edited.set(null);
+    this.error.set("");
   }
 
   toggleEvidence(form: Requirement, type: EvidenceType) {
