@@ -44,6 +44,9 @@ services:
 
   api:
     image: ${REGISTRY_IMAGE_PREFIX}/quest-control-api:${IMAGE_TAG:-latest}
+    env_file:
+      - path: ${QUESTCONTROL_AI_ROUTER_ENV_FILE:-/data/questcontrol-inference/questcontrol.env}
+        required: false
     environment:
       NODE_ENV: production
       PORT: "3000"
@@ -82,8 +85,6 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
       DOCUMENT_RUNNER_URL: http://document-runner:8080
-      QUESTCONTROL_AI_ROUTER_URL: ${QUESTCONTROL_AI_ROUTER_URL:-}
-      QUESTCONTROL_AI_ROUTER_TOKEN: ${QUESTCONTROL_AI_ROUTER_TOKEN:-}
     extra_hosts:
       - host.docker.internal:host-gateway
     depends_on:
