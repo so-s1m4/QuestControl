@@ -4,7 +4,7 @@ import { FormsModule } from "@angular/forms";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { ActivatedRoute, Router, RouterLink } from "@angular/router";
 import QRCode from "qrcode";
-import { catchError, forkJoin, of, type Subscription } from "rxjs";
+import { catchError, forkJoin, map, of, type Subscription } from "rxjs";
 import { LocationScopeService } from "../../core/location-scope.service";
 
 type Booking = {
@@ -49,7 +49,7 @@ type Game = {
   location_id: string;
   location_external_id: string | null;
 };
-type ExternalBooking = {
+type ExternalBookingPayload = {
   id: string;
   rowKey?: string;
   incomplete?: boolean;
@@ -85,12 +85,18 @@ type ExternalBooking = {
   checkInErrors: CheckInError[];
   checkedInPlayers: CheckedInPlayer[];
   confirmed: boolean;
-  sourceType?: "TIME_TO_GROW" | "GENERIC";
-  sourceId?: string;
   sourceName?: string;
 };
+type ExternalBooking = ExternalBookingPayload & {
+  rowKey: string;
+  bookingKey: string;
+  clubId: string | null;
+  locationName: string;
+};
 type BookingSource = { id: string; locationExternalId: string };
-type ExternalCatalog = { sources: BookingSource[]; defaultId: string | null; error: string };
+type BookingFeed = { id: string; kind: "timeToGrow" | "generic"; locationId: string; locationName: string };
+type BookingPeriod = { date: string } | { from: string; to: string };
+type ExternalCatalog = { timeToGrow: { id: string }[]; sources: BookingSource[]; error: string };
 type SessionInventoryItem={id:string;name:string;category:string;unit:string;quantity:number;game_id:string|null;recommended:boolean};
 
 @Component({
@@ -112,7 +118,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       </nav>
     </aside>
     <section>
-      @if (externalClubId) {
+      @if (bookingFeeds().length) {
         <div class="mobile-booking-controls">
           <label>Дата<input type="date" [(ngModel)]="externalDate" (ngModelChange)="loadExternal()" /></label>
         </div>
@@ -142,11 +148,11 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           <button class="archive-close" type="button" aria-label="Закрыть импорт истории" (click)="closeArchiveImport()">×</button
           ><label>С<input type="date" [(ngModel)]="archiveFrom" /></label
           ><label>По<input type="date" [(ngModel)]="archiveTo" /></label
-          ><button [disabled]="archiveLoading() || !externalClubId || !!genericSourceId()" (click)="importArchive()">
+          ><button [disabled]="archiveLoading() || !archiveClubId()" (click)="importArchive()">
             {{
               archiveLoading() ? "Импортируем…" : "Импортировать период"
             }}</button
-          ><span>{{ archiveNotice() }}</span>
+          ><span>{{ archiveNotice() || (allLocations() ? 'Выберите локацию для импорта истории.' : '') }}</span>
         </div>
       }
       <div class="external-toolbar">
@@ -154,7 +160,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           <h3>Внешние бронирования</h3>
           <span>Подтверждённые бронирования</span>
         </div>
-        @if (externalClubId && viewMode() === "list") {
+        @if (bookingFeeds().length && viewMode() === "list") {
           <label
             >Дата<input
               type="date"
@@ -166,16 +172,17 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       @if (externalError()) {
         <p class="error">{{ externalError() }}</p>
       }
-      @if (locationRequired()) {
-        <p class="muted" role="status">Выберите рабочую локацию, чтобы увидеть внешние бронирования.</p>
-      } @else if (noSourceForLocation()) {
-        <p class="muted" role="status">Для выбранной локации нет доступного источника бронирований.</p>
-      } @else if (!externalClubId && externalLoading()) {
+      @if (catalogError()) {
+        <p class="error">{{ catalogError() }}</p>
+      }
+      @if (noBookingFeeds()) {
+        <p class="muted" role="status">{{ allLocations() ? 'Для доступных локаций нет источников бронирований.' : 'Для выбранной локации нет доступного источника бронирований.' }}</p>
+      } @else if (!bookingFeeds().length && externalLoading()) {
         <p class="muted" role="status">Загружаем бронирования…</p>
       }
-      @if (externalClubId && viewMode() === "calendar") {
-        @if (calendarError()) {
-          <p class="error">{{ calendarError() }}</p>
+      @if (bookingFeeds().length && viewMode() === "calendar") {
+        @for (message of calendarErrors(); track $index) {
+          <p class="error">{{ message }}</p>
         }
         <div class="calendar-card">
           <div class="calendar-head">
@@ -227,11 +234,12 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                   ><span class="day-bookings">
                     @for (
                       booking of day.bookings.slice(0, 3);
-                      track booking.rowKey || booking.id
+                      track booking.rowKey
                     ) {
                       <span class="mini-booking"
                         ><b>{{ booking.startsAt || "Без времени" }}</b>
                         {{ booking.customerName }}
+                        @if (allLocations()) { <small class="booking-location">{{ booking.locationName }}</small> }
                         @if (booking.incomplete) { <small>Неполные данные</small> }
                       </span
                       >
@@ -248,13 +256,13 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         @if (undatedCalendarBookings().length) {
           <h4 class="booking-group-title">Без даты</h4>
           <div class="schedule external">
-            @for (booking of undatedCalendarBookings(); track booking.rowKey || booking.id) {
+            @for (booking of undatedCalendarBookings(); track booking.rowKey) {
               <ng-container *ngTemplateOutlet="externalBookingCard; context: { $implicit: booking }"></ng-container>
             }
           </div>
         }
       }
-      @if (externalClubId && viewMode() === "list") {
+      @if (bookingFeeds().length && viewMode() === "list") {
         <div class="day-page-head">
           <button class="back-calendar" (click)="viewMode.set('calendar')">
             ← К календарю
@@ -271,20 +279,20 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         @if (externalLoading()) {
           <p class="muted">Загружаем расписание…</p>
         }
-        @if (externalLoadError()) {
-          <p class="error">{{ externalLoadError() }}</p>
+        @for (message of externalLoadErrors(); track $index) {
+          <p class="error">{{ message }}</p>
         }
         @for (group of dailyBookingGroups(); track group.title) {
           @if (group.bookings.length) {
             @if (group.title) { <h4 class="booking-group-title">{{ group.title }}</h4> }
             <div class="schedule external">
-              @for (booking of group.bookings; track booking.rowKey || booking.id) {
+              @for (booking of group.bookings; track booking.rowKey) {
                 <ng-container *ngTemplateOutlet="externalBookingCard; context: { $implicit: booking }"></ng-container>
               }
             </div>
           }
         }
-        @if (!externalBookings().length && !externalLoading() && !externalLoadError() && !externalError()) {
+        @if (!externalBookings().length && !externalLoading() && !externalLoadErrors().length && !catalogError() && !externalError()) {
           <div class="schedule external">
             <div class="empty">
               <b>На эту дату бронирований нет</b>
@@ -296,13 +304,13 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       <ng-template #externalBookingCard let-b>
             <article
               class="booking-card"
-              [class.open]="expandedExternalId() === (b.rowKey || b.id)"
+              [class.open]="expandedExternalId() === b.rowKey"
               role="button"
               tabindex="0"
-              [attr.aria-expanded]="expandedExternalId() === (b.rowKey || b.id)"
-              (click)="toggleExternalFromCard($event, b.rowKey || b.id)"
-              (keydown.enter)="toggleExternalFromCard($event, b.rowKey || b.id)"
-              (keydown.space)="toggleExternalFromCard($event, b.rowKey || b.id)"
+              [attr.aria-expanded]="expandedExternalId() === b.rowKey"
+              (click)="toggleExternalFromCard($event, b.rowKey)"
+              (keydown.enter)="toggleExternalFromCard($event, b.rowKey)"
+              (keydown.space)="toggleExternalFromCard($event, b.rowKey)"
             >
               <div class="date">
                 <b>{{ b.startsAt || "—" }}</b>
@@ -312,6 +320,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                 </span>
               </div>
               <div class="booking-main">
+                @if (allLocations()) { <small class="booking-location">{{ b.locationName }}</small> }
                 <strong>{{ b.customerName }}</strong
                 ><span
                   >{{ b.zoneName }} · {{ b.productName }} ·
@@ -326,12 +335,12 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
               </div>
               @if (!isGenericBooking(b)) {
                 <button class="confirmation" [class.confirmed]="b.confirmed"
-                  [disabled]="b.canConfirm === false || confirmingId() === b.id"
+                  [disabled]="b.canConfirm === false || confirmingId() === b.bookingKey"
                   [attr.title]="b.canConfirm === false ? 'Для подтверждения нужен идентификатор брони' : null"
                   (click)="toggleExternalConfirmation(b)">{{ b.confirmed ? "Подтверждено" : "Не подтверждено" }}</button>
               } @else { <span class="pill">{{ b.sourceName }}</span> }
               <span class="card-chevron" aria-hidden="true">⌄</span>
-              @if (expandedExternalId() === (b.rowKey || b.id)) {
+              @if (expandedExternalId() === b.rowKey) {
                 <div class="booking-details">
                   <section>
                     <h4>Контакты бронирования</h4>
@@ -422,7 +431,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                       <div class="control-group">
                         <span>Check-in гостей</span>
                         <button class="checkin-qr-button" (click)="openCheckInQr(b)">Показать QR-код</button>
-                        <button class="checkin-link-button" (click)="copyCheckInLink(b)">{{ copiedCheckinId() === b.id ? "Ссылка скопирована ✓" : "Скопировать ссылку" }}</button>
+                        <button class="checkin-link-button" (click)="copyCheckInLink(b)">{{ copiedCheckinId() === b.bookingKey ? "Ссылка скопирована ✓" : "Скопировать ссылку" }}</button>
                         <a class="control-link" [href]="checkInUrl(b)" target="_blank" rel="noopener">Открыть check-in ↗</a>
                       </div>
                       @if (b.players != null) {
@@ -430,12 +439,12 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                           <span>Больше гостей</span>
                           <p>В брони: {{ b.players }}. Укажите итоговое количество пришедших гостей.</p>
                           <label>Всего гостей
-                            <input type="number" [min]="b.players + 1" step="1" [(ngModel)]="extraGuestTotals[b.id]" [disabled]="extraGuestBusyId() === b.id" />
+                            <input type="number" [min]="b.players + 1" step="1" [(ngModel)]="extraGuestTotals[b.bookingKey]" [disabled]="extraGuestBusyId() === b.bookingKey" />
                           </label>
-                          <button class="extra-guests-button" type="button" (click)="authorizeExtraGuests(b)" [disabled]="extraGuestBusyId() === b.id">
-                            {{ extraGuestBusyId() === b.id ? "Разрешаем…" : "Разрешить check-in" }}
+                          <button class="extra-guests-button" type="button" (click)="authorizeExtraGuests(b)" [disabled]="extraGuestBusyId() === b.bookingKey">
+                            {{ extraGuestBusyId() === b.bookingKey ? "Разрешаем…" : "Разрешить check-in" }}
                           </button>
-                          @if (extraGuestMessage(b.id); as message) { <small [class.error-text]="extraGuestError(b.id)">{{ message }}</small> }
+                          @if (extraGuestMessage(b.bookingKey); as message) { <small [class.error-text]="extraGuestError(b.bookingKey)">{{ message }}</small> }
                         </div>
                       } @else {
                         <p class="muted">Для добавления гостей нужно знать их количество в брони.</p>
@@ -478,6 +487,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
               ><span>{{ b.starts_at | date: "dd MMM" }}</span>
             </div>
             <div class="booking-main">
+              @if (allLocations()) { <small class="booking-location">{{ locationNames().get(b.location_id) || 'Неизвестная локация' }}</small> }
               <strong>{{ b.customer_name }}</strong
               ><span
                 >{{ b.room_name }} · {{ b.players }} игроков ·
@@ -526,7 +536,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         <button class="qr-close" type="button" aria-label="Закрыть" (click)="closeCheckInQr()">×</button>
         <span class="qr-kicker">Персональный check-in</span>
         <h3 id="checkin-qr-title">{{ booking.customerName }}</h3>
-        <p>{{ booking.date || "Без даты" }} · {{ booking.startsAt || "Без времени" }} · {{ booking.productName }}</p>
+        <p>@if (allLocations()) { {{ booking.locationName }} · }{{ booking.date || "Без даты" }} · {{ booking.startsAt || "Без времени" }} · {{ booking.productName }}</p>
         <div class="qr-image-wrap">
           @if (qrLoading()) {
             <span>Создаём QR-код…</span>
@@ -536,7 +546,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         </div>
         <strong class="qr-hint">Наведите камеру телефона — откроется check-in только этой брони</strong>
         <div class="qr-actions">
-          <button type="button" (click)="copyCheckInLink(booking)">{{ copiedCheckinId() === booking.id ? "Ссылка скопирована ✓" : "Скопировать ссылку" }}</button>
+          <button type="button" (click)="copyCheckInLink(booking)">{{ copiedCheckinId() === booking.bookingKey ? "Ссылка скопирована ✓" : "Скопировать ссылку" }}</button>
           @if (checkInQrDataUrl()) {
             <a [href]="checkInQrDataUrl()" [download]="checkInQrFilename(booking)">Скачать PNG</a>
           }
@@ -545,7 +555,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
     </div>
   }
   @if(recordBooking();as booking){<div class="record-backdrop" (click)="closeSessionRecord()"><section class="record-dialog" role="dialog" aria-modal="true" aria-labelledby="record-title" (click)="$event.stopPropagation()">
-    <header><div><small>Завершённая сессия</small><h3 id="record-title">Записать игру</h3><p>{{booking.customerName}} · {{booking.date}}</p></div><button type="button" aria-label="Закрыть" (click)="closeSessionRecord()">×</button></header>
+    <header><div><small>Завершённая сессия</small><h3 id="record-title">Записать игру</h3><p>{{booking.customerName}} · @if (allLocations()) { {{ booking.locationName }} · }{{booking.date}}</p></div><button type="button" aria-label="Закрыть" (click)="closeSessionRecord()">×</button></header>
     <div class="record-form">
       <div class="game-picker"><div class="picker-title"><b>Какая игра?</b>@if(selectedGameName()){<span>✓ {{selectedGameName()}}</span>}</div><input type="search" [(ngModel)]="gameSearch" placeholder="Найти игру…"><div class="game-options">@for(game of filteredRecordGames(booking);track game.id){<button type="button" [class.selected]="recordDraft.gameId===game.id" (click)="selectRecordGame(game)">{{game.name}}</button>}@empty{<p>Игра не найдена</p>}</div></div>
       <label class="player-count">Игроков<input type="number" min="0" step="1" [(ngModel)]="recordDraft.playerCount"></label><label>Начало<input type="datetime-local" [(ngModel)]="recordDraft.startedAt"></label><label>Окончание<input type="datetime-local" [(ngModel)]="recordDraft.endedAt"></label><div class="record-duration"><span>Интервал записи · максимум 2 часа</span><b>{{recordDuration()}}</b></div>
@@ -1441,20 +1451,33 @@ export class BookingsComponent {
   private bookingsRequest?: Subscription;
   private calendarRequest?: Subscription;
   private externalRequest?: Subscription;
-  private externalScope: string | null = null;
+  private sessionInventoryRequest?: Subscription;
   private readonly catalog = signal<ExternalCatalog | null>(null);
   bookings = signal<Booking[]>([]);
   error = signal("");
-  private readonly sourceId = computed(() => {
+  readonly allLocations = computed(() => !this.scope.locationId());
+  readonly locationNames = computed(() => new Map(this.scope.locations().map(location => [location.id, location.name])));
+  readonly bookingFeeds = computed(() => {
     const catalog = this.catalog();
-    const externalId = this.scope.selectedLocation()?.external_id;
-    if (!catalog || !externalId) return "";
-    const sources = catalog.sources.filter(source => source.locationExternalId === externalId);
-    return sources.find(source => source.id === catalog.defaultId)?.id || sources[0]?.id || "";
+    if (!catalog || !this.scope.ready()) return [];
+    const locationId = this.scope.locationId();
+    const feeds: BookingFeed[] = [];
+    for (const location of this.scope.locations()) {
+      if (!location.external_id || (locationId && location.id !== locationId)) continue;
+      const club = catalog.timeToGrow.find(club => club.id === location.external_id);
+      const source = club || catalog.sources.find(source => source.locationExternalId === location.external_id);
+      if (source) feeds.push({
+        id: source.id, kind: club ? "timeToGrow" : "generic", locationId: location.id, locationName: location.name,
+      });
+    }
+    return feeds;
   });
-  readonly locationRequired = computed(() => this.scope.ready() && !this.scope.locationId());
-  readonly noSourceForLocation = computed(() => !!this.catalog() && !!this.scope.locationId() && !this.sourceId());
-  externalClubId = "";
+  readonly noBookingFeeds = computed(() => this.scope.ready() && !!this.catalog() && !this.bookingFeeds().length);
+  readonly catalogError = computed(() => this.allLocations() || this.noBookingFeeds() ? this.catalog()?.error || "" : "");
+  readonly archiveClubId = computed(() => {
+    const feed = this.bookingFeeds()[0];
+    return !this.allLocations() && feed?.kind === "timeToGrow" ? feed.id : null;
+  });
   externalBookings = signal<ExternalBooking[]>([]);
   dailyBookingGroups = computed(() => {
     const scheduled: ExternalBooking[] = [];
@@ -1473,7 +1496,7 @@ export class BookingsComponent {
   });
   externalLoading = signal(false);
   externalError = signal("");
-  externalLoadError = signal("");
+  externalLoadErrors = signal<string[]>([]);
   expandedExternalId = signal<string | null>(null);
   copiedCheckinId = signal<string | null>(null);
   qrBooking = signal<ExternalBooking | null>(null);
@@ -1509,7 +1532,7 @@ export class BookingsComponent {
   calendarBookings = signal<Record<string, ExternalBooking[]>>({});
   undatedCalendarBookings = signal<ExternalBooking[]>([]);
   calendarLoading = signal(false);
-  calendarError = signal("");
+  calendarErrors = signal<string[]>([]);
   weekDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
   constructor() {
     this.route.queryParamMap.subscribe((params) => this.showArchiveImport.set(params.get("history") === "1"));
@@ -1519,21 +1542,22 @@ export class BookingsComponent {
       untracked(() => this.load(locationId));
     });
     effect(() => {
-      const catalog = this.catalog();
-      if (!catalog || !this.scope.ready()) return;
-      const locationId = this.scope.locationId();
-      const sourceId = this.sourceId();
+      if (!this.catalog() || !this.scope.ready()) return;
+      const feeds = this.bookingFeeds();
       untracked(() => {
-        if (locationId === this.externalScope && sourceId === this.externalClubId) return;
-        this.externalScope = locationId;
-        this.switchSource(sourceId);
-        if (locationId && !sourceId) this.externalError.set(catalog.error);
+        this.externalError.set("");
+        this.expandedExternalId.set(null);
+        this.closeCheckInQr();
+        this.resetSessionRecord();
+        this.loadExternal(feeds);
+        this.loadCalendar(feeds);
       });
     });
     inject(DestroyRef).onDestroy(() => {
       this.bookingsRequest?.unsubscribe();
       this.calendarRequest?.unsubscribe();
       this.externalRequest?.unsubscribe();
+      this.sessionInventoryRequest?.unsubscribe();
     });
     this.loadExternalClubs();
     this.http
@@ -1566,32 +1590,21 @@ export class BookingsComponent {
   loadExternalClubs() {
     this.externalLoading.set(true);
     forkJoin({
-      grow: this.http.get<{ data: { id: string }[]; defaultClubId: string | null; error?: string }>("/api/time-to-grow/clubs")
+      grow: this.http.get<{ data: { id: string }[]; error?: string }>("/api/time-to-grow/clubs")
         .pipe(catchError((failure: HttpErrorResponse) => of({
-          data: [], defaultClubId: null,
+          data: [],
           error: failure.status === 503 ? "Интеграция Time to Grow ещё не настроена." : "Не удалось загрузить клубы Time to Grow.",
         }))),
-      sources: this.http.get<BookingSource[]>("/api/booking-sources").pipe(catchError(() => of([]))),
-    }).subscribe(({ grow, sources }) => {
+      generic: this.http.get<BookingSource[]>("/api/booking-sources").pipe(
+        map(sources => ({ sources, error: "" })),
+        catchError(() => of({ sources: [], error: "Не удалось загрузить список подключённых источников бронирований." })),
+      ),
+    }).subscribe(({ grow, generic }) => {
       this.catalog.set({
-        sources: [
-          ...grow.data.map(({ id }) => ({ id, locationExternalId: id })),
-          ...sources.map(({ id, locationExternalId }) => ({ id: `source:${id}`, locationExternalId })),
-        ],
-        defaultId: grow.defaultClubId,
-        error: grow.error || "",
+        timeToGrow: grow.data, sources: generic.sources,
+        error: [grow.error, generic.error].filter(Boolean).join(" "),
       });
     });
-  }
-  private switchSource(clubId: string) {
-    this.externalClubId = clubId;
-    this.externalError.set("");
-    this.expandedExternalId.set(null);
-    this.closeCheckInQr();
-    this.recordBooking.set(null);
-    this.sessionInventory.set([]);
-    this.loadExternal();
-    this.loadCalendar();
   }
   monthTitle() {
     return new Intl.DateTimeFormat("ru-RU", {
@@ -1658,77 +1671,97 @@ export class BookingsComponent {
     this.viewMode.set("list");
     this.loadExternal();
   }
-  loadCalendar() {
+  loadCalendar(feeds = this.bookingFeeds()) {
     this.calendarRequest?.unsubscribe();
-    this.calendarError.set("");
+    this.calendarErrors.set([]);
     this.calendarBookings.set({});
     this.undatedCalendarBookings.set([]);
-    if (!this.externalClubId) {
+    if (!feeds.length) {
       this.calendarLoading.set(false);
       return;
     }
     const month = this.calendarMonth(),
       days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
-    const from=this.localDate(new Date(month.getFullYear(),month.getMonth(),1));
-    const to=this.localDate(new Date(month.getFullYear(),month.getMonth(),days));
+    const from = this.localDate(new Date(month.getFullYear(), month.getMonth(), 1));
+    const to = this.localDate(new Date(month.getFullYear(), month.getMonth(), days));
     this.calendarLoading.set(true);
-    const sourceId=this.genericSourceId(),url=sourceId?`/api/booking-sources/${encodeURIComponent(sourceId)}/bookings?from=${from}&to=${to}`:`/api/time-to-grow/bookings?from=${from}&to=${to}&clubId=${encodeURIComponent(this.externalClubId)}`;
-    this.calendarRequest = this.http.get<{data:ExternalBooking[]}>(url).subscribe({
-      next: (response) => {
+    this.calendarRequest = this.requestFeedBookings(feeds, { from, to }, "Не удалось загрузить календарь бронирований.")
+      .subscribe(({ bookings, errors }) => {
         const byDate: Record<string, ExternalBooking[]> = {};
         const undated: ExternalBooking[] = [];
-        for (const booking of response.data) {
+        for (const booking of bookings) {
           if (booking.date) (byDate[booking.date] ??= []).push(booking);
           else undated.push(booking);
         }
         this.calendarBookings.set(byDate);
         this.undatedCalendarBookings.set(undated);
+        this.calendarErrors.set(errors);
         this.calendarLoading.set(false);
-      },
-      error: (failure) => {
-        this.calendarLoading.set(false);
-        this.calendarError.set(this.bookingLoadError(failure, "Не удалось загрузить календарь бронирований."));
-      },
-    });
-  }
-  loadExternal() {
-    this.externalRequest?.unsubscribe();
-    if (!this.externalDate || !this.externalClubId) {
-      this.externalBookings.set([]);
-      this.externalLoading.set(false);
-      this.externalLoadError.set("");
-      return;
-    }
-    this.expandedExternalId.set(null);
-    this.externalBookings.set([]);
-    this.externalLoading.set(true);
-    this.externalError.set("");
-    this.externalLoadError.set("");
-    const sourceId=this.genericSourceId(),url=sourceId?`/api/booking-sources/${encodeURIComponent(sourceId)}/bookings?date=${encodeURIComponent(this.externalDate)}`:`/api/time-to-grow/bookings?date=${encodeURIComponent(this.externalDate)}&clubId=${encodeURIComponent(this.externalClubId)}`;
-    this.externalRequest = this.http.get<{ data: ExternalBooking[] }>(url)
-      .subscribe({
-        next: (r) => {
-          this.externalBookings.set(r.data);
-          this.externalLoading.set(false);
-        },
-        error: (failure) => {
-          this.externalLoading.set(false);
-          this.externalLoadError.set(
-            this.bookingLoadError(failure, "Не удалось загрузить бронирования Time to Grow."),
-          );
-        },
       });
   }
-  private bookingLoadError(failure: HttpErrorResponse, fallback: string) {
-    if (failure.status === 503 && !this.genericSourceId()) return "Интеграция Time to Grow ещё не настроена.";
-    if (failure.error?.error === "TIME_TO_GROW_TIMEOUT") return "Time to Grow не ответил вовремя. Попробуйте ещё раз.";
-    if (failure.error?.upstreamStatus === 401 || failure.error?.upstreamStatus === 403) {
-      return "Time to Grow отклонил авторизацию. Проверьте настройки интеграции.";
+  loadExternal(feeds = this.bookingFeeds()) {
+    this.externalRequest?.unsubscribe();
+    this.expandedExternalId.set(null);
+    this.externalBookings.set([]);
+    this.externalLoadErrors.set([]);
+    if (!this.externalDate || !feeds.length) {
+      this.externalLoading.set(false);
+      return;
+    }
+    this.externalLoading.set(true);
+    this.externalError.set("");
+    this.externalRequest = this.requestFeedBookings(feeds, { date: this.externalDate }, "Не удалось загрузить бронирования.")
+      .subscribe(({ bookings, errors }) => {
+        this.externalBookings.set(bookings);
+        this.externalLoadErrors.set(errors);
+        this.externalLoading.set(false);
+      });
+  }
+  private requestFeedBookings(feeds: BookingFeed[], period: BookingPeriod, fallback: string) {
+    const showLocation = this.allLocations();
+    return forkJoin(feeds.map(feed => {
+      const clubId = feed.kind === "timeToGrow" ? feed.id : null;
+      const url = clubId
+        ? "/api/time-to-grow/bookings"
+        : `/api/booking-sources/${encodeURIComponent(feed.id)}/bookings`;
+      const params = new URLSearchParams(period);
+      if (clubId) params.set("clubId", clubId);
+      const key = `external:${feed.locationId}:${feed.kind}:${feed.id}`;
+      return this.http.get<{ data: ExternalBookingPayload[] }>(`${url}?${params}`).pipe(
+        map(({ data }) => ({
+          bookings: data.map((booking, index): ExternalBooking => {
+            const rowKey = `${key}:${booking.rowKey || `${booking.id}:${index}`}`;
+            return {
+              ...booking, rowKey, bookingKey: booking.id ? `${key}:${booking.id}` : rowKey,
+              clubId, locationName: feed.locationName,
+            };
+          }),
+          error: null,
+        })),
+        catchError((failure: HttpErrorResponse) => {
+          const message = this.bookingLoadError(failure, clubId, fallback);
+          return of({ bookings: [], error: showLocation ? `${feed.locationName}: ${message}` : message });
+        }),
+      );
+    })).pipe(map(results => {
+      const bookings = results.flatMap(result => result.bookings);
+      if (feeds.length > 1) {
+        bookings.sort((a, b) => (a.startsAt || "99:99").localeCompare(b.startsAt || "99:99"));
+      }
+      return { bookings, errors: results.flatMap(result => result.error ? [result.error] : []) };
+    }));
+  }
+  private bookingLoadError(failure: HttpErrorResponse, clubId: string | null, fallback: string) {
+    if (clubId) {
+      if (failure.status === 503) return "Интеграция Time to Grow ещё не настроена.";
+      if (failure.error?.error === "TIME_TO_GROW_TIMEOUT") return "Time to Grow не ответил вовремя. Попробуйте ещё раз.";
+      if (failure.error?.upstreamStatus === 401 || failure.error?.upstreamStatus === 403) {
+        return "Time to Grow отклонил авторизацию. Проверьте настройки интеграции.";
+      }
     }
     return fallback;
   }
-  genericSourceId(){return this.externalClubId.startsWith("source:")?this.externalClubId.slice(7):null;}
-  isGenericBooking(booking:ExternalBooking){return booking.sourceType==="GENERIC";}
+  isGenericBooking(booking: ExternalBooking) { return booking.clubId === null; }
   amountLabel(booking: ExternalBooking) {
     return booking.amountCents == null ? "Сумма неизвестна" : `${booking.amountCents / 100} ${booking.currency}`;
   }
@@ -1755,9 +1788,9 @@ export class BookingsComponent {
     const link = this.checkInUrl(booking);
     try {
       await navigator.clipboard.writeText(link);
-      this.copiedCheckinId.set(booking.id);
+      this.copiedCheckinId.set(booking.bookingKey);
       window.setTimeout(() => {
-        if (this.copiedCheckinId() === booking.id) this.copiedCheckinId.set(null);
+        if (this.copiedCheckinId() === booking.bookingKey) this.copiedCheckinId.set(null);
       }, 2500);
     } catch {
       this.externalError.set("Не удалось скопировать ссылку. Откройте её кнопкой ↗.");
@@ -1776,12 +1809,12 @@ export class BookingsComponent {
         errorCorrectionLevel: "H",
         color: { dark: "#101828", light: "#ffffff" },
       });
-      if (this.qrBooking()?.id === booking.id) this.checkInQrDataUrl.set(dataUrl);
+      if (this.qrBooking()?.bookingKey === booking.bookingKey) this.checkInQrDataUrl.set(dataUrl);
     } catch {
       this.externalError.set("Не удалось создать QR-код.");
       this.closeCheckInQr();
     } finally {
-      if (this.qrBooking()?.id === booking.id) this.qrLoading.set(false);
+      if (this.qrBooking()?.bookingKey === booking.bookingKey) this.qrLoading.set(false);
     }
   }
   closeCheckInQr() {
@@ -1795,7 +1828,7 @@ export class BookingsComponent {
   }
   checkInUrl(booking: ExternalBooking) {
     const url = new URL(booking.checkInPath, location.origin);
-    const authorization = this.extraGuestAuthorizations()[booking.id];
+    const authorization = this.extraGuestAuthorizations()[booking.bookingKey];
     if (authorization) url.searchParams.set("extraAuthorization", authorization);
     return url.toString();
   }
@@ -1803,23 +1836,23 @@ export class BookingsComponent {
   extraGuestError(bookingId: string) { return this.extraGuestMessages()[bookingId]?.error || false; }
   authorizeExtraGuests(booking: ExternalBooking) {
     if (!booking.checkInPath || booking.players == null) return;
-    const totalGuests = Number(this.extraGuestTotals[booking.id] ?? booking.players + 1);
+    const totalGuests = Number(this.extraGuestTotals[booking.bookingKey] ?? booking.players + 1);
     if (!Number.isInteger(totalGuests) || totalGuests <= booking.players) {
-      this.extraGuestMessages.update(messages => ({ ...messages, [booking.id]: { text: `Укажите целое число больше ${booking.players}.`, error: true } }));
+      this.extraGuestMessages.update(messages => ({ ...messages, [booking.bookingKey]: { text: `Укажите целое число больше ${booking.players}.`, error: true } }));
       return;
     }
-    this.extraGuestBusyId.set(booking.id);
-    this.extraGuestMessages.update(messages => ({ ...messages, [booking.id]: { text: "", error: false } }));
+    this.extraGuestBusyId.set(booking.bookingKey);
+    this.extraGuestMessages.update(messages => ({ ...messages, [booking.bookingKey]: { text: "", error: false } }));
     this.http.post<{ extraAuthorization: string; maxGuests: number }>(`/api${booking.checkInPath}/extra-guests`, { totalGuests }).subscribe({
       next: ({ extraAuthorization, maxGuests: approvedTotal }) => {
-        this.extraGuestTotals[booking.id] = approvedTotal;
-        this.extraGuestAuthorizations.update(authorizations => ({ ...authorizations, [booking.id]: extraAuthorization }));
-        this.extraGuestMessages.update(messages => ({ ...messages, [booking.id]: { text: `Разрешено до ${approvedTotal} гостей. QR-код и ссылка обновлены.`, error: false } }));
+        this.extraGuestTotals[booking.bookingKey] = approvedTotal;
+        this.extraGuestAuthorizations.update(authorizations => ({ ...authorizations, [booking.bookingKey]: extraAuthorization }));
+        this.extraGuestMessages.update(messages => ({ ...messages, [booking.bookingKey]: { text: `Разрешено до ${approvedTotal} гостей. QR-код и ссылка обновлены.`, error: false } }));
         this.extraGuestBusyId.set(null);
       },
       error: ({ error }) => {
         const text = error?.error === "LOCATION_FORBIDDEN" ? "У вас нет доступа к этому клубу." : "Не удалось выдать разрешение. Попробуйте ещё раз.";
-        this.extraGuestMessages.update(messages => ({ ...messages, [booking.id]: { text, error: true } }));
+        this.extraGuestMessages.update(messages => ({ ...messages, [booking.bookingKey]: { text, error: true } }));
         this.extraGuestBusyId.set(null);
       },
     });
@@ -1868,10 +1901,10 @@ export class BookingsComponent {
             ? "Отменена"
             : "Сессия";
   }
-  gamesForZone(zoneName: string) {
+  gamesForZone(booking: ExternalBooking) {
     return this.games().filter(
-      (game) => game.room_name.toLowerCase() === zoneName.toLowerCase()
-        && (!this.externalClubId || game.location_external_id === this.externalClubId),
+      (game) => game.room_name.toLowerCase() === booking.zoneName.toLowerCase()
+        && game.location_external_id === booking.clubId,
     );
   }
   openSessionRecord(booking:ExternalBooking){
@@ -1882,12 +1915,40 @@ export class BookingsComponent {
     const players=booking.checkedIn||booking.players||0;
     const total=(booking.amountCents??0)/100;
     const pricing=booking.pricing||{pricePerPerson:players?total/players:0,discountAmount:0,discountReason:"",promoCode:"",total};
-    this.recordBooking.set(booking);this.recordDraft={gameId:booking.gameId||this.gamesForZone(booking.zoneName).find(game=>game.name===booking.suggestedGameName)?.id||"",startedAt:this.localDateTime(recordingStart),endedAt:this.localDateTime(recordingEnd),playerCount:players,pricePerPerson:pricing.pricePerPerson,discountAmount:pricing.discountAmount,discountReason:pricing.discountReason,promoCode:pricing.promoCode};this.recordDeductions={};this.recordError.set("");this.gameSearch="";this.magnetEditorOpen.set(false);this.loadSessionInventory();
+    this.recordBooking.set(booking);this.recordDraft={gameId:booking.gameId||this.gamesForZone(booking).find(game=>game.name===booking.suggestedGameName)?.id||"",startedAt:this.localDateTime(recordingStart),endedAt:this.localDateTime(recordingEnd),playerCount:players,pricePerPerson:pricing.pricePerPerson,discountAmount:pricing.discountAmount,discountReason:pricing.discountReason,promoCode:pricing.promoCode};this.recordError.set("");this.gameSearch="";this.magnetEditorOpen.set(false);this.loadSessionInventory();
   }
-  closeSessionRecord(){if(!this.recordSaving()){this.recordBooking.set(null);this.sessionInventory.set([])}}
-  loadSessionInventory(){if(!this.recordBooking()||!this.externalClubId)return;const query=new URLSearchParams({clubId:this.externalClubId});if(this.recordDraft.gameId)query.set("gameId",this.recordDraft.gameId);this.http.get<SessionInventoryItem[]>(`/api/time-to-grow/session-record-options?${query}`).subscribe({next:items=>{this.sessionInventory.set(items);this.recordDeductions={};let remaining=this.recordDraft.playerCount;for(const item of items){if(remaining<=0)break;const quantity=Math.min(Number(item.quantity),remaining);if(quantity>0){this.recordDeductions[item.id]=quantity;remaining-=quantity}}},error:()=>this.recordError.set("Не удалось загрузить магниты со склада.")})}
+  closeSessionRecord() { if (!this.recordSaving()) this.resetSessionRecord(); }
+  private resetSessionRecord() {
+    this.sessionInventoryRequest?.unsubscribe();
+    this.recordBooking.set(null);
+    this.sessionInventory.set([]);
+  }
+  loadSessionInventory() {
+    this.sessionInventoryRequest?.unsubscribe();
+    this.sessionInventory.set([]);
+    this.recordDeductions = {};
+    const clubId = this.recordBooking()?.clubId;
+    if (!clubId) return;
+    const query = new URLSearchParams({ clubId });
+    if (this.recordDraft.gameId) query.set("gameId", this.recordDraft.gameId);
+    this.sessionInventoryRequest = this.http.get<SessionInventoryItem[]>(`/api/time-to-grow/session-record-options?${query}`).subscribe({
+      next: items => {
+        this.sessionInventory.set(items);
+        let remaining = this.recordDraft.playerCount;
+        for (const item of items) {
+          if (remaining <= 0) break;
+          const quantity = Math.min(Number(item.quantity), remaining);
+          if (quantity > 0) {
+            this.recordDeductions[item.id] = quantity;
+            remaining -= quantity;
+          }
+        }
+      },
+      error: () => this.recordError.set("Не удалось загрузить магниты со склада."),
+    });
+  }
   setDeduction(item:SessionInventoryItem,value:unknown){this.recordDeductions[item.id]=Math.max(0,Math.min(Math.floor(Number(value)||0),Number(item.quantity)))}
-  filteredRecordGames(booking:ExternalBooking){const query=this.gameSearch.trim().toLowerCase();return this.gamesForZone(booking.zoneName).filter(game=>!query||game.name.toLowerCase().includes(query))}
+  filteredRecordGames(booking:ExternalBooking){const query=this.gameSearch.trim().toLowerCase();return this.gamesForZone(booking).filter(game=>!query||game.name.toLowerCase().includes(query))}
   selectedGameName(){return this.games().find(game=>game.id===this.recordDraft.gameId)?.name||""}
   selectRecordGame(game:Game){this.recordDraft.gameId=game.id;this.loadSessionInventory()}
   changeDeduction(item:SessionInventoryItem,delta:number){this.setDeduction(item,(this.recordDeductions[item.id]||0)+delta)}
@@ -1897,21 +1958,69 @@ export class BookingsComponent {
   deductionTotal(){return Object.values(this.recordDeductions).reduce((sum,value)=>sum+value,0)}
   recordDuration(){const start=new Date(this.recordDraft.startedAt),end=new Date(this.recordDraft.endedAt),minutes=Math.round((end.getTime()-start.getTime())/60000);return Number.isFinite(minutes)&&minutes>0?`${Math.floor(minutes/60)} ч ${minutes%60} мин`:"—"}
   recordTotal(){return this.recordBooking()?.pricing?.total??Math.max(0,(Number(this.recordDraft.pricePerPerson)||0)*(Number(this.recordDraft.playerCount)||0)-(Number(this.recordDraft.discountAmount)||0))}
-  saveSessionRecord(){const booking=this.recordBooking();if(!booking)return;if(!this.recordDraft.gameId){this.recordError.set("Выберите игру.");return}const recordStart=new Date(this.recordDraft.startedAt),recordEnd=new Date(this.recordDraft.endedAt),recordingDuration=recordEnd.getTime()-recordStart.getTime();if(recordingDuration<=0){this.recordError.set("Окончание должно быть позже начала.");return}if(recordingDuration>2*60*60_000){this.recordError.set("Интервал записи не может превышать 2 часа.");return}if(this.deductionTotal()!==0&&this.deductionTotal()!==this.recordDraft.playerCount){this.recordError.set("Спишите магниты для всех игроков или оставьте все значения нулевыми.");return}this.recordSaving.set(true);this.recordError.set("");const deductions=Object.entries(this.recordDeductions).filter(([,quantity])=>quantity>0).map(([itemId,quantity])=>({itemId,quantity}));this.http.post("/api/time-to-grow/sessions/record",{clubId:this.externalClubId,date:booking.date,bookingId:booking.id,gameId:this.recordDraft.gameId,startedAt:recordStart.toISOString(),endedAt:recordEnd.toISOString(),playerCount:this.recordDraft.playerCount,deductions}).subscribe({next:()=>{this.recordSaving.set(false);this.closeSessionRecord();this.loadExternal()},error:({error})=>{this.recordSaving.set(false);this.recordError.set(error?.error==="SESSION_ALREADY_RECORDED"?"Для этой брони сессия уже записана.":error?.error==="INSUFFICIENT_STOCK"?"Магнитов уже недостаточно — обновите выбор.":error?.error==="GOOGLE_SHEETS_IDENTIFIER_MISSING"?"Сессия сохранена, но Google Sheets не подтвердила QC_ID. Откройте «Сессии» и повторите синхронизацию.":error?.details||error?.message||"Не удалось записать сессию.")}})}
+  saveSessionRecord() {
+    const booking = this.recordBooking();
+    if (!booking?.clubId || this.recordSaving()) return;
+    if (!this.recordDraft.gameId) {
+      this.recordError.set("Выберите игру.");
+      return;
+    }
+    const startedAt = new Date(this.recordDraft.startedAt);
+    const endedAt = new Date(this.recordDraft.endedAt);
+    const duration = endedAt.getTime() - startedAt.getTime();
+    if (!Number.isFinite(duration) || duration <= 0) {
+      this.recordError.set("Окончание должно быть позже начала.");
+      return;
+    }
+    if (duration > 2 * 60 * 60_000) {
+      this.recordError.set("Интервал записи не может превышать 2 часа.");
+      return;
+    }
+    const total = this.deductionTotal();
+    if (total && total !== this.recordDraft.playerCount) {
+      this.recordError.set("Спишите магниты для всех игроков или оставьте все значения нулевыми.");
+      return;
+    }
+    this.recordSaving.set(true);
+    this.recordError.set("");
+    const deductions = Object.entries(this.recordDeductions).filter(([, quantity]) => quantity > 0)
+      .map(([itemId, quantity]) => ({ itemId, quantity }));
+    this.http.post("/api/time-to-grow/sessions/record", {
+      clubId: booking.clubId, date: booking.date, bookingId: booking.id, gameId: this.recordDraft.gameId,
+      startedAt: startedAt.toISOString(), endedAt: endedAt.toISOString(), playerCount: this.recordDraft.playerCount, deductions,
+    }).subscribe({
+      next: () => {
+        this.recordSaving.set(false);
+        if (this.recordBooking() === booking) this.closeSessionRecord();
+        this.loadExternal();
+      },
+      error: ({ error }) => {
+        this.recordSaving.set(false);
+        const messages: Record<string, string> = {
+          SESSION_ALREADY_RECORDED: "Для этой брони сессия уже записана.",
+          INSUFFICIENT_STOCK: "Магнитов уже недостаточно — обновите выбор.",
+          GOOGLE_SHEETS_IDENTIFIER_MISSING: "Сессия сохранена, но Google Sheets не подтвердила QC_ID. Откройте «Сессии» и повторите синхронизацию.",
+        };
+        const message = messages[error?.error] || error?.details || error?.message || "Не удалось записать сессию.";
+        if (this.recordBooking() === booking) this.recordError.set(message);
+        else this.externalError.set(message);
+      },
+    });
+  }
   startExternal(b: ExternalBooking) {
-    if (b.canImport === false) return;
-    const selectedGameId = this.selectedGames[b.id] || null;
+    if (b.canImport === false || !b.clubId) return;
+    const selectedGameId = this.selectedGames[b.bookingKey] || null;
     if (b.requiresGameSelection && !selectedGameId) {
       this.externalError.set("Выберите фактическую VR-игру перед запуском.");
       return;
     }
-    this.importingId.set(b.id);
+    this.importingId.set(b.bookingKey);
     this.externalError.set("");
     this.http
       .post<{ items: { bookingId: string; gameId: string | null }[] }>(
         "/api/time-to-grow/import",
         {
-          clubId: this.externalClubId,
+          clubId: b.clubId,
           dates: [b.date],
           bookingId: b.id,
           createSessions: false,
@@ -1963,15 +2072,21 @@ export class BookingsComponent {
       });
   }
   toggleExternalConfirmation(booking: ExternalBooking) {
-    if (booking.canConfirm === false) return;
-    this.confirmingId.set(booking.id);
-    this.http.patch<{confirmed:boolean}>(`/api/time-to-grow/bookings/${encodeURIComponent(booking.id)}/confirmation`, { clubId: this.externalClubId, confirmed: !booking.confirmed }).subscribe({
-      next: ({confirmed}) => {
-        this.externalBookings.update(items=>items.map(item=>item.id===booking.id?{...item,confirmed}:item));
-        this.undatedCalendarBookings.update(items=>items.map(item=>item.id===booking.id?{...item,confirmed}:item));
-        this.confirmingId.set(null);
+    if (booking.canConfirm === false || !booking.clubId) return;
+    this.confirmingId.set(booking.bookingKey);
+    this.http.patch<{ confirmed: boolean }>(`/api/time-to-grow/bookings/${encodeURIComponent(booking.id)}/confirmation`, {
+      clubId: booking.clubId, confirmed: !booking.confirmed,
+    }).subscribe({
+      next: ({ confirmed }) => {
+        const update = (items: ExternalBooking[]) => items.map(item => item.bookingKey === booking.bookingKey ? { ...item, confirmed } : item);
+        this.externalBookings.update(update);
+        this.undatedCalendarBookings.update(update);
+        this.confirmingId.update(id => id === booking.bookingKey ? null : id);
       },
-      error: () => { this.confirmingId.set(null); this.externalError.set("Не удалось изменить подтверждение брони."); },
+      error: () => {
+        this.confirmingId.update(id => id === booking.bookingKey ? null : id);
+        this.externalError.set("Не удалось изменить подтверждение брони.");
+      },
     });
   }
   toggleConfirmation(booking: Booking) {
@@ -1982,7 +2097,8 @@ export class BookingsComponent {
     });
   }
   importArchive() {
-    if (!this.externalClubId || this.genericSourceId() || this.archiveFrom > this.archiveTo) return;
+    const clubId = this.archiveClubId();
+    if (!clubId || this.archiveFrom > this.archiveTo) return;
     const dates: string[] = [];
     for (
       let date = new Date(`${this.archiveFrom}T00:00:00Z`),
@@ -1999,7 +2115,7 @@ export class BookingsComponent {
         failedDates: { date: string }[];
         failedBookings: { externalId: string }[];
       }>("/api/time-to-grow/import", {
-        clubId: this.externalClubId,
+        clubId,
         dates,
         createSessions: true,
       })

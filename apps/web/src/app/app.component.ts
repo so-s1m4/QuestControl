@@ -168,13 +168,16 @@ type InstallPromptEvent = Event & {
     .site-location{display:grid;gap:5px;text-align:left}
     .site-location span{font-size:11px;font-weight:700;color:#9caac0}
     .site-location select{padding:8px 10px;min-height:38px;max-width:100%;border:1px solid #465371;border-radius:9px;background:#182239;color:#f6f7fb;font:inherit;font-size:13px}
+    :host-context(.dark-theme) .desktop-location select{border-color:#464646;background:#151515;color:#ececea}
+    :host-context(.dark-theme) .desktop-location span{color:#b1b1aa}
     .desktop-location{margin:0 6px 12px}
     .mobile-location,.mobile-nav-layer,.mobile-menu-backdrop{display:none}
     @media(max-width:760px){
       .desktop-nav{display:none}.camera-account-actions{right:12px;bottom:12px}
       .mobile-location{display:flex;justify-content:flex-end;padding:10px max(14px,env(safe-area-inset-right,0px)) 0 max(14px,env(safe-area-inset-left,0px))}
       .mobile-location .site-location{display:flex;align-items:center;gap:8px;max-width:100%}
-      .mobile-location select{max-width:min(57vw,280px)}
+      .mobile-location .site-location span{color:var(--muted)}
+      .mobile-location .site-location select{max-width:min(57vw,280px);border-color:var(--line);background:var(--surface);color:var(--ink)}
       .mobile-nav-layer{position:fixed!important;z-index:950;inset:auto 0 0;display:flex;justify-content:center;padding:0 max(12px,env(safe-area-inset-right,0px)) 0 max(12px,env(safe-area-inset-left,0px));background:#0d1524;pointer-events:none;isolation:isolate}
       .mobile-nav{position:relative!important;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);width:100%;max-width:520px;gap:4px;padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px));border:1px solid #ffffff1c;border-bottom:0;border-radius:20px 20px 0 0;background:linear-gradient(145deg,#151f33f7,#0d1524fa);box-shadow:0 18px 50px #10182745,0 2px 0 #ffffff0d inset;backdrop-filter:blur(18px);pointer-events:auto}
       .mobile-nav a,.mobile-nav>button{position:relative;display:grid;min-width:0;min-height:56px;place-items:center;align-content:center;gap:4px;padding:5px 3px;border:0;border-radius:14px;background:transparent;box-shadow:none;color:#8f9db3;text-decoration:none;transform:none;transition:background .18s,color .18s,transform .15s,box-shadow .18s}

@@ -821,16 +821,156 @@ html.dark-theme body.management-shell :is(.shares-panel,.qr-card) .modal-close {
   color: #c7c7c3 !important;
 }
 
-html.dark-theme body.management-shell main:not(.checkin-page) > section .booking-controls .control-group {
-  border-color: #303030 !important;
-  background: #151515 !important;
-  background-image: none !important;
-  box-shadow: inset 0 1px #ffffff08,0 12px 28px #0005 !important;
+app-bookings {
+  --booking-secondary-ink: #536077;
+  --booking-neutral-bg: #eef1f6;
+  --booking-neutral-line: #cdd5e1;
+  --booking-accent-bg: #eef0ff;
+  --booking-accent-ink: #343c9b;
+  --booking-focus: #605adb;
+  --booking-success-bg: #e8f8ef;
+  --booking-success-line: #a6dfbf;
+  --booking-success-ink: #087443;
+  --booking-warning-bg: #fff3cd;
+  --booking-warning-line: #d7a854;
+  --booking-warning-ink: #694315;
+  --booking-error-bg: #fff0f1;
+  --booking-error-line: #efaeb5;
+  --booking-error-ink: #95252b;
 }
-html.dark-theme body.management-shell main:not(.checkin-page) > section .booking-controls .control-group > span { color: #999995 !important; }
-html.dark-theme body.management-shell main:not(.checkin-page) > section .booking-controls :is(.checkin-qr-button,.control-link,.start-session) {
-  border-color: #3b3b3b !important;
-  background: #1a1a1a !important;
-  color: #d6d6d2 !important;
+
+html.dark-theme app-bookings {
+  --booking-secondary-ink: #b1b1aa;
+  --booking-neutral-bg: #1b1b1b;
+  --booking-neutral-line: #464646;
+  --booking-accent-bg: #292929;
+  --booking-accent-ink: #ebebe5;
+  --booking-focus: #bdbdb6;
+  --booking-success-bg: #173126;
+  --booking-success-line: #3e765b;
+  --booking-success-ink: #9ce4bc;
+  --booking-warning-bg: #302617;
+  --booking-warning-line: #795d2d;
+  --booking-warning-ink: #f9d28f;
+  --booking-error-bg: #301c1d;
+  --booking-error-line: #743c41;
+  --booking-error-ink: #ffc0c4;
+}
+
+app-bookings > main > section :is(
+  .mobile-booking-controls label,.weekdays span,.calendar-day.outside .day-number,
+  .calendar-head div > span,.day-page-head div > span,.view-switch button:not(.active)
+) {
+  color: var(--booking-secondary-ink);
+}
+
+app-bookings > main:not(.checkin-page) > section :is(.booking-main,.mini-booking) small.booking-location {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--booking-accent-bg);
+  color: var(--booking-accent-ink);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+app-bookings > main:not(.checkin-page) > section .mini-booking small.booking-location {
+  padding: 0;
+  background: transparent;
+}
+
+app-bookings > main > section :is(.error,.checkin-errors) {
+  border: 1px solid var(--booking-error-line);
+  background: var(--booking-error-bg);
+  color: var(--booking-error-ink);
+}
+
+app-bookings > main > section .checkin-errors :is(strong,span,small) { color: var(--booking-error-ink); }
+app-bookings > main > section .checkin-error-row { border-color: var(--booking-error-line); }
+
+app-bookings > main > section .day-page-head .day-total,
+body.management-shell app-bookings > main > section .schedule .date .payment-pill.paid {
+  border-color: var(--booking-success-line);
+  background: var(--booking-success-bg);
+  color: var(--booking-success-ink);
+}
+
+body.management-shell app-bookings > main > section .schedule .date .payment-pill.unpaid {
+  border-color: var(--booking-warning-line);
+  background: var(--booking-warning-bg);
+  color: var(--booking-warning-ink);
+  box-shadow: none;
+}
+
+body.management-shell app-bookings > main > section .schedule .date .payment-pill:not(.paid,.unpaid) {
+  background: var(--booking-neutral-bg);
+  color: var(--booking-secondary-ink);
+}
+
+app-bookings > main > section :is(.schedule.external .booking-card,.calendar-day,.view-switch button):focus-visible {
+  outline: 2px solid var(--booking-focus);
+  outline-offset: -2px;
+}
+
+html.dark-theme body.management-shell app-bookings > main > section :is(.booking-main,.mini-booking) small.booking-location {
+  color: var(--booking-accent-ink);
+}
+
+html.dark-theme body.management-shell app-bookings > main:not(.checkin-page) > section :is(p.error,.checkin-errors > strong,.checkin-error-row span,.checkin-error-row small) {
+  color: var(--booking-error-ink);
+}
+
+html.dark-theme body.management-shell app-bookings .record-dialog p.record-error {
+  color: var(--booking-error-ink);
+}
+
+html.dark-theme body.management-shell app-bookings > main > section :is(.mobile-booking-controls label,.date > span:not(.pill)) {
+  color: var(--booking-secondary-ink);
+}
+
+html.dark-theme body.management-shell app-bookings > main > section .calendar-day.today .day-number {
+  background: #e5e5e1;
+  color: #151515;
+}
+
+html.dark-theme body.management-shell app-bookings > main:not(.checkin-page) > section .calendar-day.selected {
+  background: var(--booking-accent-bg) !important;
+  box-shadow: inset 0 0 0 2px var(--booking-focus) !important;
+}
+
+html.dark-theme body.management-shell app-bookings > main > section :is(.calendar-day,.booking-card):hover {
+  border-color: var(--booking-neutral-line) !important;
+}
+
+html.dark-theme body.management-shell app-bookings > main:not(.checkin-page) > section .view-switch button.active {
+  border-color: var(--booking-focus) !important;
+  background: #e5e5e1 !important;
+  color: #151515 !important;
+}
+
+html.dark-theme body.management-shell app-bookings > main > section .confirmation.confirmed {
+  border-color: var(--booking-success-line) !important;
+  background: var(--booking-success-bg) !important;
+  color: var(--booking-success-ink) !important;
+}
+
+html.dark-theme body.management-shell app-bookings > main > section .booking-controls .control-group {
+  border-color: var(--booking-neutral-line);
+  background: var(--booking-neutral-bg);
+  box-shadow: none;
+}
+
+html.dark-theme body.management-shell app-bookings > main > section .booking-controls :is(.control-group > span,.control-group p,.control-group label) {
+  color: var(--booking-secondary-ink);
+}
+
+html.dark-theme body.management-shell app-bookings > main > section .booking-controls :is(.control-link,.start-session) {
+  border-color: var(--booking-neutral-line) !important;
+  background: var(--booking-neutral-bg) !important;
+  color: var(--booking-accent-ink) !important;
   box-shadow: none !important;
 }
