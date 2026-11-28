@@ -36,8 +36,8 @@ async function setup(runAi, reports = {}) {
     CREATE TABLE rooms(id uuid PRIMARY KEY,location_id uuid REFERENCES locations(id),name text);
     CREATE TABLE user_locations(user_id uuid REFERENCES users(id),location_id uuid REFERENCES locations(id));
     CREATE TABLE telegram_connections(user_id uuid PRIMARY KEY REFERENCES users(id),chat_id bigint);
-    CREATE TABLE inventory_items(id integer PRIMARY KEY,location_id uuid REFERENCES locations(id),is_active boolean DEFAULT true);
-    CREATE TABLE inventory_assets(id uuid PRIMARY KEY,item_id integer REFERENCES inventory_items(id),qr_token uuid UNIQUE,retired_at timestamptz);
+    CREATE TABLE inventory_assets(id uuid PRIMARY KEY,location_id uuid NOT NULL REFERENCES locations(id),
+      name text NOT NULL,qr_token uuid UNIQUE,retired_at timestamptz);
   `);
   await pg.exec(migration);
   await pg.exec(migration);
@@ -52,8 +52,7 @@ async function setup(runAi, reports = {}) {
   await pg.query("INSERT INTO rooms VALUES($1,$2,'VR'),($3,$4,'Other zone')", [zone, location, foreignZone, secondLocation]);
   await pg.query("INSERT INTO user_locations VALUES($1,$2),($3,$2),($4,$2)", [technician, location, operator, admin]);
   await pg.query("INSERT INTO telegram_connections VALUES($1,100),($2,101)", [owner, technician]);
-  await pg.query("INSERT INTO inventory_items(id,location_id) VALUES(1,$1)", [location]);
-  await pg.query("INSERT INTO inventory_assets(id,item_id,qr_token) VALUES($1,1,$2)", [asset, qr.split(":")[1]]);
+  await pg.query("INSERT INTO inventory_assets(id,location_id,name,qr_token) VALUES($1,$2,'Speaker',$3)", [asset, location, qr.split(":")[1]]);
   const today = (await pg.query("SELECT to_char(now() AT TIME ZONE 'Europe/Vienna','YYYY-MM-DD') today")).rows[0].today;
 
   // PGlite uses one connection. Keep that connection exclusive during each transaction.

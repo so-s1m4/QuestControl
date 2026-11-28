@@ -8,9 +8,10 @@ import { PGlite } from "@electric-sql/pglite";
 import { createDueInventoryCounts, parseInventoryQr, registerInventoryCounts } from "../src/inventory-counts.js";
 
 const migration = name => readFile(new URL(`../../../infra/postgres/migrations/${name}.sql`, import.meta.url), "utf8");
+const standaloneMigration = "050-standalone-inventory-assets";
 const photo = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9]).toString("base64");
 
-async function createDatabase(t) {
+async function createDatabase(t, { standalone = true } = {}) {
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec(`
@@ -25,6 +26,7 @@ async function createDatabase(t) {
     CREATE TABLE games(id uuid PRIMARY KEY DEFAULT gen_random_uuid());
   `);
   for (const file of ["024a-inventory-items", "025-session-inventory", "043-electronics-inventory", "046-inventory-zones"]) await db.exec(await migration(file));
+  if (standalone) await db.exec(await migration(standaloneMigration));
   await db.exec(`
     INSERT INTO roles(name) VALUES ('TECHNICIAN'), ('OWNER');
     INSERT INTO users(display_name,role_id) SELECT 'Team ' || name,id FROM roles;
@@ -37,26 +39,26 @@ async function createDatabase(t) {
     INSERT INTO inventory_items(location_id,name,category)
       SELECT id,'VR headset','Электроника' FROM locations WHERE name='Club Wien';
   `);
-  const { rows: [location] } = await db.query("SELECT id FROM locations WHERE name='Club Wien'");
+  const { rows: [location, foreignLocation] } = await db.query("SELECT id FROM locations ORDER BY name DESC");
   const { rows: [item] } = await db.query("SELECT id FROM inventory_items");
   const { rows: [zone, foreignZone] } = await db.query("SELECT id FROM rooms ORDER BY name DESC");
   const { rows: [technician, owner] } = await db.query("SELECT id FROM users ORDER BY display_name DESC");
   const pool = { query: (...args) => db.query(...args), connect: async () => ({ query: (...args) => db.query(...args), release() {} }) };
-  return { db, pool, location: location.id, item: item.id, zone: zone.id, foreignZone: foreignZone.id, technician: technician.id, owner: owner.id };
+  return { db, pool, location: location.id, foreignLocation: foreignLocation.id, item: item.id, zone: zone.id, foreignZone: foreignZone.id, technician: technician.id, owner: owner.id };
 }
 
 test("monthly inventory catches up and preserves a stable snapshot with month-end dates", async t => {
-  const { db, pool, location, item, zone, technician } = await createDatabase(t);
+  const { db, pool, location, zone, technician } = await createDatabase(t);
   await db.query(`INSERT INTO inventory_count_schedules(location_id,assignee_id,start_month,start_day,due_day,reminder_hour)
     VALUES($1,$2,'2026-01-01',25,31,9)`, [location, technician]);
-  const { rows: [headset] } = await db.query(`INSERT INTO inventory_assets(item_id,expected_storage,created_at,zone_id)
-    VALUES($1,'Shelf 1','2026-01-05',$2) RETURNING id`, [item, zone]);
+  const { rows: [headset] } = await db.query(`INSERT INTO inventory_assets(location_id,name,expected_storage,created_at,zone_id)
+    VALUES($1,'VR headset','Shelf 1','2026-01-05',$2) RETURNING id`, [location, zone]);
   const january = new Date("2026-01-25T10:00:00Z");
   await createDueInventoryCounts(pool, january);
   await db.query("UPDATE rooms SET name='Renamed zone' WHERE id=$1", [zone]);
   await db.query("UPDATE inventory_assets SET expected_storage='Shelf 2' WHERE id=$1", [headset.id]);
-  await db.query(`INSERT INTO inventory_assets(item_id,expected_storage,created_at)
-    VALUES($1,'Shelf 3','2026-02-05')`, [item]);
+  await db.query(`INSERT INTO inventory_assets(location_id,name,expected_storage,created_at)
+    VALUES($1,'VR headset','Shelf 3','2026-02-05')`, [location]);
   const recovery = new Date("2026-04-26T10:00:00Z");
   await createDueInventoryCounts(pool, recovery);
   await createDueInventoryCounts(pool, recovery);
@@ -81,8 +83,44 @@ test("monthly inventory catches up and preserves a stable snapshot with month-en
   assert.equal((await db.query("SELECT count(*)::integer AS total FROM inventory_counts")).rows[0].total, 4);
 });
 
-test("registering a QR asset immediately updates the latest open inventory in its location", async t => {
-  const { db, pool, location, item, zone, technician, owner } = await createDatabase(t);
+test("the standalone migration preserves legacy QR, evidence and inventory history when stock is changed", async t => {
+  const { db, location, item, zone } = await createDatabase(t, { standalone: false });
+  const { rows: [asset] } = await db.query(`INSERT INTO inventory_assets(item_id,zone_id,expected_storage,label_scanned_at)
+    VALUES($1,$2,'Shelf 1',now()) RETURNING id,qr_token`, [item, zone]);
+  const { rows: [inactive] } = await db.query(`INSERT INTO inventory_items(location_id,name,category,is_active)
+    VALUES($1,'Retired headset','Электроника',false) RETURNING id`, [location]);
+  const { rows: [retiredAsset] } = await db.query(`INSERT INTO inventory_assets(item_id,expected_storage)
+    VALUES($1,'Shelf 2') RETURNING id`, [inactive.id]);
+  const { rows: [check] } = await db.query(`INSERT INTO inventory_asset_checks(asset_id,qr_token,mime_type,photo,verdict)
+    VALUES($1,$2,'image/jpeg',$3,'ACCEPTED') RETURNING id`, [asset.id, asset.qr_token, Buffer.from(photo, "base64")]);
+  const { rows: [count] } = await db.query(`INSERT INTO inventory_counts(location_id,period,timezone,starts_at,due_at,reminder_hour,completed_at)
+    VALUES($1,'2026-01-01','Europe/Vienna','2026-01-01','2026-01-08',9,'2026-01-02') RETURNING id`, [location]);
+  await db.query(`INSERT INTO inventory_count_entries(count_id,asset_id,item_name,expected_storage,status,method)
+    VALUES($1,$2,'Headset at count time','Shelf 1','FOUND','QR')`, [count.id, asset.id]);
+
+  await db.exec(await migration(standaloneMigration));
+  assert.equal((await db.query("SELECT retired_at IS NOT NULL AS retired FROM inventory_assets WHERE id=$1", [retiredAsset.id])).rows[0].retired, true);
+  const { rows: [duringDeploy] } = await db.query(`INSERT INTO inventory_assets(item_id,expected_storage)
+    VALUES($1,'Shelf 3') RETURNING name,location_id`, [item]);
+  assert.deepEqual(duringDeploy, { name: "VR headset", location_id: location });
+  await db.query("UPDATE inventory_items SET name='Different stock name',is_active=false WHERE id=$1", [item]);
+  await db.query("DELETE FROM inventory_items WHERE id=$1", [item]);
+
+  assert.deepEqual((await db.query(`SELECT id,qr_token,name,location_id,item_id,zone_id,label_scanned_at IS NOT NULL AS scanned,
+    retired_at IS NOT NULL AS retired FROM inventory_assets WHERE id=$1`, [asset.id])).rows, [
+    { ...asset, name: "VR headset", location_id: location, item_id: null, zone_id: zone, scanned: true, retired: false },
+  ]);
+  assert.deepEqual((await db.query("SELECT id,verdict FROM inventory_asset_checks WHERE asset_id=$1", [asset.id])).rows, [
+    { id: check.id, verdict: "ACCEPTED" },
+  ]);
+  assert.deepEqual((await db.query("SELECT item_name,status,method FROM inventory_count_entries WHERE count_id=$1 AND asset_id=$2", [count.id, asset.id])).rows, [
+    { item_name: "Headset at count time", status: "FOUND", method: "QR" },
+  ]);
+});
+
+test("equipment without a stock position immediately updates the latest open count in its location", async t => {
+  const { db, pool, location, zone, technician, owner } = await createDatabase(t);
+  await db.query("DELETE FROM inventory_items");
   await db.query(
     `INSERT INTO inventory_counts(location_id,assignee_id,period,timezone,starts_at,due_at,reminder_hour,completed_at)
      SELECT l.id,$2,m.period,'Europe/Vienna',m.period,m.period+7,9,
@@ -102,7 +140,7 @@ test("registering a QR asset immediately updates the latest open inventory in it
   async function register(expectedStorage, zoneId) {
     const response = { set() {}, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
     await handler(
-      { user: { role: "OWNER", sub: owner }, body: { itemId: item, expectedStorage, zoneId } },
+      { user: { role: "OWNER", sub: owner }, body: { locationId: location, name: "VR headset", expectedStorage, zoneId } },
       response,
       error => { throw error; },
     );
@@ -121,12 +159,15 @@ test("registering a QR asset immediately updates the latest open inventory in it
   }]);
   await db.query("UPDATE inventory_counts SET completed_at=now() WHERE location_id=$1 AND completed_at IS NULL", [location]);
   const later = await register("Shelf 5");
-  assert.equal((await db.query("SELECT id FROM inventory_assets WHERE id=$1", [later])).rowCount, 1);
+  assert.deepEqual((await db.query("SELECT name,location_id,item_id FROM inventory_assets WHERE id=$1", [later])).rows, [
+    { name: "VR headset", location_id: location, item_id: null },
+  ]);
+  assert.equal((await db.query("SELECT id FROM inventory_items")).rowCount, 0);
   assert.equal((await db.query("SELECT count(*)::integer AS total FROM inventory_count_entries")).rows[0].total, 1);
 });
 
 test("inventory routes require scan before photo and support scoped, idempotent monthly QR reconciliation", async t => {
-  const { db, pool, location, item, zone, foreignZone, technician, owner } = await createDatabase(t);
+  const { db, pool, location, foreignLocation, item, zone, foreignZone, technician, owner } = await createDatabase(t);
   const app = express();
   const photos = [];
   const reminders = [];
@@ -165,10 +206,20 @@ test("inventory routes require scan before photo and support scoped, idempotent 
     return result;
   }
   assert.equal((await call("/assets", 400, { method: "POST", body: {
-    itemId: item, expectedStorage: "Shelf 1", zoneId: foreignZone,
+    locationId: location, name: "Standalone headset", expectedStorage: "Shelf 1", zoneId: foreignZone,
   } })).error, "ZONE_NOT_IN_LOCATION");
-  const first = await call("/assets", 201, { method: "POST", body: { itemId: item, expectedStorage: "Shelf 1", zoneId: zone } });
+  assert.equal((await call("/assets", 403, { method: "POST", body: {
+    locationId: foreignLocation, name: "Standalone headset", expectedStorage: "Shelf 1",
+  } })).error, "LOCATION_FORBIDDEN");
+  assert.equal((await call("/assets", 404, { method: "POST", role: "OWNER", body: {
+    locationId: "00000000-0000-4000-8000-000000000000", name: "Standalone headset", expectedStorage: "Shelf 1",
+  } })).error, "LOCATION_NOT_FOUND");
+  const first = await call("/assets", 201, { method: "POST", body: {
+    locationId: location, name: "Standalone headset", expectedStorage: "Shelf 1", zoneId: zone,
+  } });
   const second = await call("/assets", 201, { method: "POST", body: { itemId: item, expectedStorage: "Shelf 2" } });
+  assert.deepEqual((await db.query("SELECT item_id FROM inventory_assets WHERE id=$1", [second.id])).rows, [{ item_id: null }]);
+  await db.query("DELETE FROM inventory_items WHERE id=$1", [item]);
   assert.equal((await call(`/assets/${first.id}`, 400, { method: "PATCH", body: { zoneId: foreignZone } })).error, "ZONE_NOT_IN_LOCATION");
   assert.ok(parseInventoryQr(first.qr_code));
   assert.notEqual(first.qr_code, second.qr_code);
@@ -188,6 +239,7 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   assert.equal(photos.length, 1);
   assert.equal(photos[0].operation, "evaluatePhoto");
   assert.equal(photos[0].input.base64, photo);
+  assert.equal(photos[0].input.title, "Standalone headset");
   const evidence = await fetch(`${service}/assets/${first.id}/checks/${check.id}/photo`);
   assert.equal(evidence.headers.get("content-type"), "image/jpeg");
   assert.equal(Buffer.from(await evidence.arrayBuffer()).toString("base64"), photo);
@@ -200,8 +252,11 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   assert.equal(reminders.length, 1);
   const board = await call(`?locationId=${location}`, 200);
   assert.equal(board.counts.length, 1);
-  assert.deepEqual(board.assets.map(asset => [asset.zone_id, asset.zone_name]), [[zone, "Zone Club Wien"], [null, null]]);
-  await call(`/assets/${first.id}`, 204, { method: "PATCH", body: { zoneId: null } });
+  assert.deepEqual(board.assets.map(asset => [asset.item_name, asset.zone_id, asset.zone_name]), [
+    ["Standalone headset", zone, "Zone Club Wien"], ["VR headset", null, null],
+  ]);
+  await call(`/assets/${first.id}`, 204, { method: "PATCH", body: { name: "Renamed headset", zoneId: null } });
+  assert.equal((await call(`?locationId=${location}`, 200)).assets.find(asset => asset.id === first.id).item_name, "Renamed headset");
   const countUrl = `/counts/${board.counts[0].id}`;
   await call(countUrl + "/close", 409, { method: "POST" });
   const scan = { method: "POST", body: { code: first.qr_code } };
@@ -213,7 +268,9 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   await call(countUrl + "/close", 204, { method: "POST" });
   const report = await call(countUrl, 200);
   assert.ok(report.count.completed_at);
-  assert.deepEqual(report.entries.map(entry => [entry.expected_zone_id, entry.expected_zone_name]), [[zone, "Zone Club Wien"], [null, null]]);
+  assert.deepEqual(report.entries.map(entry => [entry.item_name, entry.expected_zone_id, entry.expected_zone_name]), [
+    ["Standalone headset", zone, "Zone Club Wien"], ["VR headset", null, null],
+  ]);
   assert.deepEqual(report.entries.map(entry => [entry.status, entry.actual_storage, entry.method]), [
     ["MOVED", "Shelf 5", "QR"], ["MISSING", null, "MANUAL"],
   ]);

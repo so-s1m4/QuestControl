@@ -5,11 +5,10 @@ import { firstValueFrom } from "rxjs";
 import { QrScannerComponent, decodeImageQr } from "../../shared/qr-scanner.component";
 
 type Location = { id: string; name: string };
-type StockItem = { id: string; name: string; category: string };
 type Zone = { id: string; name: string };
 type Verdict = "ACCEPTED" | "REWORK" | "NONCOMPLIANT";
 type Asset = {
-  id: string; item_id: string; item_name: string; expected_storage: string; qr_code?: string;
+  id: string; item_name: string; expected_storage: string; qr_code?: string;
   zone_id: string | null; zone_name: string | null;
   label_scanned_at: string | null; check_id: string | null; verdict: Verdict | null; explanation: string | null;
 };
@@ -102,7 +101,6 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   readonly zones = signal<Zone[]>([]);
   readonly zonesError = signal("");
   readonly inventory = signal<Inventory | null>(null);
-  readonly items = signal<StockItem[]>([]);
   readonly assetId = signal("");
   readonly asset = computed(() => this.inventory()?.assets.find(entry => entry.id === this.assetId()));
   readonly detail = signal<CountDetail | null>(null);
@@ -125,9 +123,10 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   readonly error = signal("");
   readonly dayLimit = dayLimit;
   readonly noZone = noZone;
-  itemId = "";
+  assetName = "";
   expectedStorage = "";
   assetZoneId = "";
+  editedName = "";
   editedStorage = "";
   editedZoneId = "";
   assigneeId = "";
@@ -184,6 +183,7 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
       const errors: Record<string, string> = {
         FORBIDDEN: "Для этого действия нужны права техника или администратора.",
         LOCATION_FORBIDDEN: "Эта локация вам недоступна.",
+        LOCATION_NOT_FOUND: "Локация больше недоступна. Выберите другую.",
         ZONE_NOT_IN_LOCATION: "Эта зона больше не относится к выбранной локации.",
         LABEL_MISMATCH: "Этот QR принадлежит другой этикетке. Отсканируйте код выбранного предмета.",
         LABEL_CHANGED: "Этикетка изменилась. Откройте предмет заново.",
@@ -212,8 +212,7 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     this.zonesError.set("");
     this.changeZone(zoneId);
     this.inventory.set(null);
-    this.items.set([]);
-    this.itemId = "";
+    this.assetName = "";
     this.expectedStorage = "";
     this.assigneeId = "";
     this.startDay = 1;
@@ -243,16 +242,14 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   private async load(location: string, withSettings = false) {
     if (withSettings) this.loading.set(true);
     try {
-      const [result, stock, zoneList] = await Promise.all([
+      const [result, zoneList] = await Promise.all([
         firstValueFrom(this.http.get<Inventory>(api, { params: { locationId: location } })),
-        withSettings ? firstValueFrom(this.http.get<StockItem[]>("/api/inventory", { params: { locationId: location } })) : this.items(),
         withSettings ? firstValueFrom(this.http.get<{ zones: Zone[] }>(`/api/locations/${encodeURIComponent(location)}/zones`))
           .then(response => response.zones).catch(() => null) : this.zones(),
       ]);
       if (location !== this.locationId() || !this.active) return;
       this.inventory.set(result);
       if (withSettings) {
-        this.items.set(stock);
         this.loadSchedule(result.schedule);
         this.zones.set(zoneList || []);
         this.zonesError.set(zoneList ? "" : "Не удалось загрузить список зон.");
@@ -284,16 +281,19 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   }
 
   createAsset() {
-    if (!this.itemId || !this.expectedStorage.trim()) return;
     const location = this.locationId();
+    const name = this.assetName.trim();
+    const expectedStorage = this.expectedStorage.trim();
+    if (!location || !name || !expectedStorage) return;
     const zoneId = this.zonesError() ? null : this.assetZoneId || null;
     void this.request(async () => {
       const asset = await firstValueFrom(this.http.post<{ id: string }>(`${api}/assets`, {
-        itemId: this.itemId, expectedStorage: this.expectedStorage.trim(), zoneId,
+        locationId: location, name, expectedStorage, zoneId,
       }));
       await Promise.all([this.load(location), this.refreshOpenCount(location)]);
       if (!this.active || this.locationId() !== location) return;
       if (!this.inSelectedZone(zoneId)) this.changeZone(zoneId || noZone);
+      this.assetName = "";
       this.expectedStorage = "";
       this.selectAsset(asset.id);
       this.notice.set(this.asset() ? "Этикетка готова к печати." : "Предмет сохранён. Обновите список оборудования, чтобы открыть этикетку.");
@@ -302,21 +302,26 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
 
   selectAsset(id: string) {
     this.assetId.set(id);
+    this.editedName = this.asset()?.item_name || "";
     this.editedStorage = this.asset()?.expected_storage || "";
     this.editedZoneId = this.asset()?.zone_id || "";
     this.selectedChecks.set(null);
     this.revokeEvidence();
   }
 
-  saveStorage(asset: Asset) {
-    if (!this.editedStorage.trim()) return;
+  saveAssetDetails(asset: Asset) {
+    const location = this.locationId();
+    const name = this.editedName.trim();
+    const expectedStorage = this.editedStorage.trim();
+    if (!name || !expectedStorage) return;
     void this.request(async () => {
       const zoneId = this.editedZoneId || null;
-      await firstValueFrom(this.http.patch(`${api}/assets/${asset.id}`, { expectedStorage: this.editedStorage.trim(), zoneId }));
-      await this.load(this.locationId());
+      await firstValueFrom(this.http.patch(`${api}/assets/${asset.id}`, { name, expectedStorage, zoneId }));
+      await this.load(location);
+      if (!this.active || this.locationId() !== location) return;
       if (!this.inSelectedZone(zoneId)) this.changeZone(zoneId || noZone);
-      this.notice.set("Место хранения обновлено.");
-    }, "Не удалось сохранить место хранения.");
+      this.notice.set("Данные техники обновлены.");
+    }, "Не удалось сохранить данные техники.");
   }
 
   printLabel(asset: Asset) {

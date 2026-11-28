@@ -121,11 +121,8 @@
       <h3>Оборудование</h3>
       @if (data.canManageAssets) {
         <form class="asset-form" (ngSubmit)="createAsset()">
-          <label>Позиция инвентаря
-            <select name="item" [(ngModel)]="itemId" required>
-              <option value="">Выберите позицию</option>
-              @for (item of items(); track item.id) { <option [value]="item.id">{{ item.name }} · {{ item.category }}</option> }
-            </select>
+          <label>Название техники
+            <input name="name" [(ngModel)]="assetName" placeholder="Например, VR-гарнитура № 1" maxlength="120" required />
           </label>
           <label>Зона предмета
             <select aria-label="Зона предмета" name="zone" [(ngModel)]="assetZoneId" [disabled]="!!zonesError()">
@@ -134,9 +131,8 @@
             </select>
           </label>
           <label>Ожидаемое место хранения<input name="storage" [(ngModel)]="expectedStorage" placeholder="Шкаф 2 → полка 3" maxlength="250" required /></label>
-          <button [disabled]="pending() || !itemId || !expectedStorage.trim()">Добавить предмет</button>
+          <button [disabled]="pending() || !assetName.trim() || !expectedStorage.trim()">Добавить предмет</button>
         </form>
-        @if (!items().length) { <p class="muted">Сначала создайте позицию на вкладке «Остатки».</p> }
       }
       <div class="assets">
         @for (zone of assetGroups(); track zone.id) {
@@ -161,7 +157,8 @@
           <h4>{{ selected.item_name }} · {{ selected.id.slice(0, 8) }}</h4>
           @if (selected.explanation) { <p><strong>{{ verdictLabel(selected.verdict) }}</strong> · {{ selected.explanation }}</p> }
           @if (data.canManageAssets && selected.qr_code) {
-            <form class="inline-actions align-end" (ngSubmit)="saveStorage(selected)">
+            <form class="asset-form" (ngSubmit)="saveAssetDetails(selected)">
+              <label>Название техники<input name="editedName" [(ngModel)]="editedName" maxlength="120" required /></label>
               <label>Зона хранения
                 <select name="editedZone" [(ngModel)]="editedZoneId" [disabled]="!!zonesError()">
                   <option value="">Без зоны</option>
@@ -169,7 +166,7 @@
                 </select>
               </label>
               <label>Ожидаемое место хранения<input name="editedStorage" [(ngModel)]="editedStorage" maxlength="250" required /></label>
-              <button class="secondary" [disabled]="pending() || !editedStorage.trim() || (editedStorage.trim() === selected.expected_storage && editedZoneId === (selected.zone_id || ''))">Сохранить место</button>
+              <button class="secondary" [disabled]="pending() || !editedName.trim() || !editedStorage.trim() || (editedName.trim() === selected.item_name && editedStorage.trim() === selected.expected_storage && editedZoneId === (selected.zone_id || ''))">Сохранить изменения</button>
             </form>
             <div class="inline-actions">
               <button type="button" (click)="printLabel(selected)" [disabled]="pending()">Этикетка PDF</button>

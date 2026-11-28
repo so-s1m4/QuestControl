@@ -273,7 +273,12 @@ export class InventoryComponent {
       this.items.set([]);
       this.menuItem.set(null);
       this.historyItemId.set("");
-      this.load();
+      if (this.electronicsOpen()) {
+        this.stockGeneration++;
+        this.loading.set(false);
+      } else {
+        this.load();
+      }
     });
     this.http.get<Game[]>("/api/games").subscribe({next:games=>this.games.set(games)});
   }

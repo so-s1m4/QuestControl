@@ -603,8 +603,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     const qrToken = parseInventoryQr(value);
     if (!qrToken) throw new AuditError(400, "INVALID_INVENTORY_QR");
     const asset = (await client.query(
-      `SELECT a.id FROM inventory_assets a JOIN inventory_items i ON i.id=a.item_id
-       WHERE a.qr_token=$1 AND i.location_id=$2 AND a.retired_at IS NULL AND i.is_active`,
+      "SELECT id FROM inventory_assets WHERE qr_token=$1 AND location_id=$2 AND retired_at IS NULL",
       [qrToken, locationId],
     )).rows[0];
     if (!asset) throw new AuditError(400, "QR_ASSET_NOT_FOUND_IN_LOCATION");
