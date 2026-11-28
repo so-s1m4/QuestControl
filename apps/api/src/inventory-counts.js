@@ -61,11 +61,13 @@ async function inTransaction(db, process) {
   }
 }
 
-// Insert the assignment and its snapshot in one statement, so a competing worker
-// only sees a committed assignment if its list of equipment is already present.
+const lockCountCreation = client => client.query("SELECT pg_advisory_xact_lock(hashtext('questcontrol-inventory-counts'))");
+
 export async function createDueInventoryCounts(db, now = new Date()) {
-  const result = await db.query(
-    `WITH periods AS (
+  return inTransaction(db, async client => {
+    // Take the lock before reading a snapshot so registration and count creation see each other's commits.
+    await lockCountCreation(client);
+    return client.query(`WITH periods AS (
       SELECT s.*,l.timezone,month_start::date AS period
       FROM inventory_count_schedules s JOIN locations l ON l.id=s.location_id
       CROSS JOIN LATERAL generate_series(GREATEST(s.start_month::timestamp, (
@@ -92,15 +94,16 @@ export async function createDueInventoryCounts(db, now = new Date()) {
     JOIN inventory_assets a ON a.item_id=i.id AND a.retired_at IS NULL
     LEFT JOIN rooms z ON z.id=a.zone_id AND z.location_id=i.location_id
     WHERE a.created_at < (c.period + interval '1 month') AT TIME ZONE c.timezone`,
-    [now],
-  );
-  return result;
+      [now],
+    );
+  });
 }
 
 async function checkInventoryZone(client, locationId, zoneId) {
-  if (zoneId == null) return;
-  const { rows } = await client.query("SELECT id FROM rooms WHERE id=$1 AND location_id=$2 FOR SHARE", [zoneId, locationId]);
-  if (!rows.length) fail(400, "ZONE_NOT_IN_LOCATION");
+  if (zoneId == null) return null;
+  const { rows: [zone] } = await client.query("SELECT name FROM rooms WHERE id=$1 AND location_id=$2 FOR SHARE", [zoneId, locationId]);
+  if (!zone) fail(400, "ZONE_NOT_IN_LOCATION");
+  return zone.name;
 }
 
 async function scopedAsset(client, req, access, assetId, lock = false) {
@@ -266,13 +269,23 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
   app.post("/inventory/electronics/assets", auth, use(async (req, res) => {
     if (!manageAssets(req.user.role)) fail(403, "FORBIDDEN");
     const input = assetInput.parse(req.body);
-    const { rows: [item] } = await db.query("SELECT location_id FROM inventory_items WHERE id=$1 AND is_active", [input.itemId]);
-    if (!item) fail(404, "ITEM_NOT_FOUND");
-    if (!await locationAllowed(req, item.location_id)) fail(403, "LOCATION_FORBIDDEN");
     const asset = await inTransaction(db, async client => {
-      await checkInventoryZone(client, item.location_id, input.zoneId);
+      await lockCountCreation(client);
+      const { rows: [item] } = await client.query("SELECT location_id,name FROM inventory_items WHERE id=$1 AND is_active FOR SHARE", [input.itemId]);
+      if (!item) fail(404, "ITEM_NOT_FOUND");
+      if (!await locationAllowed(req, item.location_id, client)) fail(403, "LOCATION_FORBIDDEN");
+      const zoneName = await checkInventoryZone(client, item.location_id, input.zoneId);
       const { rows: [row] } = await client.query(`INSERT INTO inventory_assets(item_id,expected_storage,created_by,zone_id)
         VALUES($1,$2,$3,$4) RETURNING id,expected_storage,qr_token,zone_id`, [input.itemId, input.expectedStorage, req.user.sub, input.zoneId ?? null]);
+      await client.query(
+        `WITH latest_open AS (
+           SELECT id FROM inventory_counts WHERE location_id=$1 AND completed_at IS NULL
+           ORDER BY period DESC LIMIT 1 FOR UPDATE
+         )
+         INSERT INTO inventory_count_entries(count_id,asset_id,item_name,expected_storage,expected_zone_id,expected_zone_name)
+         SELECT id,$2,$3,$4,$5,$6 FROM latest_open`,
+        [item.location_id, row.id, item.name, row.expected_storage, row.zone_id, zoneName],
+      );
       return row;
     });
     await audit(req, "inventory.asset.create", "inventory_asset", asset.id, null,

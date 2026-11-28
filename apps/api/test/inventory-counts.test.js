@@ -46,20 +46,20 @@ async function createDatabase(t) {
 }
 
 test("monthly inventory catches up and preserves a stable snapshot with month-end dates", async t => {
-  const { db, location, item, zone, technician } = await createDatabase(t);
+  const { db, pool, location, item, zone, technician } = await createDatabase(t);
   await db.query(`INSERT INTO inventory_count_schedules(location_id,assignee_id,start_month,start_day,due_day,reminder_hour)
     VALUES($1,$2,'2026-01-01',25,31,9)`, [location, technician]);
   const { rows: [headset] } = await db.query(`INSERT INTO inventory_assets(item_id,expected_storage,created_at,zone_id)
     VALUES($1,'Shelf 1','2026-01-05',$2) RETURNING id`, [item, zone]);
   const january = new Date("2026-01-25T10:00:00Z");
-  await createDueInventoryCounts(db, january);
+  await createDueInventoryCounts(pool, january);
   await db.query("UPDATE rooms SET name='Renamed zone' WHERE id=$1", [zone]);
   await db.query("UPDATE inventory_assets SET expected_storage='Shelf 2' WHERE id=$1", [headset.id]);
   await db.query(`INSERT INTO inventory_assets(item_id,expected_storage,created_at)
     VALUES($1,'Shelf 3','2026-02-05')`, [item]);
   const recovery = new Date("2026-04-26T10:00:00Z");
-  await createDueInventoryCounts(db, recovery);
-  await createDueInventoryCounts(db, recovery);
+  await createDueInventoryCounts(pool, recovery);
+  await createDueInventoryCounts(pool, recovery);
   await db.query("DELETE FROM rooms WHERE id=$1", [zone]);
   assert.equal((await db.query("SELECT zone_id FROM inventory_assets WHERE id=$1", [headset.id])).rows[0].zone_id, null);
   const { rows: snapshots } = await db.query(`SELECT c.period::text,e.expected_zone_id,e.expected_zone_name
@@ -79,6 +79,50 @@ test("monthly inventory catches up and preserves a stable snapshot with month-en
   await db.exec(await migration("043-electronics-inventory"));
   await db.exec(await migration("046-inventory-zones"));
   assert.equal((await db.query("SELECT count(*)::integer AS total FROM inventory_counts")).rows[0].total, 4);
+});
+
+test("registering a QR asset immediately updates the latest open inventory in its location", async t => {
+  const { db, pool, location, item, zone, technician, owner } = await createDatabase(t);
+  await db.query(
+    `INSERT INTO inventory_counts(location_id,assignee_id,period,timezone,starts_at,due_at,reminder_hour,completed_at)
+     SELECT l.id,$2,m.period,'Europe/Vienna',m.period,m.period+7,9,
+       CASE WHEN m.finished THEN m.period+6 END
+     FROM locations l CROSS JOIN (VALUES
+       ('2026-01-01'::date,false),('2026-02-01'::date,false),('2026-03-01'::date,true)
+     ) AS m(period,finished)
+     WHERE l.id=$1 OR m.period='2026-02-01'`,
+    [location, technician],
+  );
+  let handler;
+  const app = {
+    post(path, ...handlers) { if (path === "/inventory/electronics/assets") handler = handlers.at(-1); },
+    get() {}, patch() {}, delete() {}, put() {},
+  };
+  registerInventoryCounts(app, { db: pool, auth() {}, locationAllowed: async (_, id) => id === location, audit: async () => {} });
+  async function register(expectedStorage, zoneId) {
+    const response = { set() {}, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
+    await handler(
+      { user: { role: "OWNER", sub: owner }, body: { itemId: item, expectedStorage, zoneId } },
+      response,
+      error => { throw error; },
+    );
+    assert.equal(response.statusCode, 201);
+    assert.ok(parseInventoryQr(response.body.qr_code));
+    return response.body.id;
+  }
+  const asset = await register("Shelf 4", zone);
+  const { rows } = await db.query(
+    `SELECT c.location_id,c.period::text,e.asset_id,e.item_name,e.expected_storage,e.expected_zone_id,
+       e.expected_zone_name,e.status FROM inventory_count_entries e JOIN inventory_counts c ON c.id=e.count_id`,
+  );
+  assert.deepEqual(rows, [{
+    location_id: location, period: "2026-02-01", asset_id: asset, item_name: "VR headset", expected_storage: "Shelf 4",
+    expected_zone_id: zone, expected_zone_name: "Zone Club Wien", status: "UNACCOUNTED",
+  }]);
+  await db.query("UPDATE inventory_counts SET completed_at=now() WHERE location_id=$1 AND completed_at IS NULL", [location]);
+  const later = await register("Shelf 5");
+  assert.equal((await db.query("SELECT id FROM inventory_assets WHERE id=$1", [later])).rowCount, 1);
+  assert.equal((await db.query("SELECT count(*)::integer AS total FROM inventory_count_entries")).rows[0].total, 1);
 });
 
 test("inventory routes require scan before photo and support scoped, idempotent monthly QR reconciliation", async t => {

@@ -271,7 +271,7 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
 
   refresh() {
     const location = this.locationId();
-    if (location) void this.load(location, true);
+    if (location) void Promise.all([this.load(location, true), this.refreshOpenCount(location)]);
   }
 
   private loadSchedule(schedule: Schedule | null) {
@@ -291,11 +291,12 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
       const asset = await firstValueFrom(this.http.post<{ id: string }>(`${api}/assets`, {
         itemId: this.itemId, expectedStorage: this.expectedStorage.trim(), zoneId,
       }));
-      await this.load(location);
+      await Promise.all([this.load(location), this.refreshOpenCount(location)]);
+      if (!this.active || this.locationId() !== location) return;
       if (!this.inSelectedZone(zoneId)) this.changeZone(zoneId || noZone);
       this.expectedStorage = "";
       this.selectAsset(asset.id);
-      this.notice.set("Этикетка готова к печати.");
+      this.notice.set(this.asset() ? "Этикетка готова к печати." : "Предмет сохранён. Обновите список оборудования, чтобы открыть этикетку.");
     }, "Не удалось зарегистрировать предмет.");
   }
 
@@ -426,9 +427,24 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     void this.request(() => this.fetchCount(count.id), "Не удалось загрузить инвентаризацию.");
   }
 
-  private async fetchCount(countId: string) {
+  private async fetchCount(countId: string, onlyIfSelected = false) {
+    const location = this.locationId();
     const result = await firstValueFrom(this.http.get<CountDetail>(`${api}/counts/${countId}`));
-    this.detail.set(result);
+    if (this.active && this.locationId() === location && (!onlyIfSelected || this.detail()?.count.id === countId)) {
+      this.detail.set(result);
+    }
+  }
+
+  private async refreshOpenCount(location: string) {
+    const count = this.detail()?.count;
+    if (!count || count.completed_at || this.locationId() !== location) return;
+    try {
+      await this.fetchCount(count.id, true);
+    } catch {
+      if (this.active && this.locationId() === location && this.detail()?.count.id === count.id) {
+        this.error.set("Не удалось обновить открытую инвентаризацию. Попробуйте обновить страницу.");
+      }
+    }
   }
 
   scanCount(count: Count, code: string) {
