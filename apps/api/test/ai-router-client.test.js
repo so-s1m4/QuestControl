@@ -74,6 +74,29 @@ test("rejects unavailable, unconfigured, or invalid agent results", async () => 
   await assert.rejects(missing("evaluatePhoto", photo), { code: "AI_ROUTER_NOT_CONFIGURED" });
 });
 
+test("preserves valid drafts and splits an overlong review note without losing its text", async () => {
+  const draft = {
+    title: "Проверка звука", sourceReference: "Страница 3", instructions: "Проверить звук",
+    expectedResult: "Звук без помех", evidenceTypes: ["READING"], scheduleKind: "MONTHLY",
+  };
+  const longNote = "а".repeat(145) + " " + "б".repeat(145);
+  const invalid = {
+    ...draft, scheduleKind: "FIXED", fixedWindowStart: "2026-11-30", fixedDate: "2026-11-28",
+  };
+  const run = (requirements, unreadableSections) => createQuestControlAi({ routerUrl, token, documentRunnerUrl,
+    fetcher: async url => url.origin === documentRunnerUrl
+      ? Response.json({ sections: [{ reference: "Страница 3", text: "Тестовый документ" }], unreadableSections: [] })
+      : json({ requirements, unreadableSections }),
+  })("extractRequirements", { mimeType: "application/pdf", base64: "AA==" });
+
+  const result = await run([draft, invalid], [longNote, { unexpected: true }]);
+  assert.deepEqual(result.requirements, [{ ...draft, photoCriteria: [] }]);
+  assert.match(result.unreadableSections[0], /Страница 3.*сверки/);
+  assert.ok(result.unreadableSections.every(note => note.length <= 250));
+  assert.equal(result.unreadableSections.slice(1).join(" "), longNote);
+  await assert.rejects(run([invalid], []), { code: "AI_ROUTER_INVALID_RESULT" });
+});
+
 test("reads the server catalog and routes saved choices independently", async () => {
   const models = {
     creation: { defaultModel: "light-default", models: ["light-default", "luna"] },
