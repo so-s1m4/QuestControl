@@ -89,15 +89,8 @@ type ExternalBooking = {
   sourceId?: string;
   sourceName?: string;
 };
-type ExternalClub = {
-  id: string;
-  name: string;
-  timezone: string;
-  address: string | null;
-};
-type BookingSourceOption={id:string;name:string;locationExternalId:string;locationName:string};
-type ClubOption = ExternalClub & { locationExternalId: string };
-type ExternalCatalog = { clubs: ClubOption[]; defaultId: string | null; error: string };
+type BookingSource = { id: string; locationExternalId: string };
+type ExternalCatalog = { sources: BookingSource[]; defaultId: string | null; error: string };
 type SessionInventoryItem={id:string;name:string;category:string;unit:string;quantity:number;game_id:string|null;recommended:boolean};
 
 @Component({
@@ -119,15 +112,11 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       </nav>
     </aside>
     <section>
-      <div class="mobile-booking-controls">
-        <label>Источник<select aria-label="Источник" [ngModel]="externalClubId" (ngModelChange)="clubChanged($event)" [disabled]="!externalClubs().length">
-          @if (!externalClubs().length) { <option value="">Нет источника</option> }
-          @for (club of externalClubs(); track club.id) {
-            <option [value]="club.id">{{ club.name }}</option>
-          }
-        </select></label>
-        <label>Дата<input type="date" [(ngModel)]="externalDate" (ngModelChange)="loadExternal()" /></label>
-      </div>
+      @if (externalClubId) {
+        <div class="mobile-booking-controls">
+          <label>Дата<input type="date" [(ngModel)]="externalDate" (ngModelChange)="loadExternal()" /></label>
+        </div>
+      }
       <header>
         <div>
           <h2>Бронирования</h2>
@@ -165,37 +154,26 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           <h3>Внешние бронирования</h3>
           <span>Подтверждённые бронирования</span>
         </div>
-        <div class="external-filters">
+        @if (externalClubId && viewMode() === "list") {
           <label
-            >Источник<select
-              aria-label="Источник"
-              [ngModel]="externalClubId"
-              (ngModelChange)="clubChanged($event)"
-              [disabled]="!externalClubs().length"
-            >
-              @if (!externalClubs().length) { <option value="">Нет источника</option> }
-              @for (club of externalClubs(); track club.id) {
-                <option [value]="club.id">{{ club.name }}</option>
-              }
-            </select></label
-          >
-          @if (viewMode() === "list") {
-            <label
-              >Дата<input
-                type="date"
-                [(ngModel)]="externalDate"
-                (ngModelChange)="loadExternal()"
-            /></label>
-          }
-        </div>
+            >Дата<input
+              type="date"
+              [(ngModel)]="externalDate"
+              (ngModelChange)="loadExternal()"
+          /></label>
+        }
       </div>
       @if (externalError()) {
         <p class="error">{{ externalError() }}</p>
       }
-      @if (noSourceForLocation()) {
+      @if (locationRequired()) {
+        <p class="muted" role="status">Выберите рабочую локацию, чтобы увидеть внешние бронирования.</p>
+      } @else if (noSourceForLocation()) {
         <p class="muted" role="status">Для выбранной локации нет доступного источника бронирований.</p>
+      } @else if (!externalClubId && externalLoading()) {
+        <p class="muted" role="status">Загружаем бронирования…</p>
       }
-      @if (!noSourceForLocation() && viewMode() === "calendar") {
+      @if (externalClubId && viewMode() === "calendar") {
         @if (calendarError()) {
           <p class="error">{{ calendarError() }}</p>
         }
@@ -276,7 +254,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           </div>
         }
       }
-      @if (!noSourceForLocation() && viewMode() === "list") {
+      @if (externalClubId && viewMode() === "list") {
         <div class="day-page-head">
           <button class="back-calendar" (click)="viewMode.set('calendar')">
             ← К календарю
@@ -632,11 +610,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       .external-toolbar span,
       .muted {
         color: var(--muted);
-      }
-      .external-filters {
-        display: flex;
-        gap: 10px;
-        align-items: end;
       }
       .external-toolbar label {
         max-width: 220px;
@@ -1265,8 +1238,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       }
       @media (max-width: 900px) {
         .archive-import,
-        .external-toolbar,
-        .external-filters {
+        .external-toolbar {
           align-items: stretch;
           flex-direction: column;
           gap: 12px;
@@ -1312,12 +1284,10 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           position: sticky;
           z-index: 15;
           top: 0;
-          display: grid;
-          grid-template-columns: repeat(2, minmax(0, 1fr));
+          display: block;
           width: 100%;
           max-width: 100%;
           overflow: hidden;
-          gap: 8px;
           margin: -4px -2px 12px;
           padding: 10px;
           border: 1px solid #e1e5ed;
@@ -1333,8 +1303,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         }
         .mobile-booking-controls label { min-width: 0; max-width: 100%; overflow: hidden; gap: 5px; color: #788295; font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
         :host-context(.dark-theme) .mobile-booking-controls label { color: var(--muted); }
-        .mobile-booking-controls input,
-        .mobile-booking-controls select { display: block; width: 100%; min-width: 0; min-height: 44px; padding: 9px 10px; border-color: #d8dde7; background: #fff; font-size: 14px !important; text-transform: none; letter-spacing: 0; }
+        .mobile-booking-controls input { display: block; width: 100%; min-width: 0; min-height: 44px; padding: 9px 10px; border-color: #d8dde7; background: #fff; font-size: 14px !important; text-transform: none; letter-spacing: 0; }
         .mobile-booking-controls input[type="date"] { width: 100%; appearance: none; -webkit-appearance: none; }
         .mobile-booking-controls input[type="date"]::-webkit-date-and-time-value { min-width: 0; text-align: left; }
         .archive-import {
@@ -1372,15 +1341,10 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         .qr-actions {
           grid-template-columns: 1fr;
         }
-        .archive-import,
-        .external-toolbar,
-        .external-filters {
+        .archive-import {
           width: 100%;
         }
-        .archive-import button,
-        .external-filters label,
-        .external-filters input,
-        .external-filters select {
+        .archive-import button {
           width: 100%;
         }
         .calendar-head {
@@ -1481,13 +1445,15 @@ export class BookingsComponent {
   private readonly catalog = signal<ExternalCatalog | null>(null);
   bookings = signal<Booking[]>([]);
   error = signal("");
-  readonly externalClubs = computed(() => {
-    const clubs = this.catalog()?.clubs || [];
-    if (!this.scope.locationId()) return clubs;
+  private readonly sourceId = computed(() => {
+    const catalog = this.catalog();
     const externalId = this.scope.selectedLocation()?.external_id;
-    return externalId ? clubs.filter(club => club.locationExternalId === externalId) : [];
+    if (!catalog || !externalId) return "";
+    const sources = catalog.sources.filter(source => source.locationExternalId === externalId);
+    return sources.find(source => source.id === catalog.defaultId)?.id || sources[0]?.id || "";
   });
-  readonly noSourceForLocation = computed(() => !!this.catalog() && !!this.scope.locationId() && !this.externalClubs().length);
+  readonly locationRequired = computed(() => this.scope.ready() && !this.scope.locationId());
+  readonly noSourceForLocation = computed(() => !!this.catalog() && !!this.scope.locationId() && !this.sourceId());
   externalClubId = "";
   externalBookings = signal<ExternalBooking[]>([]);
   dailyBookingGroups = computed(() => {
@@ -1556,8 +1522,13 @@ export class BookingsComponent {
       const catalog = this.catalog();
       if (!catalog || !this.scope.ready()) return;
       const locationId = this.scope.locationId();
-      const choices = this.externalClubs();
-      untracked(() => this.applySourceScope(locationId, choices, catalog));
+      const sourceId = this.sourceId();
+      untracked(() => {
+        if (locationId === this.externalScope && sourceId === this.externalClubId) return;
+        this.externalScope = locationId;
+        this.switchSource(sourceId);
+        if (locationId && !sourceId) this.externalError.set(catalog.error);
+      });
     });
     inject(DestroyRef).onDestroy(() => {
       this.bookingsRequest?.unsubscribe();
@@ -1595,42 +1566,22 @@ export class BookingsComponent {
   loadExternalClubs() {
     this.externalLoading.set(true);
     forkJoin({
-      grow: this.http.get<{ data: ExternalClub[]; defaultClubId: string | null; error?: string }>("/api/time-to-grow/clubs")
+      grow: this.http.get<{ data: { id: string }[]; defaultClubId: string | null; error?: string }>("/api/time-to-grow/clubs")
         .pipe(catchError((failure: HttpErrorResponse) => of({
-          data: [] as ExternalClub[], defaultClubId: null,
+          data: [], defaultClubId: null,
           error: failure.status === 503 ? "Интеграция Time to Grow ещё не настроена." : "Не удалось загрузить клубы Time to Grow.",
         }))),
-      sources: this.http.get<BookingSourceOption[]>("/api/booking-sources").pipe(catchError(() => of([]))),
+      sources: this.http.get<BookingSource[]>("/api/booking-sources").pipe(catchError(() => of([]))),
     }).subscribe(({ grow, sources }) => {
-      const clubs: ClubOption[] = [
-        ...grow.data.map(club => ({ ...club, locationExternalId: club.id })),
-        ...sources.map(source => ({
-          id: `source:${source.id}`, name: `API · ${source.name}`, timezone: "Europe/Vienna",
-          address: source.locationName, locationExternalId: source.locationExternalId,
-        })),
-      ];
-      this.catalog.set({ clubs, defaultId: grow.defaultClubId, error: grow.error || "" });
+      this.catalog.set({
+        sources: [
+          ...grow.data.map(({ id }) => ({ id, locationExternalId: id })),
+          ...sources.map(({ id, locationExternalId }) => ({ id: `source:${id}`, locationExternalId })),
+        ],
+        defaultId: grow.defaultClubId,
+        error: grow.error || "",
+      });
     });
-  }
-  private applySourceScope(locationId: string, choices: ClubOption[], catalog: ExternalCatalog) {
-    const scopeChanged = locationId !== this.externalScope;
-    this.externalScope = locationId;
-    const keepCurrent = (!scopeChanged || !!locationId) && choices.some(club => club.id === this.externalClubId);
-    const newSource = keepCurrent ? this.externalClubId
-      : choices.find(club => club.id === catalog.defaultId)?.id || choices[0]?.id || "";
-    if (!scopeChanged && this.externalClubId === newSource) return;
-    this.switchSource(newSource);
-    if (!newSource) this.externalError.set(catalog.error);
-  }
-  clubChanged(clubId: string) {
-    const club = this.externalClubs().find(option => option.id === clubId);
-    if (!club || clubId === this.externalClubId) return;
-    const location = this.scope.locations().find(location => location.external_id === club.locationExternalId);
-    if (location) {
-      this.scope.select(location.id);
-      this.externalScope = this.scope.locationId();
-    }
-    this.switchSource(clubId);
   }
   private switchSource(clubId: string) {
     this.externalClubId = clubId;
