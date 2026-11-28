@@ -28,6 +28,7 @@ test("extracts document in the local runner and submits referenced text in bound
     title: "Проверка звука", sourceReference: "Страница 1", instructions: "Выполнить тест",
     expectedResult: "Чистый звук", evidenceTypes: ["READING"], scheduleKind: "INTERVAL", intervalMonths: 6,
   };
+  const documentText = Array.from({ length: 5000 }, (_, index) => `item-${index} `).join("");
   const requests = [];
   const runAi = createQuestControlAi({ routerUrl, token, documentRunnerUrl, fetcher: async (url, options) => {
     const body = JSON.parse(options.body);
@@ -36,20 +37,28 @@ test("extracts document in the local runner and submits referenced text in bound
       assert.equal(options.headers.Authorization, undefined);
       assert.deepEqual(body, { base64: "AA==", mimeType: "application/pdf" });
       return Response.json({
-        sections: [{ reference: "Страница 1", text: "text ".repeat(5000) }],
+        sections: [{ reference: "Страница 1", text: documentText }],
         unreadableSections: ["Страница 2"],
       });
     }
     assert.equal(body.operation, "extractRequirements");
     assert.equal(body.image, undefined);
     assert.equal(body.base64, undefined);
-    assert.ok(body.prompt.length < 30_000);
+    assert.ok(body.prompt.length < 11_000);
     assert.match(body.prompt, /Страница 1/);
     return json({ requirements: [draft], unreadableSections: ["Неясен срок из приложения"] });
   } });
 
   const result = await runAi("extractRequirements", { filename: "license.pdf", mimeType: "application/pdf", base64: "AA==" });
-  assert.equal(requests.length, 3);
+  const chunks = requests.slice(1).flatMap(({ body }) => JSON.parse(body.prompt.split("\nData: ")[1]));
+  let coveredUntil = 0;
+  for (const chunk of chunks) {
+    assert.equal(chunk.reference, "Страница 1");
+    const start = documentText.indexOf(chunk.text);
+    assert.ok(start >= 0 && start <= coveredUntil);
+    coveredUntil = Math.max(coveredUntil, start + chunk.text.length);
+  }
+  assert.equal(coveredUntil, documentText.length);
   assert.deepEqual(result.requirements, [{ ...draft, photoCriteria: [] }]);
   assert.deepEqual(result.unreadableSections, ["Страница 2", "Неясен срок из приложения"]);
 });
@@ -59,6 +68,8 @@ test("rejects unavailable, unconfigured, or invalid agent results", async () => 
   await assert.rejects(invalid("evaluatePhoto", photo), { code: "AI_ROUTER_INVALID_RESULT" });
   const unavailable = createQuestControlAi({ routerUrl, token, fetcher: async () => new Response(null, { status: 503 }) });
   await assert.rejects(unavailable("evaluatePhoto", photo), { code: "AI_ROUTER_UNAVAILABLE" });
+  const timedOut = createQuestControlAi({ routerUrl, token, fetcher: async () => new Response(null, { status: 504 }) });
+  await assert.rejects(timedOut("evaluatePhoto", photo), { code: "AI_ROUTER_TIMEOUT" });
   const missing = createQuestControlAi({ routerUrl, token: "", fetcher: async () => assert.fail("network request") });
   await assert.rejects(missing("evaluatePhoto", photo), { code: "AI_ROUTER_NOT_CONFIGURED" });
 });

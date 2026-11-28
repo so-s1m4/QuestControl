@@ -127,13 +127,15 @@ UUID подключения и идентификатор модели можн�
 В `/data/questcontrol-inference/questcontrol.env` задайте параметры QuestControl:
 
 ```text
-QUESTCONTROL_AI_ROUTER_URL=https://<домен-ai-router>
+QUESTCONTROL_AI_ROUTER_URL=http://nginx:8081
 QUESTCONTROL_AI_ROUTER_TOKEN=<тот же секрет, что в QUESTCONTROL_SERVICE_TOKEN>
 ```
 
 Путь к этому файлу можно изменить переменной стека `QUESTCONTROL_AI_ROUTER_ENV_FILE`.
-Укажите базовый URL маршрутизатора, доступный из контейнера API QuestControl.
-Используйте HTTPS и разрешите в reverse proxy запросы к
+Если оба стека на одном сервере используют сеть `proxy`, шлюз QuestControl на
+внутреннем порту `8081` направляет только запросы каталога моделей и обработки
+в контейнер `ai-router-web`. Порт доступен внутри Docker и не публикуется на хосте.
+Если AI Router находится на другом сервере, укажите его HTTPS URL и разрешите в reverse proxy запросы к
 `/api/service/questcontrol/infer` размером до 9 МБ с тайм-аутом ожидания ответа
 не менее 140 секунд. После изменения файлов пересоздайте контейнеры backend и API.
 

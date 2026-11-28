@@ -97,6 +97,7 @@ const errors: Record<string, string> = {
   DOCUMENT_EXTRACTION_FAILED: "Не удалось прочитать документ. Проверьте, открывается ли файл.",
   INVALID_AGENT_RESULT: "Агент вернул результат в неожиданном формате.",
   AGENT_UNAVAILABLE: "Агент временно недоступен. Обработка будет повторена.",
+  AI_ROUTER_TIMEOUT: "AI Router не успел обработать документ. Задача будет повторена.",
   BASELINE_EVIDENCE_REQUIRED: "Укажите подтверждение предыдущей проверки.",
   AI_ROUTER_NOT_CONFIGURED: "AI Router пока не настроен.",
   AI_ROUTER_UNAVAILABLE: "AI Router временно недоступен. Повторите попытку.",

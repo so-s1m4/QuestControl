@@ -1,3 +1,3 @@
 FROM nginx:1.27-alpine
 
-COPY default.conf /etc/nginx/conf.d/default.conf
+COPY default.conf ai-router-inference.conf /etc/nginx/conf.d/

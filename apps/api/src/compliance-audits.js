@@ -370,7 +370,7 @@ async function claimVersion(db) {
   const claim = randomUUID();
   return (await db.query(
     `UPDATE compliance_document_versions v
-     SET extraction_status='PROCESSING',claim_token=$1,next_attempt_at=now()+interval '20 minutes',attempts=attempts+1
+     SET extraction_status='PROCESSING',extraction_error=NULL,claim_token=$1,next_attempt_at=now()+interval '20 minutes',attempts=attempts+1
      WHERE v.id=(SELECT id FROM compliance_document_versions
        WHERE extraction_status IN ('QUEUED','PROCESSING') AND next_attempt_at<=now()
        ORDER BY next_attempt_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1)
@@ -413,7 +413,12 @@ async function extractDocument(db, runAi) {
       );
     });
   } catch (error) {
-    const reason = error instanceof z.ZodError || error instanceof AuditError ? "INVALID_AGENT_RESULT" : "AGENT_UNAVAILABLE";
+    let reason = "AGENT_UNAVAILABLE";
+    if (error instanceof z.ZodError || error instanceof AuditError || error?.code === "AI_ROUTER_INVALID_RESULT") {
+      reason = "INVALID_AGENT_RESULT";
+    } else if (["AI_ROUTER_TIMEOUT", "DOCUMENT_EXTRACTION_FAILED"].includes(error?.code)) {
+      reason = error.code;
+    }
     await db.query(
       `UPDATE compliance_document_versions SET extraction_status=$3,extraction_error=$4,claim_token=NULL,
        next_attempt_at=now()+make_interval(mins => $5) WHERE id=$1 AND claim_token=$2`,
