@@ -15,12 +15,25 @@
         <button class="secondary" type="button" (click)="retryConnection()">Повторить</button>
       }
       @case ('ready') {
-        @if (capture(); as current) {
+        @for (current of displayed(); track current.revision) {
           <header>
             <p class="location">{{ current.locationName }}</p>
-            <h1>{{ current.title }}</h1>
-            <p>Добавьте доказательства здесь и завершите проверку на компьютере.</p>
+            @if (current.checkId === null) {
+              <h1>Телефон подключён к аудиту</h1>
+              <p>Выберите проверку на компьютере. Она откроется здесь автоматически.</p>
+            } @else {
+              <h1>{{ current.title }}</h1>
+              @if (current.evidenceTypes.length) {
+                <p>Добавьте доказательства здесь и завершите проверку на компьютере.</p>
+              } @else {
+                <p>Для этой проверки на телефоне ничего добавлять не нужно.</p>
+              }
+            }
           </header>
+          @if (reconnecting()) {
+            <p class="capture-state" role="status">Связь прервалась. Подключаемся снова…</p>
+          }
+          @if (notice()) { <p class="capture-state" role="status">{{ notice() }}</p> }
           <div class="evidence-list">
             @for (type of current.evidenceTypes; track type) {
               @let item = receivedItem(type);
@@ -43,25 +56,25 @@
                     <div class="capture-actions">
                       <label class="picker primary" [class.disabled]="pending()">
                         <span>{{ item ? 'Переснять фото' : 'Сделать фото' }}</span>
-                        <input type="file" accept="image/*" capture="environment" [disabled]="pending() !== null" (change)="chooseFile('PHOTO', $event)">
+                        <input type="file" accept="image/*" capture="environment" [disabled]="pending() !== null" (change)="chooseFile(current.revision, 'PHOTO', $event)">
                       </label>
                       <label class="picker secondary" [class.disabled]="pending()">
                         <span>Выбрать фото</span>
-                        <input type="file" accept="image/*" [disabled]="pending() !== null" (change)="chooseFile('PHOTO', $event)">
+                        <input type="file" accept="image/*" [disabled]="pending() !== null" (change)="chooseFile(current.revision, 'PHOTO', $event)">
                       </label>
                     </div>
                   }
                   @case ('QR') {
                     @if (item && !replacingQr()) {
-                      <button type="button" class="secondary" [disabled]="pending() !== null" (click)="replacingQr.set(true)">Заменить QR-код</button>
+                      <button type="button" class="secondary" [disabled]="pending() !== null" (click)="replaceQr(current.revision)">Заменить QR-код</button>
                     } @else if (!pending()) {
-                      <app-qr-scanner (scanned)="scan($event)" />
+                      <app-qr-scanner (scanned)="scan(current.revision, $event)" />
                     }
                   }
                   @case ('FILE') {
                     <label class="picker secondary" [class.disabled]="pending()">
                       <span>{{ item ? 'Заменить файл' : 'Выбрать файл' }}</span>
-                      <input type="file" [disabled]="pending() !== null" (change)="chooseFile('FILE', $event)">
+                      <input type="file" [disabled]="pending() !== null" (change)="chooseFile(current.revision, 'FILE', $event)">
                     </label>
                   }
                 }
@@ -71,20 +84,22 @@
                   @if (failed.type === type) {
                     <p class="error" role="alert">{{ failed.message }}</p>
                     @if (failed.retry; as evidence) {
-                      <button type="button" class="secondary" (click)="retryUpload(evidence)">Повторить отправку</button>
+                      <button type="button" class="secondary" (click)="retryUpload(current.revision, evidence)">Повторить отправку</button>
                     }
                   }
                 }
               </section>
             }
           </div>
-          <p class="capture-progress" role="status">
-            @if (received() === current.evidenceTypes.length) {
-              Все доказательства получены. Продолжите проверку на компьютере.
-            } @else {
-              Получено {{ received() }} из {{ current.evidenceTypes.length }}.
-            }
-          </p>
+          @if (current.evidenceTypes.length) {
+            <p class="capture-progress" role="status">
+              @if (received() === current.evidenceTypes.length) {
+                Все доказательства получены. Продолжите проверку на компьютере.
+              } @else {
+                Получено {{ received() }} из {{ current.evidenceTypes.length }}.
+              }
+            </p>
+          }
         }
       }
     }

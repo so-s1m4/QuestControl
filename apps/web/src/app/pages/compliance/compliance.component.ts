@@ -8,6 +8,7 @@ import { firstValueFrom } from "rxjs";
 import { QrScannerComponent } from "../../shared/qr-scanner.component";
 import { LocationScopeService } from "../../core/location-scope.service";
 import { AuditCapturePanelComponent, type CaptureItem } from "./audit-capture-panel.component";
+import { AuditPhoneLinkComponent } from "./audit-phone-link.component";
 
 type EvidenceType = "PHOTO" | "QR" | "READING" | "FILE" | "COMMENT";
 type ScheduleKind = "MONTHLY" | "INTERVAL" | "FIXED";
@@ -144,7 +145,7 @@ async function encode(file: File): Promise<Upload> {
 
 @Component({
   selector: "app-compliance",
-  imports: [DatePipe, FormsModule, QrScannerComponent, AuditCapturePanelComponent],
+  imports: [DatePipe, FormsModule, QrScannerComponent, AuditCapturePanelComponent, AuditPhoneLinkComponent],
   templateUrl: "./compliance.component.html",
   styleUrl: "./compliance.component.css",
 })
@@ -154,6 +155,7 @@ export class ComplianceComponent {
   private router = inject(Router);
   private scope = inject(LocationScopeService);
   private readonly user = this.sessionUser();
+  readonly userId = this.user?.sub || "";
   private request = 0;
   readonly locations = this.scope.locations;
   readonly zones = signal<Zone[]>([]);
@@ -175,6 +177,7 @@ export class ComplianceComponent {
   readonly evidenceLabels = evidenceLabels;
   readonly evidenceTypes = Object.keys(evidenceLabels) as EvidenceType[];
   readonly selected = signal<Check | null>(null);
+  readonly phoneLinked = signal(false);
   private readonly capturedEvidence = signal<{ checkId: string; items: CaptureItem[] } | null>(null);
   readonly edited = signal<Requirement | null>(null);
   readonly manager = this.user?.role === "OWNER" || this.user?.role === "ADMIN";

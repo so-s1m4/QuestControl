@@ -64,10 +64,13 @@ const createRequirementInput = requirementConfig.extend({
   locationId: id, versionId: id.nullable().optional(), status: requirementStatus.optional(),
 });
 const updateRequirementInput = requirementConfig.partial().extend({ status: requirementStatus.optional() });
+const captureSelectionInput = z.object({ checkId: id.nullable() }).strict();
+const auditCaptureInput = captureSelectionInput.extend({ locationId: id, month });
+const auditCaptureUpdate = captureSelectionInput.extend({ revision: z.number().int().positive().safe().optional() });
 const captureEvidenceInput = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("PHOTO"), ...fileInput }).strict(),
-  z.object({ type: z.literal("FILE"), ...fileInput }).strict(),
-  z.object({ type: z.literal("QR"), value: safeText(longText) }).strict(),
+  z.object({ type: z.literal("PHOTO"), checkId: id.optional(), ...fileInput }).strict(),
+  z.object({ type: z.literal("FILE"), checkId: id.optional(), ...fileInput }).strict(),
+  z.object({ type: z.literal("QR"), checkId: id.optional(), value: safeText(longText) }).strict(),
 ]);
 const submissionInput = z.object({
   checkedOn: date,
@@ -245,6 +248,16 @@ function requireManager(req) {
 }
 
 const checkActive = "(c.status NOT IN ('COMPLETED','SUPERSEDED'))";
+const visibleAuditChecks = `c.location_id=$1 AND (NOT $4::boolean OR c.assignee_id=$5)
+  AND ((c.due_date >= $2 AND c.due_date < $3) OR ($6::boolean AND c.due_date<$2 AND ${checkActive})
+    OR ($6::boolean AND c.audit_id IS NULL AND ${checkActive}))`;
+
+function auditCheckScope(locationId, requestedMonth, today, user) {
+  const monthStart = requestedMonth + "-01";
+  return [locationId, monthStart, addAuditMonths(monthStart, 1),
+    !managerRoles.includes(user.role), user.sub, requestedMonth === today.slice(0, 7)];
+}
+
 const standalonePointer = `
   (SELECT max(c.due_date)::text FROM compliance_checks c JOIN compliance_requirements prior ON prior.id=c.requirement_id
     WHERE prior.series_id=r.series_id AND c.occurrence_key LIKE 'FIXED:%' AND c.status='COMPLETED') AS last_fixed,
@@ -518,9 +531,9 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     await handler(req, res);
   })];
 
-  async function requireLocation(req, locationId) {
-    if (!await locationAllowed(req, locationId)) throw new AuditError(403, "LOCATION_FORBIDDEN");
-    const today = await localDate(db, locationId);
+  async function requireLocation(req, locationId, client = db) {
+    if (!await locationAllowed(req, locationId, client)) throw new AuditError(403, "LOCATION_FORBIDDEN");
+    const today = await localDate(client, locationId);
     if (!today) throw new AuditError(404, "LOCATION_NOT_FOUND");
     return today;
   }
@@ -1004,17 +1017,146 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     }
   }));
 
-  const mobileCapture = handler => handle(async (req, res) => {
+  async function checkForAudit(client, checkId, locationId, requestedMonth, today, user) {
+    if (!checkId) return null;
+    return (await client.query(
+      `SELECT c.id,c.location_id,c.status,c.snapshot,c.opens_on::text AS opens_on_text
+       FROM compliance_checks c WHERE ${visibleAuditChecks} AND c.id=$7`,
+      [...auditCheckScope(locationId, requestedMonth, today, user), checkId],
+    )).rows[0] ?? null;
+  }
+
+  async function requireAuditSelection(client, checkId, locationId, requestedMonth, today, user) {
+    if (checkId && !await checkForAudit(client, checkId, locationId, requestedMonth, today, user)) {
+      throw new AuditError(404, "COMPLIANCE_CHECK_NOT_FOUND");
+    }
+  }
+
+  const auditCaptureRoute = handler => route(async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    await handler(req, res);
+  });
+  const pairNotFound = () => new AuditError(404, "AUDIT_CAPTURE_NOT_FOUND");
+  const captureExpired = () => new AuditError(410, "CAPTURE_LINK_EXPIRED");
+  const captureChanged = () => new AuditError(409, "CAPTURE_CHECK_CHANGED");
+
+  app.post("/compliance/audit-capture", ...auditCaptureRoute(async (req, res) => {
+    const { locationId, month: requestedMonth, checkId } = auditCaptureInput.parse(req.body);
+    const token = randomBytes(32).toString("base64url");
+    const pair = await transaction(db, async client => {
+      const today = await requireLocation(req, locationId, client);
+      await requireAuditSelection(client, checkId, locationId, requestedMonth, today, req.user);
+      return (await client.query(
+        `INSERT INTO compliance_audit_capture_pairs(location_id,audit_month,user_id,current_check_id,token_hash,expires_at)
+         VALUES($1,$2,$3,$4,$5,now()+interval '8 hours')
+         ON CONFLICT(location_id,audit_month,user_id) DO UPDATE SET id=excluded.id,
+           current_check_id=excluded.current_check_id,selection_revision=0,
+           token_hash=excluded.token_hash,expires_at=excluded.expires_at
+         RETURNING id,current_check_id AS "checkId",expires_at AS "expiresAt",selection_revision::float8 AS revision`,
+        [locationId, requestedMonth + "-01", req.user.sub, checkId, captureTokenHash(token)],
+      )).rows[0];
+    });
+    res.json({ ...pair, token });
+  }));
+
+  app.patch("/compliance/audit-capture/:id", ...auditCaptureRoute(async (req, res) => {
+    const pairId = id.parse(req.params.id);
+    const { checkId, revision } = auditCaptureUpdate.parse(req.body);
+    const pair = await transaction(db, async client => {
+      const { rows: [current] } = await client.query(
+        `SELECT location_id,to_char(audit_month,'YYYY-MM') AS month,current_check_id AS "checkId",
+          expires_at AS "expiresAt",selection_revision::float8 AS revision FROM compliance_audit_capture_pairs
+         WHERE id=$1 AND user_id=$2 AND expires_at>now() FOR UPDATE`, [pairId, req.user.sub],
+      );
+      if (!current) throw pairNotFound();
+      const today = await requireLocation(req, current.location_id, client);
+      const nextRevision = revision ?? Math.min(current.revision + 1, Number.MAX_SAFE_INTEGER);
+      if (nextRevision <= current.revision) {
+        return { id: pairId, checkId: current.checkId, expiresAt: current.expiresAt, revision: current.revision };
+      }
+      await requireAuditSelection(client, checkId, current.location_id, current.month, today, req.user);
+      return (await client.query(
+        `UPDATE compliance_audit_capture_pairs SET current_check_id=$2,selection_revision=$3 WHERE id=$1
+         RETURNING id,current_check_id AS "checkId",expires_at AS "expiresAt",selection_revision::float8 AS revision`,
+        [pairId, checkId, nextRevision],
+      )).rows[0];
+    });
+    res.json(pair);
+  }));
+
+  app.delete("/compliance/audit-capture/:id", ...auditCaptureRoute(async (req, res) => {
+    const { rows } = await db.query(
+      "DELETE FROM compliance_audit_capture_pairs WHERE id=$1 AND user_id=$2 RETURNING id",
+      [id.parse(req.params.id), req.user.sub],
+    );
+    if (!rows.length) throw pairNotFound();
+    res.status(204).end();
+  }));
+
+  function capturableEvidence(check, today) {
+    if (!check || !submittableStatuses.includes(check.status) || today < check.opens_on_text) return [];
+    return check.snapshot.evidenceTypes.filter(type => captureTypes.options.includes(type));
+  }
+
+  async function readMobilePair(client, hash, lockPair) {
+    return (await client.query(
+      `SELECT p.user_id,p.location_id,p.current_check_id AS "checkId",p.expires_at AS "expiresAt",
+         to_char(p.audit_month,'YYYY-MM') AS month,r.name AS role,l.name AS "locationName",
+         to_char(now() AT TIME ZONE l.timezone,'YYYY-MM-DD') AS today
+       FROM compliance_audit_capture_pairs p JOIN users u ON u.id=p.user_id JOIN roles r ON r.id=u.role_id
+       JOIN locations l ON l.id=p.location_id WHERE p.token_hash=$1 AND p.expires_at>now()
+       AND u.is_active AND u.deleted_at IS NULL ${lockPair ? "FOR UPDATE OF p" : ""}`, [hash],
+    )).rows[0] ?? null;
+  }
+
+  async function ensureCaptureDraft(client, checkId, userId) {
+    await client.query(
+      "DELETE FROM compliance_capture_sessions WHERE check_id=$1 AND user_id=$2 AND draft_expires_at<=now()",
+      [checkId, userId],
+    );
+    const { rows: [draft] } = await client.query(
+      `INSERT INTO compliance_capture_sessions(check_id,user_id,token_hash,expires_at,draft_expires_at)
+       VALUES($1,$2,$3,now(),now()+interval '7 days')
+       ON CONFLICT(check_id,user_id) DO UPDATE SET draft_expires_at=excluded.draft_expires_at RETURNING id`,
+      [checkId, userId, captureTokenHash(randomBytes(32))],
+    );
+    return draft.id;
+  }
+
+  async function mobileAuditCapture(client, pair, input) {
+    const user = { sub: pair.user_id, role: pair.role };
+    if (!eligibleRoles.includes(user.role) || !await locationAllowed({ user }, pair.location_id, client)) throw captureExpired();
+    if (input) {
+      if (!input.checkId || input.checkId !== pair.checkId) throw captureChanged();
+      await lockCheck(client, pair.checkId);
+    }
+    const check = await checkForAudit(client, pair.checkId, pair.location_id, pair.month, pair.today, user);
+    const evidenceTypes = capturableEvidence(check, pair.today);
+    if (input) {
+      if (!check || !evidenceTypes.length) throw captureChanged();
+      const draftId = await ensureCaptureDraft(client, check.id, user.sub);
+      await storeCapturedEvidence(client, draftId, check, evidenceTypes, input);
+    }
+    const items = evidenceTypes.length ? (await captureState(client, check.id, user.sub)).items : [];
+    return {
+      checkId: check?.id ?? null, title: check?.snapshot.title ?? null, locationName: pair.locationName,
+      photoCriteria: evidenceTypes.includes("PHOTO") ? check.snapshot.photoCriteria ?? [] : [], evidenceTypes, items,
+      expiresAt: pair.expiresAt,
+    };
+  }
+
+  const mobileCapture = (write = false) => handle(async (req, res) => {
     res.set("Cache-Control", "private, no-store");
     const token = /^Capture ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization") || "")?.[1];
-    const expired = () => new AuditError(410, "CAPTURE_LINK_EXPIRED");
-    if (!token) throw expired();
+    if (!token) throw captureExpired();
     const hash = captureTokenHash(token);
     const data = await transaction(db, async client => {
+      const pair = await readMobilePair(client, hash, write);
+      if (pair) return mobileAuditCapture(client, pair, write ? captureEvidenceInput.parse(req.body) : null);
       const { rows: [link] } = await client.query(
         "SELECT check_id FROM compliance_capture_sessions WHERE token_hash=$1 AND expires_at>now()", [hash],
       );
-      if (!link) throw expired();
+      if (!link) throw captureExpired();
       const check = await lockCheck(client, link.check_id);
       // Rotation, uploads and submission acquire the same check lock before modifying its capture drafts.
       const { rows: [session] } = await client.query(
@@ -1024,15 +1166,18 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
          AND u.is_active AND u.deleted_at IS NULL`,
         [hash, check.location_id, check.id],
       );
-      if (!session || !eligibleRoles.includes(session.role) || !submittableStatuses.includes(check.status)
-        || session.today < check.opens_on_text || (!managerRoles.includes(session.role) && check.assignee_id !== session.user_id)
-        || !await locationAllowed({ user: { sub: session.user_id, role: session.role } }, check.location_id, client)) throw expired();
-      const evidenceTypes = check.snapshot.evidenceTypes.filter(type => captureTypes.options.includes(type));
-      if (!evidenceTypes.length) throw expired();
-      await handler?.(req, client, { session, check, evidenceTypes });
+      if (!session || !eligibleRoles.includes(session.role) || (!managerRoles.includes(session.role) && check.assignee_id !== session.user_id)
+        || !await locationAllowed({ user: { sub: session.user_id, role: session.role } }, check.location_id, client)) throw captureExpired();
+      const evidenceTypes = capturableEvidence(check, session.today);
+      if (!evidenceTypes.length) throw captureExpired();
+      if (write) {
+        const input = captureEvidenceInput.parse(req.body);
+        if (input.checkId && input.checkId !== check.id) throw captureChanged();
+        await storeCapturedEvidence(client, session.id, check, evidenceTypes, input);
+      }
       return {
         ...await captureState(client, check.id, session.user_id),
-        title: check.snapshot.title, locationName: session.locationName,
+        checkId: check.id, title: check.snapshot.title, locationName: session.locationName,
         photoCriteria: check.snapshot.photoCriteria ?? [], evidenceTypes,
       };
     });
@@ -1040,14 +1185,15 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
   });
 
   app.get("/compliance/capture", mobileCapture());
-  app.put("/compliance/capture", mobileCapture(async (req, client, { session, check, evidenceTypes }) => {
-    const input = captureEvidenceInput.parse(req.body);
+  app.put("/compliance/capture", mobileCapture(true));
+
+  async function storeCapturedEvidence(client, sessionId, check, evidenceTypes, input) {
     if (!evidenceTypes.includes(input.type)) throw new AuditError(400, "CAPTURE_EVIDENCE_NOT_REQUIRED");
     const item = await normalizeEvidence(client, input, check);
     if (item.data) {
       const { rows: [{ bytes }] } = await client.query(
         "SELECT COALESCE(sum(octet_length(content)),0)::integer AS bytes FROM compliance_capture_evidence WHERE session_id=$1 AND type<>$2",
-        [session.id, item.type],
+        [sessionId, item.type],
       );
       if (bytes + item.data.length > MAX_FILE_BYTES) throw new AuditError(400, "EVIDENCE_FILES_TOO_LARGE");
     }
@@ -1055,19 +1201,18 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       `INSERT INTO compliance_capture_evidence(session_id,type,value,filename,mime_type,content) VALUES($1,$2,$3,$4,$5,$6)
        ON CONFLICT(session_id,type) DO UPDATE SET id=excluded.id,value=excluded.value,filename=excluded.filename,
          mime_type=excluded.mime_type,content=excluded.content,updated_at=now()`,
-      [session.id, item.type, item.value ?? null, item.filename ?? null, item.mimeType ?? null, item.data ?? null],
+      [sessionId, item.type, item.value ?? null, item.filename ?? null, item.mimeType ?? null, item.data ?? null],
     );
-    await client.query("UPDATE compliance_capture_sessions SET draft_expires_at=now()+interval '7 days' WHERE id=$1", [session.id]);
-  }));
+    await client.query("UPDATE compliance_capture_sessions SET draft_expires_at=now()+interval '7 days' WHERE id=$1", [sessionId]);
+  }
 
   app.get("/compliance/checks", ...route(async (req, res) => {
     const input = z.object({ locationId: id, month: month.optional() }).parse(req.query);
     const today = await requireLocation(req, input.locationId);
     const requestedMonth = input.month ?? today.slice(0, 7);
-    const monthStart = requestedMonth + "-01";
     const currentMonth = requestedMonth === today.slice(0, 7);
     const restrictToUser = !managerRoles.includes(req.user.role);
-    const params = [input.locationId, monthStart, addAuditMonths(monthStart, 1), restrictToUser, req.user.sub, currentMonth];
+    const params = auditCheckScope(input.locationId, requestedMonth, today, req.user);
     const auditRecord = (await db.query(
       `SELECT id,location_id,month::text AS month,created_at AS "createdAt" FROM compliance_monthly_audits WHERE location_id=$1 AND month=$2`,
       params.slice(0, 2),
@@ -1082,9 +1227,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
            'mimeType',e.mime_type,'verdict',e.verdict,'explanation',e.explanation) ORDER BY e.id)
            FROM compliance_evidence e WHERE e.submission_id=s.id),'[]')) ORDER BY s.submitted_at DESC)
          FROM compliance_submissions s WHERE s.check_id=c.id),'[]') AS submissions
-       FROM compliance_checks c WHERE c.location_id=$1 AND (NOT $4::boolean OR c.assignee_id=$5)
-       AND ((c.due_date >= $2 AND c.due_date < $3) OR ($6::boolean AND c.due_date<$2 AND ${checkActive})
-         OR ($6::boolean AND c.audit_id IS NULL AND ${checkActive}))
+       FROM compliance_checks c WHERE ${visibleAuditChecks}
        ORDER BY c.due_date,c.snapshot->>'title'`,
       params,
     )).rows.map(check => ({
@@ -1332,6 +1475,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       pending.push(scheduleComplianceChecks(db).then(() => queueNotifications(db))
         .then(() => deliverNotifications(db, sendNotification))
         .then(() => db.query("DELETE FROM compliance_capture_sessions WHERE draft_expires_at<=now()"))
+        .then(() => db.query("DELETE FROM compliance_audit_capture_pairs WHERE expires_at<=now()"))
         .finally(() => { scheduling = false; }));
     }
     if (!extracting) {

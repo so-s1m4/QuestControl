@@ -42,6 +42,12 @@
       <button type="button" [class.active]="tab === 'settings'" (click)="openAiSettings()">Настройки ИИ</button>
     </nav>
   }
+  @if (locationId && month && userId) {
+    <div [hidden]="tab !== 'checks'">
+      <app-audit-phone-link [userId]="userId" [locationId]="locationId" [month]="month"
+        [checkId]="selected()?.id || null" (linked)="phoneLinked.set($event)" />
+    </div>
+  }
   @if (tab === 'checks') {
     @if (manager) {
       <section class="panel" aria-labelledby="audit-final-report">
@@ -148,7 +154,8 @@
           <ul>@for (type of check.requirement.evidenceTypes; track type) { <li>{{ evidenceLabels[type] }}</li> }</ul>
           @if (canSubmit(check)) {
             @if (supportsPhoneCapture(check)) {
-              <app-audit-capture-panel [checkId]="check.id" [locked]="busy()" (itemsChanged)="updateCaptureItems($event)" />
+              <app-audit-capture-panel [checkId]="check.id" [phoneLinked]="phoneLinked()" [locked]="busy()"
+                (itemsChanged)="updateCaptureItems($event)" />
             }
             <form class="stack" (ngSubmit)="submitEvidence(check)">
               <label>Дата фактической проверки <input type="date" name="checkedOn" [(ngModel)]="checkedOn" required></label>

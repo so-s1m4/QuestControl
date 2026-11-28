@@ -6,13 +6,15 @@ import { QrScannerComponent } from "../../../shared/qr-scanner.component";
 type CaptureType = "PHOTO" | "QR" | "FILE";
 type CaptureItem = { id: string; type: CaptureType; filename: string | null };
 type Capture = {
-  title: string;
+  checkId?: string | null;
+  title: string | null;
   locationName: string;
   photoCriteria: string[];
   evidenceTypes: CaptureType[];
   items: CaptureItem[];
   expiresAt: string;
 };
+type DisplayedCapture = Capture & { revision: number };
 type Evidence = { type: "PHOTO" | "FILE"; file: File } | { type: "QR"; value: string };
 type Failure = { type: CaptureType; message: string; retry: Evidence | null };
 
@@ -101,12 +103,26 @@ function contentBase64(file: File): Promise<string> {
 export class ComplianceCaptureComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly destroy = inject(DestroyRef);
-  private controller?: AbortController;
+  private refreshRequest?: AbortController;
+  private uploadRequest?: AbortController;
+  private poll?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
   private token = "";
+  private revision = 0;
+  private previewItemId: string | null = null;
+  private readonly onVisibilityChange = () => {
+    if (document.hidden) this.stopPolling();
+    else void this.refresh();
+  };
 
-  readonly capture = signal<Capture | null>(null);
+  private readonly capture = signal<DisplayedCapture | null>(null);
+  readonly displayed = computed(() => {
+    const current = this.capture();
+    return current ? [current] : [];
+  });
   readonly status = signal<"loading" | "ready" | "expired" | "unavailable">("loading");
+  readonly reconnecting = signal(false);
+  readonly notice = signal("");
   readonly pending = signal<CaptureType | null>(null);
   readonly failure = signal<Failure | null>(null);
   readonly replacingQr = signal(false);
@@ -115,8 +131,12 @@ export class ComplianceCaptureComponent {
   readonly received = computed(() => this.capture()?.evidenceTypes.filter(type => this.receivedItem(type)).length || 0);
 
   constructor() {
-    this.route.fragment.pipe(takeUntilDestroyed()).subscribe(token => void this.open(token || ""));
-    this.destroy.onDestroy(() => this.clear());
+    this.route.fragment.pipe(takeUntilDestroyed()).subscribe(token => this.open(token || ""));
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
+    this.destroy.onDestroy(() => {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+      this.clear();
+    });
   }
 
   receivedItem(type: CaptureType) {
@@ -124,65 +144,93 @@ export class ComplianceCaptureComponent {
   }
 
   retryConnection() {
-    void this.open(this.token);
+    void this.refresh();
   }
 
-  chooseFile(type: "PHOTO" | "FILE", event: Event) {
+  chooseFile(revision: number, type: "PHOTO" | "FILE", event: Event) {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     input.value = "";
-    if (file) void this.send({ type, file });
+    if (file) void this.send(revision, { type, file });
   }
 
-  scan(value: string) {
-    void this.send({ type: "QR", value });
+  scan(revision: number, value: string) {
+    void this.send(revision, { type: "QR", value });
   }
 
-  retryUpload(evidence: Evidence) {
-    void this.send(evidence);
+  replaceQr(revision: number) {
+    if (this.capture()?.revision === revision) this.replacingQr.set(true);
   }
 
-  private async request(token: string, signal: AbortSignal, payload?: object): Promise<Capture> {
-    const response = await fetch(endpoint, {
-      method: payload ? "PUT" : "GET", cache: "no-store", credentials: "omit",
-      referrerPolicy: "no-referrer", redirect: "error", signal,
-      headers: { Authorization: `Capture ${token}`, ...(payload ? { "Content-Type": "application/json" } : {}) },
-      body: payload ? JSON.stringify(payload) : undefined,
-    });
-    if (!response.ok) {
-      const body = await response.json().catch(() => null);
-      throw new CaptureRequestError(response.status, body?.error || "");
+  retryUpload(revision: number, evidence: Evidence) {
+    void this.send(revision, evidence);
+  }
+
+  private async request(controller: AbortController, payload?: object): Promise<Capture> {
+    const deadline = setTimeout(() => controller.abort(), payload ? 45_000 : 8000);
+    try {
+      const response = await fetch(endpoint, {
+        method: payload ? "PUT" : "GET", cache: "no-store", credentials: "omit",
+        referrerPolicy: "no-referrer", redirect: "error", signal: controller.signal,
+        headers: { Authorization: `Capture ${this.token}`, ...(payload ? { "Content-Type": "application/json" } : {}) },
+        body: payload ? JSON.stringify(payload) : undefined,
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new CaptureRequestError(response.status, body?.error || "");
+      }
+      return await response.json();
+    } finally {
+      clearTimeout(deadline);
     }
-    return response.json();
   }
 
-  private async open(token: string) {
+  private open(token: string) {
     this.clear();
     this.token = token;
     this.capture.set(null);
     this.pending.set(null);
     this.failure.set(null);
     this.replacingQr.set(false);
+    this.reconnecting.set(false);
+    this.notice.set("");
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
       this.status.set("expired");
       return;
     }
-    const controller = new AbortController();
-    this.controller = controller;
     this.status.set("loading");
+    void this.refresh();
+  }
+
+  private async refresh() {
+    if (!this.token || this.status() === "expired" || this.refreshRequest) return;
+    clearTimeout(this.poll);
+    const request = new AbortController();
+    this.refreshRequest = request;
     try {
-      const capture = await this.request(token, controller.signal);
-      if (!controller.signal.aborted) this.setCapture(capture);
+      const capture = await this.request(request);
+      if (this.refreshRequest === request) this.setCapture(capture);
     } catch (error) {
-      if (!controller.signal.aborted) this.status.set(this.expired(error) ? "expired" : "unavailable");
+      if (this.refreshRequest !== request) return;
+      if (this.expired(error)) this.close();
+      else if (this.capture()) this.reconnecting.set(true);
+      else this.status.set("unavailable");
+    } finally {
+      if (this.refreshRequest === request) {
+        this.refreshRequest = undefined;
+        if (!document.hidden) this.poll = setTimeout(() => void this.refresh(), 2000);
+      }
     }
   }
 
-  private async send(evidence: Evidence) {
-    const controller = this.controller;
-    if (!controller || this.status() !== "ready" || this.pending()) return;
+  private async send(revision: number, evidence: Evidence) {
+    const check = this.capture();
+    if (!check || check.revision !== revision || !check.evidenceTypes.includes(evidence.type) || this.uploadRequest) return;
+    const request = new AbortController();
+    this.uploadRequest = request;
     this.pending.set(evidence.type);
     this.failure.set(null);
+    this.notice.set("");
     try {
       let photo: File | null = null;
       let payload: object;
@@ -195,16 +243,25 @@ export class ComplianceCaptureComponent {
         payload = { type: evidence.type, filename: file.name, mimeType, contentBase64: await contentBase64(file) };
         if (evidence.type === "PHOTO") photo = file;
       }
-      if (controller.signal.aborted) return;
-      const capture = await this.request(this.token, controller.signal, payload);
-      if (controller.signal.aborted) return;
-      if (!this.setCapture(capture)) return;
-      if (photo) this.setPreview(URL.createObjectURL(photo));
+      if (this.uploadRequest !== request) return;
+      const capture = await this.request(request, { ...payload, checkId: check.checkId });
+      if (this.uploadRequest !== request) return;
+      // A GET started before the upload response may still contain an older set of proofs.
+      this.stopPolling();
+      this.setCapture(capture);
+      void this.refresh();
+      if (this.capture()?.revision !== revision) return;
+      const photoItem = photo ? capture.items.find(item => item.type === "PHOTO") : null;
+      if (photo && photoItem) this.setPreview(URL.createObjectURL(photo), photoItem.id);
       if (evidence.type === "QR") this.replacingQr.set(false);
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (this.uploadRequest !== request) return;
       if (this.expired(error)) {
         this.close();
+      } else if (error instanceof CaptureRequestError && error.code === "CAPTURE_CHECK_CHANGED") {
+        this.notice.set("На компьютере переключили проверку. Сделайте новое доказательство для открытой проверки.");
+        this.stopPolling();
+        void this.refresh();
       } else {
         const failure = error instanceof CaptureRequestError ? error : null;
         this.failure.set({
@@ -214,21 +271,36 @@ export class ComplianceCaptureComponent {
         });
       }
     } finally {
-      if (!controller.signal.aborted) this.pending.set(null);
+      if (this.uploadRequest === request) {
+        this.uploadRequest = undefined;
+        this.pending.set(null);
+      }
     }
   }
 
-  private setCapture(capture: Capture): boolean {
+  private setCapture(capture: Capture) {
     clearTimeout(this.expiry);
     const remaining = new Date(capture.expiresAt).getTime() - Date.now();
     if (!Number.isFinite(remaining) || remaining <= 0) {
       this.close();
-      return false;
+      return;
     }
-    this.capture.set(capture);
+    const current = this.capture();
+    const switched = !current || current.checkId !== capture.checkId
+      || Boolean(current.evidenceTypes.length) !== Boolean(capture.evidenceTypes.length);
+    if (switched) {
+      if (this.pending()) this.notice.set("На компьютере переключили проверку. Для новой проверки добавьте своё доказательство.");
+      this.abortUpload();
+      this.failure.set(null);
+      this.replacingQr.set(false);
+      this.setPreview("");
+    } else if (this.previewItemId && !capture.items.some(item => item.id === this.previewItemId)) {
+      this.setPreview("");
+    }
+    this.capture.set({ ...capture, revision: switched ? ++this.revision : current.revision });
+    this.reconnecting.set(false);
     this.status.set("ready");
     this.expiry = setTimeout(() => this.close(), remaining);
-    return true;
   }
 
   private expired(error: unknown) {
@@ -243,15 +315,31 @@ export class ComplianceCaptureComponent {
     this.status.set("expired");
   }
 
-  private setPreview(url: string) {
+  private setPreview(url: string, itemId: string | null = null) {
     const previous = this.photoPreview();
     if (previous) URL.revokeObjectURL(previous);
+    this.previewItemId = itemId;
     this.photoPreview.set(url);
   }
 
   private clear() {
-    this.controller?.abort();
+    this.stopPolling();
+    this.abortUpload();
     clearTimeout(this.expiry);
     this.setPreview("");
+  }
+
+  private stopPolling() {
+    clearTimeout(this.poll);
+    const request = this.refreshRequest;
+    this.refreshRequest = undefined;
+    request?.abort();
+  }
+
+  private abortUpload() {
+    const request = this.uploadRequest;
+    this.uploadRequest = undefined;
+    request?.abort();
+    this.pending.set(null);
   }
 }

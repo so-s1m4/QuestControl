@@ -1,6 +1,5 @@
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { Component, DestroyRef, effect, inject, input, output, signal, untracked } from "@angular/core";
-import QRCode from "qrcode";
 import { catchError, exhaustMap, firstValueFrom, map, of, timeout, timer } from "rxjs";
 
 export type CaptureItem = {
@@ -18,28 +17,8 @@ const labels: Record<CaptureItem["type"], string> = { PHOTO: "Фото", QR: "QR
 @Component({
   selector: "app-audit-capture-panel",
   template: `
-    <section class="handoff" aria-labelledby="handoff-heading">
-      <div class="heading">
-        <div>
-          <h3 id="handoff-heading">Доказательства с телефона</h3>
-          <p>Снимите фото или отсканируйте метку на телефоне. Отправьте проверку с компьютера.</p>
-        </div>
-        <button type="button" class="secondary" [disabled]="working() || locked()" (click)="connect()">
-          {{ link() ? 'Обновить QR' : 'Подключить телефон' }}
-        </button>
-      </div>
-      @if (link(); as current) {
-        <div class="qr">
-          <img [src]="current.image" width="152" height="152" alt="QR-код для отправки доказательств с телефона">
-          <div>
-            <p>Наведите камеру телефона на QR-код.</p>
-            <p>Ссылка действует 30 минут. Полученные материалы сохраняются при обновлении QR.</p>
-            <a [href]="current.url" target="_blank" rel="noopener noreferrer">Открыть ссылку</a>
-          </div>
-        </div>
-      } @else if (expired()) {
-        <p role="status">Срок ссылки истёк. Подключите телефон снова, чтобы продолжить.</p>
-      }
+    @if (items().length || error() || syncError()) {
+    <section class="handoff" aria-label="Доказательства с телефона">
       @if (error()) { <p role="alert" class="handoff-error">{{ error() }}</p> }
       @if (syncError()) { <p role="status">Связь прервалась. Повторяем проверку новых вложений.</p> }
       @if (items().length) {
@@ -64,13 +43,11 @@ const labels: Record<CaptureItem["type"], string> = { PHOTO: "Фото", QR: "QR
         </ul>
       }
     </section>
+    }
   `,
   styles: `
     .handoff{display:grid;gap:12px;margin:16px 0;padding:16px;background:var(--surface,#fff);border:1px solid var(--line,#dce2eb);border-radius:14px;color:var(--ink,#111827)}
-    .heading,.qr{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
-    .heading h3,.handoff p{margin:0}.heading p,.qr p{margin-top:4px;color:var(--muted,#526074)}
-    .qr{justify-content:flex-start}.qr img{width:152px;height:152px;border-radius:10px;background:#fff}
-    a{display:inline-block;margin-top:6px;color:inherit;text-underline-offset:3px}
+    .handoff p{margin:0}
     button.secondary{background:var(--surface,#fff);border:1px solid var(--line,#dce2eb);color:var(--ink,#111827);box-shadow:none}
     .received{font-weight:700}.handoff-error{color:#af262f}.evidence-list{display:grid;gap:8px;list-style:none;padding:0;margin:0}
     li{display:grid;gap:8px;padding:10px;border:1px solid var(--line,#dce2eb);border-radius:10px;overflow-wrap:anywhere}
@@ -82,12 +59,11 @@ export class AuditCapturePanelComponent {
   private readonly http = inject(HttpClient);
   private readonly destroyRef = inject(DestroyRef);
   readonly checkId = input.required<string>();
+  readonly phoneLinked = input(false);
   readonly locked = input(false);
   readonly itemsChanged = output<{ checkId: string; items: CaptureItem[] }>();
   readonly items = signal<CaptureItem[]>([]);
-  readonly link = signal<{ url: string; image: string; expiresAt: number } | null>(null);
   readonly preview = signal<{ id: string; url: string } | null>(null);
-  readonly expired = signal(false);
   readonly working = signal(false);
   readonly error = signal("");
   readonly syncError = signal(false);
@@ -101,8 +77,6 @@ export class AuditCapturePanelComponent {
       untracked(() => {
         ++this.revision;
         this.syncUntil = 0;
-        this.link.set(null);
-        this.expired.set(false);
         this.working.set(false);
         this.error.set("");
         this.syncError.set(false);
@@ -110,14 +84,9 @@ export class AuditCapturePanelComponent {
       });
       let firstPoll = true;
       const updates = timer(0, 2500).pipe(exhaustMap(() => {
-        const currentLink = this.link();
-        const now = Date.now();
-        if (currentLink && currentLink.expiresAt <= now) {
-          this.link.set(null);
-          this.expired.set(true);
-        }
         if (this.working()) return of(null);
-        if (!firstPoll && (document.hidden || (this.syncUntil <= now && !this.syncError()))) return of(null);
+        const receiving = this.phoneLinked() || this.syncUntil > Date.now();
+        if (!firstPoll && (document.hidden || (!receiving && !this.syncError()))) return of(null);
         firstPoll = false;
         const revision = this.revision;
         return this.http.get<CaptureState>(this.endpoint(checkId)).pipe(
@@ -133,23 +102,6 @@ export class AuditCapturePanelComponent {
       onCleanup(() => updates.unsubscribe());
     });
     this.destroyRef.onDestroy(() => this.closePreview());
-  }
-
-  async connect() {
-    await this.perform(async (checkId, revision) => {
-      const state = await firstValueFrom(this.http.post<CaptureState & { token: string }>(this.endpoint(checkId), {}));
-      const expiresAt = Date.parse(state?.expiresAt || "");
-      if (!Array.isArray(state?.items) || !/^[A-Za-z0-9_-]{43}$/.test(state.token) || !Number.isFinite(expiresAt)) {
-        throw new Error("Invalid capture link");
-      }
-      const url = new URL("/compliance/capture", location.origin);
-      url.hash = state.token;
-      const image = await QRCode.toDataURL(url.href, { width: 304, margin: 2 });
-      if (!this.current(checkId, revision)) return;
-      this.link.set({ url: url.href, image, expiresAt });
-      this.expired.set(false);
-      this.applyState(checkId, state);
-    }, "Не удалось подключить телефон. Попробуйте ещё раз.");
   }
 
   async remove(item: CaptureItem) {

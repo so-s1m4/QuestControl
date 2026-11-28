@@ -7,6 +7,7 @@ import { addAuditMonths, registerComplianceAudits } from "../src/compliance-audi
 const migration = await readFile(new URL("../../../infra/postgres/migrations/042-compliance-audits.sql", import.meta.url), "utf8");
 const reportMigration = await readFile(new URL("../../../infra/postgres/migrations/045-compliance-audit-reports.sql", import.meta.url), "utf8");
 const captureMigration = await readFile(new URL("../../../infra/postgres/migrations/047-audit-mobile-capture.sql", import.meta.url), "utf8");
+const auditPairMigration = await readFile(new URL("../../../infra/postgres/migrations/048-audit-capture-pairs.sql", import.meta.url), "utf8");
 const zone = "00000000-0000-4000-8000-000000000014";
 const foreignZone = "00000000-0000-4000-8000-000000000015";
 const secondLocation = "00000000-0000-4000-8000-000000000016";
@@ -42,6 +43,7 @@ async function setup(runAi, reports = {}) {
   await pg.exec(reportMigration);
   await pg.exec(reportMigration);
   await pg.exec(captureMigration);
+  await pg.exec(auditPairMigration);
   await pg.exec("INSERT INTO roles VALUES('owner','OWNER'),('technician','TECHNICIAN'),('operator','OPERATOR'),('admin','ADMIN')");
   await pg.query("INSERT INTO users(id,role_id,display_name) VALUES($1,'owner','Owner'),($2,'technician','Technician'),($3,'operator','Operator'),($4,'admin','Admin')", [owner, technician, operator, admin]);
   await pg.query("INSERT INTO locations VALUES($1,'Vienna','Europe/Vienna'),($2,'Other','Europe/Vienna')", [location, secondLocation]);
@@ -87,7 +89,7 @@ async function setup(runAi, reports = {}) {
         statusCode: 200, headers: {},
         status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; },
         set(key, value) { this.headers[key] = value; return this; }, type(value) { return this.set("Content-Type", value); },
-        attachment(value) { return this.set("Content-Disposition", value); }, send(value) { this.body = value; },
+        attachment(value) { return this.set("Content-Disposition", value); }, send(value) { this.body = value; }, end() {},
       };
       await routes.get(method + "/compliance" + path)(
         { body, params, query, user, get: key => headers[key.toLowerCase()] }, response, error => { throw error; },
@@ -277,7 +279,7 @@ test("phone capture delivers validated proof to its desktop draft and closes on 
     assert.notEqual(stored.token_hash, first.token);
     const opened = await phone("get", first.token);
     assert.equal(opened.headers["Cache-Control"], "private, no-store");
-    assert.deepEqual(opened.body, { title: "Sound test", locationName: "Vienna", photoCriteria: ["Show the full speaker"],
+    assert.deepEqual(opened.body, { checkId: id, title: "Sound test", locationName: "Vienna", photoCriteria: ["Show the full speaker"],
       evidenceTypes: ["PHOTO", "QR"], items: [], expiresAt: first.expiresAt });
     assert.equal((await phone("put", first.token, { type: "FILE", ...pdf })).body.error, "CAPTURE_EVIDENCE_NOT_REQUIRED");
     assert.equal((await phone("put", first.token, { type: "QR", value: "unknown" })).body.error, "INVALID_INVENTORY_QR");
@@ -327,6 +329,95 @@ test("phone capture delivers validated proof to its desktop draft and closes on 
     assert.equal(check.submissions[0].evidence.find(item => item.type === "PHOTO").filename, "other.png");
     assert.equal((await submit(uploadedAgain.items[0].id)).body.error, "CAPTURE_EVIDENCE_CHANGED");
     assert.equal((await phone("get", renewed.token)).statusCode, 410);
+  } finally { await h.pg.close(); }
+});
+
+test("an audit phone pair follows authorized checks and never attaches stale uploads to the new selection", async () => {
+  const h = await setup(async () => ({ verdict: "ACCEPTED", explanation: "Enough evidence." }));
+  try {
+    const user = { sub: technician, role: "TECHNICIAN" };
+    const month = h.today.slice(0, 7);
+    for (const [title, type] of [["Door photo", "PHOTO"], ["Device tag", "QR"], ["Notes", "COMMENT"]]) {
+      const created = await h.call("post", "/requirements", { body: {
+        locationId: location, title, instructions: "Inspect the entry", expectedResult: "Meets the check",
+        evidenceTypes: [type], assigneeId: technician,
+      } });
+      assert.equal(created.statusCode, 201);
+    }
+    await h.worker.runOnce();
+    const checks = (await h.call("get", "/checks", { user })).body.checks;
+    const [photoCheck, qrCheck, commentCheck] = ["Door photo", "Device tag", "Notes"]
+      .map(title => checks.find(check => check.requirement.title === title));
+    const create = checkId => h.call("post", "/audit-capture", { user, body: { locationId: location, month, checkId } });
+    const select = (pairId, checkId, actor = user, revision) => h.call("patch", "/audit-capture/:id", {
+      user: actor, params: { id: pairId }, body: { checkId, ...(revision === undefined ? {} : { revision }) },
+    });
+    const phone = (method, token, body) => h.call(method, "/capture", { headers: { authorization: `Capture ${token}` }, body });
+    const { body: pair } = await create(null);
+    assert.match(pair.token, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(pair.revision, 0);
+    assert.deepEqual((await phone("get", pair.token)).body, {
+      checkId: null, title: null, locationName: "Vienna", photoCriteria: [], evidenceTypes: [], items: [], expiresAt: pair.expiresAt,
+    });
+    assert.equal((await select(pair.id, photoCheck.id, { sub: admin, role: "ADMIN" })).statusCode, 404);
+
+    const nextMonth = addAuditMonths(h.today, 1);
+    const { rows: [outsideMonth] } = await h.pg.query(
+      `INSERT INTO compliance_checks(requirement_id,location_id,audit_id,occurrence_key,snapshot,assignee_id,opens_on,due_date)
+       SELECT requirement_id,location_id,audit_id,'next_month_fixture',snapshot,assignee_id,opens_on,$2
+       FROM compliance_checks WHERE id=$1 RETURNING id`, [photoCheck.id, nextMonth],
+    );
+    const { rows: [outsideLocation] } = await h.pg.query(
+      `INSERT INTO compliance_checks(requirement_id,location_id,occurrence_key,snapshot,assignee_id,opens_on,due_date)
+       SELECT requirement_id,$2,'other_location_fixture',snapshot,assignee_id,opens_on,due_date
+       FROM compliance_checks WHERE id=$1 RETURNING id`, [photoCheck.id, secondLocation],
+    );
+    for (const candidate of [outsideMonth.id, outsideLocation.id]) {
+      assert.equal((await select(pair.id, candidate)).body.error, "COMPLIANCE_CHECK_NOT_FOUND");
+    }
+
+    const selected = await select(pair.id, photoCheck.id, user, 5);
+    assert.equal(selected.body.checkId, photoCheck.id);
+    assert.equal(selected.body.revision, 5);
+    for (const staleRevision of [4, 5]) {
+      assert.deepEqual((await select(pair.id, qrCheck.id, user, staleRevision)).body, selected.body);
+    }
+    assert.equal((await phone("get", pair.token)).body.title, "Door photo");
+    assert.equal((await phone("put", pair.token, photo)).body.error, "CAPTURE_CHECK_CHANGED");
+    const photoProof = (await phone("put", pair.token, { ...photo, checkId: photoCheck.id })).body.items[0];
+    assert.equal(photoProof.type, "PHOTO");
+    await select(pair.id, qrCheck.id);
+    assert.deepEqual((await phone("get", pair.token)).body.evidenceTypes, ["QR"]);
+    const stale = await phone("put", pair.token, { ...photo, checkId: photoCheck.id });
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.body.error, "CAPTURE_CHECK_CHANGED");
+    const qrProof = (await phone("put", pair.token, { type: "QR", value: qr, checkId: qrCheck.id })).body.items[0];
+    assert.equal(qrProof.type, "QR");
+
+    await select(pair.id, commentCheck.id);
+    const noCapture = (await phone("get", pair.token)).body;
+    assert.equal(noCapture.title, "Notes");
+    assert.deepEqual(noCapture.evidenceTypes, []);
+    await select(pair.id, photoCheck.id);
+    assert.equal((await phone("get", pair.token)).body.items[0].id, photoProof.id);
+    const submitted = await h.call("post", "/checks/:id/submit", {
+      params: { id: photoCheck.id }, user,
+      body: { checkedOn: h.today, evidence: [{ type: "PHOTO", captureEvidenceId: photoProof.id }] },
+    });
+    assert.equal(submitted.statusCode, 201);
+    assert.deepEqual((await phone("get", pair.token)).body.evidenceTypes, []);
+    await select(pair.id, qrCheck.id);
+    assert.equal((await phone("get", pair.token)).body.items[0].id, qrProof.id);
+
+    const { body: replacement } = await create(qrCheck.id);
+    assert.notEqual(replacement.id, pair.id);
+    assert.equal(replacement.revision, 0);
+    assert.equal((await phone("get", pair.token)).statusCode, 410);
+    assert.equal((await select(pair.id, null)).body.error, "AUDIT_CAPTURE_NOT_FOUND");
+    assert.equal((await phone("get", replacement.token)).body.items[0].id, qrProof.id);
+    const disconnected = await h.call("delete", "/audit-capture/:id", { user, params: { id: replacement.id } });
+    assert.equal(disconnected.statusCode, 204);
+    assert.equal((await phone("get", replacement.token)).statusCode, 410);
   } finally { await h.pg.close(); }
 });
 
