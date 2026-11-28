@@ -47,6 +47,7 @@ test("extracts document in the local runner and submits referenced text in bound
     assert.equal(body.base64, undefined);
     assert.ok(body.prompt.length < 12_000);
     assert.match(body.prompt, /Страница 1/);
+    assert.match(body.prompt, /Set scheduleKind to MONTHLY/);
     const batch = JSON.parse(body.prompt.split("\nData: ")[1]);
     const requirements = batch.some(section => section.text.includes(dutyQuote)) ? [{
       ...draft, auditBasis: { kind: "VERIFICATION_DUTY", dutyQuote, timingQuote: "Alle sechs Monate", timingReference: "Страница 1" },
@@ -153,6 +154,28 @@ test("keeps a documented staffing review whose schedule continues on the next pa
   const result = await runAi("extractRequirements", { mimeType: "application/pdf", base64: "AA==" });
   assert.deepEqual(result.requirements, [{ ...draft, photoCriteria: [] }]);
   assert.match(result.unreadableSections[0], /Страница 1.*сверки/);
+});
+
+test("finds citations under repeated DOCX headings", async () => {
+  const reference = "Maintenance";
+  const firstDuty = "Test the alarm every six months.";
+  const secondDuty = "Check the backup battery monthly.";
+  const drafts = [
+    { title: "Проверка сигнализации", scheduleKind: "INTERVAL", intervalMonths: 6 },
+    { title: "Проверка батареи", scheduleKind: "MONTHLY" },
+  ].map(draft => ({ ...draft, sourceReference: reference, instructions: "Выполнить проверку", expectedResult: "Готово", evidenceTypes: ["FILE"] }));
+  const runAi = createQuestControlAi({ routerUrl, token, documentRunnerUrl, fetcher: async url => {
+    if (url.origin === documentRunnerUrl) {
+      return Response.json({ sections: [firstDuty, secondDuty].map(text => ({ reference, text })), unreadableSections: [] });
+    }
+    return json({ requirements: [
+      { ...drafts[0], auditBasis: { kind: "VERIFICATION_DUTY", dutyQuote: firstDuty, timingQuote: "every six months", timingReference: reference } },
+      { ...drafts[1], auditBasis: { kind: "VERIFICATION_DUTY", dutyQuote: secondDuty, timingQuote: "monthly", timingReference: reference } },
+    ], unreadableSections: [] });
+  } });
+  const result = await runAi("extractRequirements", { mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", base64: "AA==" });
+  assert.deepEqual(result.requirements, drafts.map(draft => ({ ...draft, photoCriteria: [] })));
+  assert.deepEqual(result.unreadableSections, []);
 });
 
 test("reads the server catalog and routes saved choices independently", async () => {
