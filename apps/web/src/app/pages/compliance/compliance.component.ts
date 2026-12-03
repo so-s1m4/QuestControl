@@ -32,7 +32,7 @@ type Requirement = Zoned & {
   reminderTime: string; reminderOffsetsDays: number[]; repeatHours: number;
   escalateAfterDays: number; status: RequirementStatus;
 };
-type SubmittedEvidence = { id: string; type: EvidenceType; filename?: string; value?: string; verdict?: string; explanation?: string };
+type SubmittedEvidence = { id: string; type: EvidenceType; filename?: string; value?: string; verdict?: string | null; explanation?: string | null };
 type Submission = { id: string; checkedOn: string; submittedAt: string; evidence: SubmittedEvidence[] };
 type Check = {
   id: string; requirementId: string; assigneeId: string | null; status: string; dueDate: string;
@@ -183,7 +183,11 @@ export class ComplianceComponent {
   readonly weeklyDays = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
   readonly selected = signal<Check | null>(null);
   readonly phoneLinked = signal(false);
+  readonly latestPhotos = computed(() => this.selected()?.submissions[0]?.evidence.filter(item => item.type === "PHOTO") ?? []);
+  readonly latestPhotosNeedWork = computed(() => this.latestPhotos().some(item => item.verdict === "REWORK" || item.verdict === "NONCOMPLIANT"));
   private readonly capturedEvidence = signal<{ checkId: string; items: CaptureItem[] } | null>(null);
+  private readonly checkDrafts = new Map<string, { checkedOn: string; evidence: EvidenceDraft[]; reviewComment: string }>();
+  private phoneSelection = 0;
   readonly edited = signal<Requirement | null>(null);
   readonly deletionTarget = signal<Requirement | null>(null);
   private readonly requirementDialog = viewChild<ElementRef<HTMLDialogElement>>("requirementDialog");
@@ -231,6 +235,7 @@ export class ComplianceComponent {
       const zoneId = params.get("zoneId") || "";
       if (zoneId !== this.zoneId()) {
         this.zoneId.set(zoneId);
+        this.rememberCheckDraft();
         this.selected.set(null);
       }
     });
@@ -301,6 +306,8 @@ export class ComplianceComponent {
   }
 
   changeScope() {
+    this.phoneSelection++;
+    this.checkDrafts.clear();
     this.selected.set(null);
     this.edited.set(null);
     this.deletionTarget.set(null);
@@ -333,6 +340,8 @@ export class ComplianceComponent {
   }
 
   changeZone(zoneId: string) {
+    this.phoneSelection++;
+    this.rememberCheckDraft();
     this.zoneId.set(zoneId);
     this.selected.set(null);
     void this.router.navigate([], {
@@ -508,11 +517,48 @@ export class ComplianceComponent {
 
   openCheck(check: Check) {
     if (this.selected()?.id === check.id) return;
+    this.phoneSelection++;
+    this.rememberCheckDraft();
     this.selected.set(check);
     this.capturedEvidence.set(null);
-    this.checkedOn = today();
-    this.evidence = check.requirement.evidenceTypes.map(type => ({ type }));
-    this.reviewComment = "";
+    const saved = this.checkDrafts.get(check.id);
+    this.checkedOn = saved?.checkedOn ?? today();
+    this.evidence = saved?.evidence ?? check.requirement.evidenceTypes.map(type => ({ type }));
+    this.reviewComment = saved?.reviewComment ?? "";
+  }
+
+  async followPhoneCheck(checkId: string | null) {
+    const selection = ++this.phoneSelection;
+    if (checkId === this.selected()?.id) return;
+    if (!checkId) {
+      this.rememberCheckDraft();
+      this.selected.set(null);
+      this.capturedEvidence.set(null);
+      return;
+    }
+
+    let check = this.audit().checks.find(item => item.id === checkId);
+    if (!check) {
+      await this.reload();
+      if (selection !== this.phoneSelection) return;
+      check = this.audit().checks.find(item => item.id === checkId);
+    }
+    if (!check) return;
+    if (!this.matchesZone(check.requirement)) {
+      this.zoneId.set("");
+      void this.router.navigate([], {
+        relativeTo: this.route, queryParams: { zoneId: null, check: null },
+        queryParamsHandling: "merge", replaceUrl: true,
+      });
+    }
+    this.openCheck(check);
+  }
+
+  private rememberCheckDraft() {
+    const check = this.selected();
+    if (check && (this.canSubmit(check) || check.status === "UNDER_REVIEW")) {
+      this.checkDrafts.set(check.id, { checkedOn: this.checkedOn, evidence: this.evidence, reviewComment: this.reviewComment });
+    }
   }
 
   canSubmit(check: Check) {
@@ -553,6 +599,7 @@ export class ComplianceComponent {
         return { type, captureEvidenceId: captured?.id };
       }));
       await firstValueFrom(this.http.post(api + `/checks/${check.id}/submit`, { checkedOn, evidence }));
+      this.checkDrafts.delete(check.id);
       if (this.selected()?.id === check.id) {
         this.capturedEvidence.set(null);
         this.evidence = check.requirement.evidenceTypes.map(type => ({ type }));

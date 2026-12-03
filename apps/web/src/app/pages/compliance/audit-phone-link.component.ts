@@ -15,7 +15,7 @@ const endpoint = "/api/compliance/audit-capture";
         <div>
           <h2 id="audit-phone-heading">Телефон для аудита</h2>
           @if (pair()) {
-            <p role="status">{{ syncing() ? 'Открываем выбранную проверку на телефоне…' : 'Телефон следует за выбранной проверкой.' }}</p>
+            <p role="status">{{ syncing() ? 'Открываем выбранную проверку на телефоне…' : 'Выбранная проверка синхронизируется с телефоном.' }}</p>
           } @else {
             <p>Подключите телефон один раз, чтобы добавлять фото, QR-метки и файлы в течение аудита.</p>
           }
@@ -63,6 +63,7 @@ export class AuditPhoneLinkComponent {
   readonly month = input.required<string>();
   readonly checkId = input<string | null>(null);
   readonly linked = output<boolean>();
+  readonly selectionChanged = output<string | null>();
   readonly pair = signal<Pair | null>(null);
   readonly link = signal<PairLink | null>(null);
   readonly showQr = signal(false);
@@ -72,23 +73,29 @@ export class AuditPhoneLinkComponent {
   readonly toggleQr = (value: boolean) => !value;
   private readonly storageKey = computed(() => `questcontrol.audit-phone.${this.userId()}.${this.locationId()}.${this.month()}`);
   private readonly syncingPairs = new Set<string>();
+  private readonly readingPairs = new Set<string>();
+  private desktopScope = "";
+  private desktopCheckId: string | null = null;
+  private desktopSelectionVersion = 0;
+  private restoringPairId: string | null = null;
   private lastRevision = 0;
-  private verifyRestored = false;
   private retry?: ReturnType<typeof setTimeout>;
 
   constructor() {
     effect(() => {
       const key = this.storageKey();
       untracked(() => {
-        clearTimeout(this.retry);
+        this.desktopSelectionVersion++;
+        this.clearRetry();
         this.working.set(false);
         this.syncing.set(false);
         this.link.set(null);
         this.showQr.set(false);
         this.error.set("");
         const restored = this.restore(key);
-        this.verifyRestored = Boolean(restored);
+        this.restoringPairId = restored?.id ?? null;
         this.pair.set(restored);
+        if (restored) void this.pollSelection();
       });
     });
     effect(onCleanup => {
@@ -102,11 +109,28 @@ export class AuditPhoneLinkComponent {
       onCleanup(() => clearTimeout(timer));
     });
     effect(() => {
-      const pair = this.pair();
+      const key = this.storageKey();
       const selected = this.checkId();
-      if (pair && (this.verifyRestored || selected !== pair.checkId)) untracked(() => void this.syncSelection(pair.id));
+      untracked(() => {
+        const changed = this.desktopScope === key && this.desktopCheckId !== selected;
+        this.desktopScope = key;
+        this.desktopCheckId = selected;
+        if (!changed) return;
+        this.desktopSelectionVersion++;
+        this.restoringPairId = null;
+        this.clearRetry();
+        const pair = this.pair();
+        if (pair && selected !== pair.checkId) void this.syncSelection(pair.id);
+      });
     });
-    this.destroy.onDestroy(() => clearTimeout(this.retry));
+    const poll = setInterval(() => void this.pollSelection(), 2500);
+    const onVisibilityChange = () => { if (!document.hidden) void this.pollSelection(); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    this.destroy.onDestroy(() => {
+      this.clearRetry();
+      clearInterval(poll);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    });
   }
 
   async connect() {
@@ -114,15 +138,17 @@ export class AuditPhoneLinkComponent {
     const key = this.storageKey();
     this.working.set(true);
     this.error.set("");
+    let connectedId: string | undefined;
     try {
       const { token, ...pair } = await firstValueFrom(this.http.post<Pair & { token: string }>(endpoint, {
         locationId: this.locationId(), month: this.month(), checkId: this.checkId(),
       }).pipe(timeout(15_000)));
       if (!this.validPair(pair) || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("Invalid audit pairing");
       if (!this.currentScope(key)) return;
-      this.verifyRestored = false;
+      this.restoringPairId = null;
       this.store(key, pair);
       this.pair.set(pair);
+      connectedId = pair.id;
       const url = new URL("/compliance/capture", location.origin);
       url.hash = token;
       const image = await QRCode.toDataURL(url.href, { width: 304 });
@@ -132,7 +158,12 @@ export class AuditPhoneLinkComponent {
     } catch {
       if (this.currentScope(key)) this.error.set("Не удалось подключить телефон. Попробуйте ещё раз.");
     } finally {
-      if (this.currentScope(key)) this.working.set(false);
+      if (this.currentScope(key)) {
+        this.working.set(false);
+        if (connectedId && this.pair()?.id === connectedId && this.pair()?.checkId !== this.checkId()) {
+          void this.syncSelection(connectedId);
+        }
+      }
     }
   }
 
@@ -154,24 +185,50 @@ export class AuditPhoneLinkComponent {
     }
   }
 
+  private async pollSelection() {
+    const pair = this.pair();
+    if (!pair || document.hidden || this.working() || this.retry !== undefined
+      || this.syncingPairs.has(pair.id) || this.readingPairs.has(pair.id)) return;
+    const key = this.storageKey();
+    const selected = this.checkId();
+    const selectionVersion = this.desktopSelectionVersion;
+    const current = () => this.currentScope(key) && this.pair()?.id === pair.id && !document.hidden && !this.working()
+      && !this.syncingPairs.has(pair.id) && this.retry === undefined
+      && this.checkId() === selected && this.desktopSelectionVersion === selectionVersion;
+    this.readingPairs.add(pair.id);
+    try {
+      const updated = await firstValueFrom(this.http.get<Pair>(`${endpoint}/${pair.id}`).pipe(timeout(10_000)));
+      if (!current() || !this.validPair(updated) || updated.id !== pair.id) return;
+      const revision = this.pair()?.revision ?? 0;
+      if (updated.revision < revision || (updated.revision === revision && this.restoringPairId !== pair.id)) return;
+      this.restoringPairId = null;
+      this.store(key, updated);
+      this.pair.set(updated);
+      if (updated.checkId !== this.checkId()) this.selectionChanged.emit(updated.checkId);
+    } catch (failure) {
+      if (current() && this.missing(failure)) this.reset("Подключение закрыто. Чтобы продолжить, создайте новый QR.");
+    } finally {
+      this.readingPairs.delete(pair.id);
+    }
+  }
+
   private async syncSelection(pairId: string) {
-    if (this.syncingPairs.has(pairId)) return;
+    if (this.working() || this.syncingPairs.has(pairId)) return;
     const key = this.storageKey();
     const current = () => this.currentScope(key) && this.pair()?.id === pairId;
-    clearTimeout(this.retry);
+    this.clearRetry();
     this.syncingPairs.add(pairId);
     this.syncing.set(true);
     try {
       // Finish requests in order so a slower response cannot move the phone back to an earlier check.
       while (current()) {
         const checkId = this.checkId();
-        if (!this.verifyRestored && this.pair()?.checkId === checkId) break;
+        if (this.pair()?.checkId === checkId) break;
         const revision = Math.max(Date.now(), this.lastRevision + 1, (this.pair()?.revision ?? 0) + 1);
         this.lastRevision = revision;
         const updated = await firstValueFrom(this.http.patch<Pair>(`${endpoint}/${pairId}`, { checkId, revision }).pipe(timeout(10_000)));
         if (!current()) break;
         if (!this.validPair(updated) || updated.id !== pairId) throw new Error("Invalid audit pairing");
-        this.verifyRestored = false;
         this.store(key, updated);
         this.pair.set(updated);
         this.error.set("");
@@ -184,7 +241,10 @@ export class AuditPhoneLinkComponent {
         this.error.set("Не удалось открыть эту проверку на телефоне.");
       } else {
         this.error.set("Связь прервалась. Повторяем переключение проверки.");
-        this.retry = setTimeout(() => { if (current()) void this.syncSelection(pairId); }, 2500);
+        this.retry = setTimeout(() => {
+          this.retry = undefined;
+          if (current()) void this.syncSelection(pairId);
+        }, 2500);
       }
     } finally {
       this.syncingPairs.delete(pairId);
@@ -214,9 +274,13 @@ export class AuditPhoneLinkComponent {
       else sessionStorage.removeItem(key);
     } catch { /* The current tab can still use its in-memory pairing. */ }
   }
-  private reset(message = "") {
+  private clearRetry() {
     clearTimeout(this.retry);
-    this.verifyRestored = false;
+    this.retry = undefined;
+  }
+  private reset(message = "") {
+    this.clearRetry();
+    this.restoringPairId = null;
     this.store(this.storageKey(), null);
     this.pair.set(null);
     this.link.set(null);

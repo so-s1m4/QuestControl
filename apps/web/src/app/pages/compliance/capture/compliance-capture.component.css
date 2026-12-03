@@ -87,3 +87,9 @@ header .location, .criteria-label { font-weight: 700; }
 .disabled, button:disabled { opacity: .55; cursor: default; }
 .error { padding: 8px 10px; border-radius: 7px; color: var(--capture-error); background: var(--capture-error-bg); }
 .capture-progress { margin-top: 16px; color: var(--capture-muted); line-height: 1.5; }
+.photo-feedback, .check-navigation { display: grid; gap: 8px; margin-top: 16px; }
+.photo-feedback { padding: 14px; border: 1px solid var(--capture-line); border-radius: 12px; }
+.photo-feedback p, .check-navigation p { line-height: 1.5; }
+.feedback-result { display: grid; gap: 4px; padding: 8px 10px; border-radius: 7px; }
+.feedback-result.accepted { color: var(--capture-success); background: var(--capture-success-bg); }
+.check-navigation button { width: 100%; }

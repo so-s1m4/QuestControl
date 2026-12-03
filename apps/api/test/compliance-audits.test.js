@@ -530,6 +530,7 @@ test("an audit phone pair follows authorized checks and never attaches stale upl
     assert.equal(pair.revision, 0);
     assert.deepEqual((await phone("get", pair.token)).body, {
       checkId: null, title: null, locationName: "Vienna", photoCriteria: [], evidenceTypes: [], items: [], expiresAt: pair.expiresAt,
+      pairRevision: 0, canAdvance: true, checkStatus: null, photoFeedback: [],
     });
     assert.equal((await select(pair.id, photoCheck.id, { sub: admin, role: "ADMIN" })).statusCode, 404);
 
@@ -590,6 +591,78 @@ test("an audit phone pair follows authorized checks and never attaches stale upl
     const disconnected = await h.call("delete", "/audit-capture/:id", { user, params: { id: replacement.id } });
     assert.equal(disconnected.statusCode, 204);
     assert.equal((await phone("get", replacement.token)).statusCode, 410);
+  } finally { await h.pg.close(); }
+});
+
+test("the paired phone can advance within its audit and read only the latest submitted photo feedback", async () => {
+  let verdict = "REWORK";
+  const h = await setup(async () => ({ verdict, explanation: verdict === "REWORK" ? "The lower hinge is out of frame." : "The hinge is visible." }));
+  try {
+    const user = { sub: technician, role: "TECHNICIAN" };
+    const month = h.today.slice(0, 7);
+    for (const [title, type, assigneeId] of [
+      ["01 Door photo", "PHOTO", technician], ["02 Not assigned", "PHOTO", operator],
+      ["03 Not open", "PHOTO", technician], ["04 Desktop notes", "COMMENT", technician],
+    ]) {
+      assert.equal((await h.call("post", "/requirements", { body: {
+        locationId: location, title, instructions: "Inspect the entry", expectedResult: "Meets the check",
+        evidenceTypes: [type], assigneeId,
+      } })).statusCode, 201);
+    }
+    await h.worker.runOnce();
+    const checks = (await h.call("get", "/checks", { user })).body.checks;
+    const [photoCheck, notOpen, notes] = ["01 Door photo", "03 Not open", "04 Desktop notes"]
+      .map(title => checks.find(check => check.requirement.title === title));
+    await h.pg.query("UPDATE compliance_checks SET opens_on=$2::date+1 WHERE id=$1", [notOpen.id, h.today]);
+
+    const { body: pair } = await h.call("post", "/audit-capture", { user, body: { locationId: location, month, checkId: null } });
+    const phone = (method, path, body) => h.call(method, path, { headers: { authorization: `Capture ${pair.token}` }, body });
+    const advance = (checkId, revision) => phone("post", "/capture/next", { checkId, revision });
+    const status = (actor = user) => h.call("get", "/audit-capture/:id", { user: actor, params: { id: pair.id } });
+    const select = checkId => h.call("patch", "/audit-capture/:id", { user, params: { id: pair.id }, body: { checkId } });
+    assert.equal((await status({ sub: admin, role: "ADMIN" })).statusCode, 404);
+    const { body: first } = await advance(null, 0);
+    assert.equal(first.checkId, photoCheck.id);
+    assert.equal(first.pairRevision, 1);
+    assert.equal(first.canAdvance, true);
+    assert.deepEqual((await status()).body, { id: pair.id, checkId: photoCheck.id, expiresAt: pair.expiresAt, revision: 1 });
+    assert.equal((await advance(null, 0)).body.error, "CAPTURE_CHECK_CHANGED");
+
+    await select(notes.id);
+    await select(photoCheck.id);
+    const upload = revision => phone("put", "/capture", { ...photo, checkId: photoCheck.id, revision });
+    assert.equal((await upload(1)).body.error, "CAPTURE_CHECK_CHANGED");
+    const { body: current } = await upload(3);
+    assert.equal(current.items.length, 1);
+    assert.deepEqual(current.photoFeedback, []);
+
+    const submit = evidence => h.call("post", "/checks/:id/submit", {
+      params: { id: photoCheck.id }, user, body: { checkedOn: h.today, evidence },
+    });
+    assert.equal((await submit([{ type: "PHOTO", captureEvidenceId: current.items[0].id }])).statusCode, 201);
+    const view = async () => (await phone("get", "/capture")).body;
+    assert.equal((await view()).checkStatus, "PENDING_AI");
+    await h.worker.runOnce();
+    const rejected = await view();
+    assert.equal(rejected.checkStatus, "REWORK");
+    assert.deepEqual(rejected.photoFeedback, [{ verdict: "REWORK", explanation: "The lower hinge is out of frame." }]);
+
+    assert.equal((await submit([photo])).statusCode, 201);
+    assert.deepEqual((await view()).photoFeedback, [{ verdict: null, explanation: null }]);
+    verdict = "ACCEPTED";
+    await h.worker.runOnce();
+    const accepted = await view();
+    assert.equal(accepted.checkStatus, "COMPLETED");
+    assert.deepEqual(accepted.photoFeedback, [{ verdict: "ACCEPTED", explanation: "The hinge is visible." }]);
+
+    const { body: next } = await advance(photoCheck.id, 3);
+    assert.equal(next.checkId, notes.id);
+    assert.equal(next.pairRevision, 4);
+    assert.equal(next.checkStatus, "OPEN");
+    assert.equal(next.canAdvance, false);
+    assert.deepEqual(next.photoFeedback, []);
+    assert.deepEqual((await advance(notes.id, 4)).body, next);
+    assert.equal((await status()).body.checkId, notes.id);
   } finally { await h.pg.close(); }
 });
 

@@ -194,6 +194,17 @@ input::file-selector-button {
 }
 .history { border-top: 1px solid var(--line); padding: 12px 0; display: grid; gap: 8px; }
 .history p { margin: 4px 0; }
+.photo-feedback {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--audit-raised);
+}
+.panel .photo-feedback h3,.panel .photo-feedback p { margin: 0; }
+.panel .photo-feedback p { margin-top: 6px; }
+.photo-feedback.needs-work { border-color: var(--audit-danger-line); background: var(--audit-danger-bg); }
+.compliance .photo-feedback.needs-work :is(h3,p) { color: var(--audit-danger-ink); }
 .summary li { margin-block: 6px; }
 .summary span { display: block; }
 .wide { grid-column: 1 / -1; }

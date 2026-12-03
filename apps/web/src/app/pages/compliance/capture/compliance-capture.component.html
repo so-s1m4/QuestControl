@@ -20,12 +20,16 @@
             <p class="location">{{ current.locationName }}</p>
             @if (current.checkId === null) {
               <h1>Телефон подключён к аудиту</h1>
-              <p>Выберите проверку на компьютере. Она откроется здесь автоматически.</p>
+              @if (current.canAdvance) {
+                <p>Откройте первый пункт здесь или выберите проверку на компьютере.</p>
+              } @else {
+                <p>Выберите проверку на компьютере. Она откроется здесь автоматически.</p>
+              }
             } @else {
               <h1>{{ current.title }}</h1>
               @if (current.evidenceTypes.length) {
                 <p>Добавьте доказательства здесь и завершите проверку на компьютере.</p>
-              } @else {
+              } @else if (current.checkStatus !== 'PENDING_AI' && !current.photoFeedback?.length) {
                 <p>Для этой проверки на телефоне ничего добавлять не нужно.</p>
               }
             }
@@ -34,6 +38,25 @@
             <p class="capture-state" role="status">Связь прервалась. Подключаемся снова…</p>
           }
           @if (notice()) { <p class="capture-state" role="status">{{ notice() }}</p> }
+          @let feedback = current.photoFeedback || [];
+          @if (current.checkStatus === 'PENDING_AI' || feedback.length) {
+            <section class="photo-feedback" aria-label="Проверка фото" aria-live="polite">
+              <h2>Проверка фото</h2>
+              @if (current.checkStatus === 'PENDING_AI') { <p>Агент проверяет фото…</p> }
+              @for (item of feedback; track $index) {
+                @if (item.verdict || item.explanation) {
+                  <div class="feedback-result" [class.error]="item.verdict === 'REWORK' || item.verdict === 'NONCOMPLIANT'"
+                    [class.accepted]="item.verdict === 'ACCEPTED'">
+                    @if (item.verdict; as verdict) { <strong>{{ photoVerdicts[verdict] || 'Результат проверки' }}</strong> }
+                    @if (item.explanation) { <p>{{ item.explanation }}</p> }
+                  </div>
+                }
+              }
+              @if (photoNeedsWork() && current.evidenceTypes.includes('PHOTO')) {
+                <p>Исправьте замечания, переснимите фото и отправьте доказательства с компьютера.</p>
+              }
+            </section>
+          }
           <div class="evidence-list">
             @for (type of current.evidenceTypes; track type) {
               @let item = receivedItem(type);
@@ -54,27 +77,27 @@
                       <img class="photo-preview" [src]="preview" alt="Фотография, полученная на компьютере">
                     }
                     <div class="capture-actions">
-                      <label class="picker primary" [class.disabled]="pending()">
-                        <span>{{ item ? 'Переснять фото' : 'Сделать фото' }}</span>
-                        <input type="file" accept="image/*" capture="environment" [disabled]="pending() !== null" (change)="chooseFile(current.revision, 'PHOTO', $event)">
+                      <label class="picker primary" [class.disabled]="busy()">
+                        <span>{{ item || photoNeedsWork() ? 'Переснять фото' : 'Сделать фото' }}</span>
+                        <input type="file" accept="image/*" capture="environment" [disabled]="busy()" (change)="chooseFile(current.revision, 'PHOTO', $event)">
                       </label>
-                      <label class="picker secondary" [class.disabled]="pending()">
+                      <label class="picker secondary" [class.disabled]="busy()">
                         <span>Выбрать фото</span>
-                        <input type="file" accept="image/*" [disabled]="pending() !== null" (change)="chooseFile(current.revision, 'PHOTO', $event)">
+                        <input type="file" accept="image/*" [disabled]="busy()" (change)="chooseFile(current.revision, 'PHOTO', $event)">
                       </label>
                     </div>
                   }
                   @case ('QR') {
                     @if (item && !replacingQr()) {
-                      <button type="button" class="secondary" [disabled]="pending() !== null" (click)="replaceQr(current.revision)">Заменить QR-код</button>
-                    } @else if (!pending()) {
+                      <button type="button" class="secondary" [disabled]="busy()" (click)="replaceQr(current.revision)">Заменить QR-код</button>
+                    } @else if (!busy()) {
                       <app-qr-scanner (scanned)="scan(current.revision, $event)" />
                     }
                   }
                   @case ('FILE') {
-                    <label class="picker secondary" [class.disabled]="pending()">
+                    <label class="picker secondary" [class.disabled]="busy()">
                       <span>{{ item ? 'Заменить файл' : 'Выбрать файл' }}</span>
-                      <input type="file" [disabled]="pending() !== null" (change)="chooseFile(current.revision, 'FILE', $event)">
+                      <input type="file" [disabled]="busy()" (change)="chooseFile(current.revision, 'FILE', $event)">
                     </label>
                   }
                 }
@@ -84,7 +107,7 @@
                   @if (failed.type === type) {
                     <p class="error" role="alert">{{ failed.message }}</p>
                     @if (failed.retry; as evidence) {
-                      <button type="button" class="secondary" (click)="retryUpload(current.revision, evidence)">Повторить отправку</button>
+                      <button type="button" class="secondary" [disabled]="busy()" (click)="retryUpload(current.revision, evidence)">Повторить отправку</button>
                     }
                   }
                 }
@@ -99,6 +122,18 @@
                 Получено {{ received() }} из {{ current.evidenceTypes.length }}.
               }
             </p>
+          }
+          @if (current.pairRevision !== undefined) {
+            <nav class="check-navigation" aria-label="Пункты аудита">
+              @if (current.canAdvance) {
+                <button type="button" class="primary" [disabled]="busy()" (click)="next(current.revision)">
+                  {{ advancing() ? 'Открываем пункт…' : current.checkId === null ? 'Первый пункт' : 'Следующий пункт' }}
+                </button>
+              } @else {
+                <p>Следующих доступных пунктов нет.</p>
+              }
+              @if (advanceError()) { <p class="error" role="alert">{{ advanceError() }}</p> }
+            </nav>
           }
         }
       }

@@ -45,7 +45,7 @@
   @if (locationId && month && userId) {
     <div [hidden]="tab !== 'checks'">
       <app-audit-phone-link [userId]="userId" [locationId]="locationId" [month]="month"
-        [checkId]="selected()?.id || null" (linked)="phoneLinked.set($event)" />
+        [checkId]="selected()?.id || null" (linked)="phoneLinked.set($event)" (selectionChanged)="followPhoneCheck($event)" />
     </div>
   }
   @if (tab === 'checks') {
@@ -142,6 +142,18 @@
         <section class="panel details">
           <h2>{{ check.requirement.title }}</h2>
           <p class="meta">{{ zoneName(check.requirement) }} · {{ label(check.status) }} · срок {{ check.dueDate }} @if (assignedName(check.assigneeId); as name) { · {{ name }} }</p>
+          @if (latestPhotos().length) {
+            <section class="photo-feedback" [class.needs-work]="latestPhotosNeedWork()" aria-live="polite">
+              <h3>Проверка фото</h3>
+              @for (photo of latestPhotos(); track photo.id) {
+                <p>
+                  @if (latestPhotos().length > 1 && photo.filename) { <span>{{ photo.filename }} · </span> }
+                  <b>{{ photo.verdict ? label(photo.verdict) : 'Ожидает проверки' }}</b>
+                  @if (photo.explanation) { <span> · {{ photo.explanation }}</span> }
+                </p>
+              }
+            </section>
+          }
           @if (check.requirement.lastCheckedOn) { <p class="meta">Предыдущая проверка · {{ check.requirement.lastCheckedOn }}</p> }
           @if (check.requirement.sourceReference) { <p class="meta">Источник · {{ check.requirement.sourceReference }}</p> }
           <h3>Что проверить</h3><p>{{ check.requirement.instructions }}</p>
@@ -159,13 +171,14 @@
             }
             <form class="stack" (ngSubmit)="submitEvidence(check)">
               <label>Дата фактической проверки <input type="date" name="checkedOn" [(ngModel)]="checkedOn" required></label>
-              @for (entry of evidence; track entry.type; let index = $index) {
+              @for (entry of evidence; track selected()?.id + ':' + entry.type; let index = $index) {
                 @let captured = captureItem(check.id, entry.type);
                 <label>{{ evidenceLabels[entry.type] }}
                   @if (captured && !entry.file && !entry.value) { <span class="meta">Получено с телефона</span> }
                   @if (entry.type === 'PHOTO' || entry.type === 'FILE') {
+                    @if (entry.file) { <span class="meta">Выбрано · {{ entry.file.name }}</span> }
                     <input type="file" [attr.accept]="entry.type === 'PHOTO' ? 'image/jpeg,image/png,image/webp' : null"
-                      [attr.capture]="entry.type === 'PHOTO' ? 'environment' : null" (change)="entry.file = file($event) || undefined" [required]="!captured">
+                      [attr.capture]="entry.type === 'PHOTO' ? 'environment' : null" (change)="entry.file = file($event) || undefined" [required]="!captured && !entry.file">
                   } @else if (entry.type === 'QR') {
                     <input [name]="'evidence-' + index" [ngModel]="entry.value || captured?.value || ''" placeholder="Отсканируйте QR-код" readonly [required]="!captured">
                   } @else {
@@ -188,7 +201,7 @@
           }
           @if (check.submissions.length) {
             <h3>История доказательств</h3>
-            @for (submission of check.submissions; track submission.id) {
+            @for (submission of check.submissions; track submission.id; let latest = $first) {
               <article class="history">
                 <strong>Проверено {{ submission.checkedOn }}</strong>
                 @for (item of submission.evidence; track item.id) {
@@ -196,7 +209,9 @@
                     <b>{{ evidenceLabels[item.type] }}</b>
                     @if (item.filename) { <button type="button" class="text-button" (click)="download('/evidence/' + item.id + '/file', item.filename)">{{ item.filename }}</button> }
                     @if (item.value) { <p>{{ item.value }}</p> }
-                    @if (item.verdict) { <p><b>{{ label(item.verdict) }}</b> · {{ item.explanation }}</p> }
+                    @if ((!latest || item.type !== 'PHOTO') && (item.verdict || item.explanation)) {
+                      <p>@if (item.verdict) { <b>{{ label(item.verdict) }}</b> · }{{ item.explanation }}</p>
+                    }
                   </div>
                 }
               </article>

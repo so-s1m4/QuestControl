@@ -5,8 +5,13 @@ import { QrScannerComponent } from "../../../shared/qr-scanner.component";
 
 type CaptureType = "PHOTO" | "QR" | "FILE";
 type CaptureItem = { id: string; type: CaptureType; filename: string | null };
+type PhotoFeedback = { verdict: string | null; explanation: string | null };
 type Capture = {
   checkId?: string | null;
+  pairRevision?: number;
+  canAdvance?: boolean;
+  checkStatus?: string | null;
+  photoFeedback?: PhotoFeedback[];
   title: string | null;
   locationName: string;
   photoCriteria: string[];
@@ -17,12 +22,16 @@ type Capture = {
 type DisplayedCapture = Capture & { revision: number };
 type Evidence = { type: "PHOTO" | "FILE"; file: File } | { type: "QR"; value: string };
 type Failure = { type: CaptureType; message: string; retry: Evidence | null };
+type CaptureAction = "read" | "upload" | "next";
 
 const endpoint = "/api/compliance/capture";
 const maxFileBytes = 6 * 1024 * 1024;
 const supportedPhotoTypes = ["image/jpeg", "image/png", "image/webp"];
 const evidenceNames: Record<CaptureType, string> = {
   PHOTO: "Фото", QR: "QR-код", FILE: "Файл или протокол",
+};
+const photoVerdicts: Record<string, string> = {
+  ACCEPTED: "Фото принято", REWORK: "Фото на доработку", NONCOMPLIANT: "Фото не соответствует требованиям",
 };
 const messages: Record<string, string> = {
   CAPTURE_EVIDENCE_NOT_REQUIRED: "Для этой проверки больше не требуется это доказательство.",
@@ -105,6 +114,7 @@ export class ComplianceCaptureComponent {
   private readonly destroy = inject(DestroyRef);
   private refreshRequest?: AbortController;
   private uploadRequest?: AbortController;
+  private advanceRequest?: AbortController;
   private poll?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
   private token = "";
@@ -124,10 +134,17 @@ export class ComplianceCaptureComponent {
   readonly reconnecting = signal(false);
   readonly notice = signal("");
   readonly pending = signal<CaptureType | null>(null);
+  readonly advancing = signal(false);
+  readonly busy = computed(() => this.pending() !== null || this.advancing());
   readonly failure = signal<Failure | null>(null);
+  readonly advanceError = signal("");
   readonly replacingQr = signal(false);
   readonly photoPreview = signal("");
   readonly evidenceNames = evidenceNames;
+  readonly photoVerdicts = photoVerdicts;
+  readonly photoNeedsWork = computed(() => this.capture()?.photoFeedback?.some(item =>
+    item.verdict === "REWORK" || item.verdict === "NONCOMPLIANT",
+  ) ?? false);
   readonly received = computed(() => this.capture()?.evidenceTypes.filter(type => this.receivedItem(type)).length || 0);
 
   constructor() {
@@ -166,11 +183,40 @@ export class ComplianceCaptureComponent {
     void this.send(revision, evidence);
   }
 
-  private async request(controller: AbortController, payload?: object): Promise<Capture> {
-    const deadline = setTimeout(() => controller.abort(), payload ? 45_000 : 8000);
+  async next(revision: number) {
+    const current = this.capture();
+    if (!current || current.revision !== revision || current.pairRevision === undefined || !current.canAdvance || this.busy()) return;
+    const request = new AbortController();
+    this.advanceRequest = request;
+    this.advancing.set(true);
+    this.advanceError.set("");
+    this.notice.set("");
+    this.stopPolling();
     try {
-      const response = await fetch(endpoint, {
-        method: payload ? "PUT" : "GET", cache: "no-store", credentials: "omit",
+      const capture = await this.request(request, "next", { checkId: current.checkId ?? null, revision: current.pairRevision });
+      if (this.advanceRequest === request) this.setCapture(capture);
+    } catch (error) {
+      if (this.advanceRequest !== request) return;
+      if (this.expired(error)) this.close();
+      else if (error instanceof CaptureRequestError && error.code === "CAPTURE_CHECK_CHANGED") {
+        this.notice.set("Выбранная проверка уже изменилась.");
+      } else {
+        this.advanceError.set("Не удалось открыть следующий пункт. Проверьте соединение и повторите.");
+      }
+    } finally {
+      if (this.advanceRequest === request) {
+        this.advanceRequest = undefined;
+        this.advancing.set(false);
+        void this.refresh();
+      }
+    }
+  }
+
+  private async request(controller: AbortController, action: CaptureAction, payload?: object): Promise<Capture> {
+    const deadline = setTimeout(() => controller.abort(), action === "upload" ? 45_000 : 8000);
+    try {
+      const response = await fetch(action === "next" ? endpoint + "/next" : endpoint, {
+        method: action === "read" ? "GET" : action === "upload" ? "PUT" : "POST", cache: "no-store", credentials: "omit",
         referrerPolicy: "no-referrer", redirect: "error", signal: controller.signal,
         headers: { Authorization: `Capture ${this.token}`, ...(payload ? { "Content-Type": "application/json" } : {}) },
         body: payload ? JSON.stringify(payload) : undefined,
@@ -191,6 +237,7 @@ export class ComplianceCaptureComponent {
     this.capture.set(null);
     this.pending.set(null);
     this.failure.set(null);
+    this.advanceError.set("");
     this.replacingQr.set(false);
     this.reconnecting.set(false);
     this.notice.set("");
@@ -203,12 +250,12 @@ export class ComplianceCaptureComponent {
   }
 
   private async refresh() {
-    if (!this.token || this.status() === "expired" || this.refreshRequest) return;
+    if (!this.token || this.status() === "expired" || this.refreshRequest || this.advanceRequest) return;
     clearTimeout(this.poll);
     const request = new AbortController();
     this.refreshRequest = request;
     try {
-      const capture = await this.request(request);
+      const capture = await this.request(request, "read");
       if (this.refreshRequest === request) this.setCapture(capture);
     } catch (error) {
       if (this.refreshRequest !== request) return;
@@ -225,7 +272,7 @@ export class ComplianceCaptureComponent {
 
   private async send(revision: number, evidence: Evidence) {
     const check = this.capture();
-    if (!check || check.revision !== revision || !check.evidenceTypes.includes(evidence.type) || this.uploadRequest) return;
+    if (!check || check.revision !== revision || !check.evidenceTypes.includes(evidence.type) || this.busy()) return;
     const request = new AbortController();
     this.uploadRequest = request;
     this.pending.set(evidence.type);
@@ -244,7 +291,9 @@ export class ComplianceCaptureComponent {
         if (evidence.type === "PHOTO") photo = file;
       }
       if (this.uploadRequest !== request) return;
-      const capture = await this.request(request, { ...payload, checkId: check.checkId });
+      const capture = await this.request(request, "upload", {
+        ...payload, checkId: check.checkId, ...(check.pairRevision === undefined ? {} : { revision: check.pairRevision }),
+      });
       if (this.uploadRequest !== request) return;
       // A GET started before the upload response may still contain an older set of proofs.
       this.stopPolling();
@@ -279,19 +328,22 @@ export class ComplianceCaptureComponent {
   }
 
   private setCapture(capture: Capture) {
+    const current = this.capture();
+    if (current?.pairRevision !== undefined && capture.pairRevision !== undefined && capture.pairRevision < current.pairRevision) return;
     clearTimeout(this.expiry);
     const remaining = new Date(capture.expiresAt).getTime() - Date.now();
     if (!Number.isFinite(remaining) || remaining <= 0) {
       this.close();
       return;
     }
-    const current = this.capture();
-    const switched = !current || current.checkId !== capture.checkId
+    const selectionChanged = !current || current.checkId !== capture.checkId || current.pairRevision !== capture.pairRevision;
+    const switched = selectionChanged
       || Boolean(current.evidenceTypes.length) !== Boolean(capture.evidenceTypes.length);
     if (switched) {
-      if (this.pending()) this.notice.set("На компьютере переключили проверку. Для новой проверки добавьте своё доказательство.");
+      if (selectionChanged && this.pending()) this.notice.set("На компьютере переключили проверку. Для новой проверки добавьте своё доказательство.");
       this.abortUpload();
       this.failure.set(null);
+      this.advanceError.set("");
       this.replacingQr.set(false);
       this.setPreview("");
     } else if (this.previewItemId && !capture.items.some(item => item.id === this.previewItemId)) {
@@ -325,6 +377,9 @@ export class ComplianceCaptureComponent {
   private clear() {
     this.stopPolling();
     this.abortUpload();
+    this.advanceRequest?.abort();
+    this.advanceRequest = undefined;
+    this.advancing.set(false);
     clearTimeout(this.expiry);
     this.setPreview("");
   }
