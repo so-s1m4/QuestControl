@@ -21,7 +21,39 @@
   @if (zonesError()) { <p role="alert" class="message alert">{{ zonesError() }}</p> }
   @if (notice()) { <p role="status" class="message">{{ notice() }}</p> }
   @if (loading()) { <p>Загружаем оборудование…</p> }
-  @if (inventory(); as data) {
+  @if (inventory()?.canManageAssets && registrationOpen()) {
+    <section class="inventory-card registration" aria-labelledby="registration-title">
+      <div class="detail-heading">
+        <h3 id="registration-title">Постановка на учёт</h3>
+        <button type="button" class="secondary" (click)="toggleRegistration()" [disabled]="pending()">Закрыть</button>
+      </div>
+      @if (registrationAsset(); as item) {
+        <h4>{{ item.item_name }}</h4>
+        <p class="muted">@if (item.zone_name) { {{ item.zone_name }} · }{{ item.expected_storage }}</p>
+        @if (item.check_id && !item.verdict) {
+          <p>Фото этого предмета уже ожидает проверки.</p>
+        } @else {
+          <p>Снимите предмет так, чтобы наклейку было видно.</p>
+          <label class="capture-photo">
+            {{ pending() ? 'Отправляем фото…' : 'Сфотографировать с наклейкой' }}
+            <input type="file" accept="image/*" capture="environment" (change)="uploadPhoto(item, $event)" [disabled]="pending()" />
+          </label>
+        }
+        <button type="button" class="secondary" (click)="nextRegistrationAsset()" [disabled]="pending()">Следующий предмет</button>
+      } @else {
+        <p>{{ pending() ? 'Ищем предмет…' : 'Наведите камеру на QR-код на предмете.' }}</p>
+        <app-qr-scanner #registrationScanner [continuous]="true" [autoStart]="registrationCamera()"
+          [ignoredCameraCode]="lastRegistrationCode()" (scanned)="scanForRegistration($event, registrationScanner.active())" />
+      }
+    </section>
+  } @else if (inventory(); as data) {
+    @if (data.canManageAssets) {
+      <div class="inline-actions">
+        <button type="button" (click)="toggleRegistration()" [disabled]="pending() || loading() || !data.assets.length">
+          Сканировать QR подряд
+        </button>
+      </div>
+    }
     <div class="inventory-grid">
       <section class="inventory-card">
         <h3>Инвентаризация</h3>

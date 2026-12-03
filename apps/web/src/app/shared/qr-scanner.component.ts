@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnDestroy, ViewChild, input, output, signal } from "@angular/core";
+import { Component, ElementRef, OnDestroy, ViewChild, afterNextRender, input, output, signal } from "@angular/core";
 import jsQR from "jsqr";
 
 const maxFrameSide = 1000;
@@ -35,7 +35,7 @@ export async function decodeImageQr(file: Blob): Promise<string | null> {
   standalone: true,
   template: `
     <div class="scanner">
-      <video #view [hidden]="!active()" playsinline muted></video>
+      <video #view [hidden]="!active() && !starting()" playsinline muted></video>
       <div class="scan-controls">
         @if (active()) { <button type="button" (click)="stop()">Закрыть камеру</button> }
         @else { <button type="button" (click)="start()" [disabled]="starting()">{{ starting() ? 'Открываем…' : 'Сканировать камерой' }}</button> }
@@ -57,6 +57,8 @@ export async function decodeImageQr(file: Blob): Promise<string | null> {
 })
 export class QrScannerComponent implements OnDestroy {
   readonly continuous = input(false);
+  readonly autoStart = input(false);
+  readonly ignoredCameraCode = input("");
   readonly scanned = output<string>();
   readonly active = signal(false);
   readonly starting = signal(false);
@@ -68,6 +70,12 @@ export class QrScannerComponent implements OnDestroy {
   private generation = 0;
   private previous = "";
   private previousAt = 0;
+
+  constructor() {
+    afterNextRender(() => {
+      if (this.autoStart()) void this.start();
+    });
+  }
 
   async start() {
     if (this.starting() || this.active()) return;
@@ -86,8 +94,10 @@ export class QrScannerComponent implements OnDestroy {
         return;
       }
       this.stream = stream;
-      this.view.nativeElement.srcObject = stream;
-      await this.view.nativeElement.play();
+      const video = this.view.nativeElement;
+      video.muted = true;
+      video.srcObject = stream;
+      await video.play();
       if (generation !== this.generation) return;
       this.active.set(true);
       this.readFrame();
@@ -126,6 +136,7 @@ export class QrScannerComponent implements OnDestroy {
   }
 
   private publish(code: string, force = false) {
+    if (!force && code.trim().toLowerCase() === this.ignoredCameraCode()) return;
     const now = Date.now();
     if (!force && code === this.previous && now - this.previousAt < 2500) return;
     this.previous = code;

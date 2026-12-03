@@ -40,6 +40,7 @@ const maxPhotoSize = 5 * 1024 * 1024;
 const allowedPhotos = ["image/jpeg", "image/png", "image/webp"];
 const noZone = "unassigned";
 const noCategory = "uncategorized";
+const equipmentCode = /^qc-inventory:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function groupByZoneAndStorage<T extends { expected_storage: string }>(items: T[], zoneFor: (item: T) => Zone | null) {
   const zones = new Map<string, { name: string; places: Map<string, T[]> }>();
@@ -111,6 +112,11 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   readonly categoryEditorOpen = signal(false);
   readonly assetId = signal("");
   readonly asset = computed(() => this.inventory()?.assets.find(entry => entry.id === this.assetId()));
+  readonly registrationOpen = signal(false);
+  readonly registrationCamera = signal(false);
+  readonly lastRegistrationCode = signal("");
+  private readonly registrationAssetId = signal("");
+  readonly registrationAsset = computed(() => this.inventory()?.assets.find(asset => asset.id === this.registrationAssetId()));
   readonly detail = signal<CountDetail | null>(null);
   readonly groups = computed(() => groupByZoneAndStorage(
     (this.detail()?.entries || []).filter(entry => this.inSelectedZone(entry.expected_zone_id)),
@@ -222,6 +228,8 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
 
   async changeLocation(id: string, zoneId = "") {
     if (id !== this.locationId()) this.categoryFilter.set("");
+    this.registrationOpen.set(false);
+    this.registrationAssetId.set("");
     this.locationId.set(id);
     this.zones.set([]);
     this.zonesError.set("");
@@ -445,19 +453,70 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     }, "Не удалось подтвердить этикетку.");
   }
 
+  toggleRegistration() {
+    this.registrationOpen.update(open => !open);
+    this.registrationAssetId.set("");
+    this.registrationCamera.set(this.registrationOpen());
+    this.lastRegistrationCode.set("");
+    this.error.set("");
+    this.notice.set("");
+  }
+
+  scanForRegistration(value: string, cameraActive: boolean) {
+    const location = this.locationId();
+    if (!location || !this.registrationOpen() || this.registrationAssetId() || this.pending()) return;
+    const code = value.trim().toLowerCase();
+    void this.request(async () => {
+      if (!equipmentCode.test(code)) {
+        this.error.set("Это не QR оборудования QuestControl.");
+        return;
+      }
+
+      let asset = this.inventory()?.assets.find(item => item.qr_code === code);
+      if (!asset) {
+        await this.load(location);
+        if (!this.active || !this.registrationOpen() || this.locationId() !== location) return;
+        asset = this.inventory()?.assets.find(item => item.qr_code === code);
+      }
+      if (!asset) {
+        this.error.set("Этикетка не найдена в выбранной локации.");
+        return;
+      }
+
+      await firstValueFrom(this.http.post(`${api}/assets/${asset.id}/scan`, { code }));
+      if (!this.active || !this.registrationOpen() || this.locationId() !== location) return;
+      this.lastRegistrationCode.set(code);
+      this.registrationCamera.set(cameraActive);
+      this.registrationAssetId.set(asset.id);
+    }, "Не удалось подтвердить этикетку.");
+  }
+
+  nextRegistrationAsset() {
+    this.registrationAssetId.set("");
+    this.error.set("");
+  }
+
   uploadPhoto(asset: Asset, event: Event) {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     input.value = "";
     if (!file) return;
+    const location = this.locationId();
+    const registering = this.registrationAssetId() === asset.id;
     void this.request(async () => {
       const photo = await normalizePhoto(file);
       const photoCode = await decodeImageQr(photo).catch(() => null);
       await firstValueFrom(this.http.post(`${api}/assets/${asset.id}/photo`, {
         mimeType: photo.type, base64: await toBase64(photo), ...(photoCode ? { photoCode } : {}),
       }));
-      await this.load(this.locationId());
-      this.notice.set("Фото отправлено на проверку. Статус обновится автоматически.");
+      await this.load(location);
+      if (!this.active || this.locationId() !== location) return;
+      if (registering && this.registrationAssetId() === asset.id) {
+        this.nextRegistrationAsset();
+        this.notice.set(`${asset.item_name} · Фото отправлено на проверку.`);
+      } else if (!registering) {
+        this.notice.set("Фото отправлено на проверку. Статус обновится автоматически.");
+      }
     }, "Не удалось отправить фото. Попробуйте выбрать JPEG, PNG или WebP.");
   }
 
