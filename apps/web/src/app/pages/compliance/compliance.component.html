@@ -77,7 +77,7 @@
               <button type="button" class="secondary" (click)="downloadAuditReport(period)">Скачать PDF</button>
             }
           } @else if (!period.reportCanFinalize) {
-            <p class="meta">Итоговый отчёт можно сформировать после выполнения всех проверок со сроком в этом месяце.</p>
+            <p class="meta">Для отчёта должны быть завершены проверки этого месяца, срок которых ещё не истёк.</p>
           } @else {
             <p class="meta">Завершение закроет аудит. Система сформирует PDF с доказательствами и отправит его выбранному получателю в Telegram.</p>
           }
@@ -114,10 +114,10 @@
           @for (check of group.items; track check.id) {
             <button class="list-row" type="button" [class.selected]="selected()?.id === check.id" (click)="openCheck(check)">
               <strong>{{ check.requirement.title }}</strong>
-              <span class="meta">Срок {{ check.dueDate }} · {{ label(check.status) }} @if (check.overdue) { · Просрочено } @else if (check.completedLate) { · Выполнено после срока }</span>
+              <span class="meta">Срок {{ check.dueDate }} · {{ label(check.status) }} @if (check.completedLate) { · Выполнено после срока }</span>
             </button>
           }
-        } @empty { <p>В этом месяце нет проверок.</p> }
+        } @empty { <p>Нет текущих проверок.</p> }
         @if (upcoming().length) {
           <h3>Отдельные сроки</h3>
           <ul class="summary">
@@ -235,6 +235,17 @@
         </section>
       }
     </div>
+    @if (overdueChecks().length) {
+      <details class="overdue-checks">
+        <summary class="meta">Просроченные проверки ({{ overdueChecks().length }})</summary>
+        @for (check of overdueChecks(); track check.id) {
+          <button class="list-row" type="button" [class.selected]="selected()?.id === check.id" (click)="openCheck(check)">
+            <strong>{{ check.requirement.title }}</strong>
+            <span class="meta">{{ zoneName(check.requirement) }} · {{ check.dueDate }} · {{ label(check.status) }}</span>
+          </button>
+        }
+      </details>
+    }
   }
   @if (manager && tab === 'documents') {
     <section class="panel">

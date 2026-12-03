@@ -6,6 +6,7 @@ import { addAuditMonths, registerComplianceAudits, scheduleComplianceChecks } fr
 
 const migration = await readFile(new URL("../../../infra/postgres/migrations/042-compliance-audits.sql", import.meta.url), "utf8");
 const reportMigration = await readFile(new URL("../../../infra/postgres/migrations/045-compliance-audit-reports.sql", import.meta.url), "utf8");
+const overdueReportMigration = await readFile(new URL("../../../infra/postgres/migrations/052-audit-overdue-report.sql", import.meta.url), "utf8");
 const captureMigration = await readFile(new URL("../../../infra/postgres/migrations/047-audit-mobile-capture.sql", import.meta.url), "utf8");
 const auditPairMigration = await readFile(new URL("../../../infra/postgres/migrations/048-audit-capture-pairs.sql", import.meta.url), "utf8");
 const removeRequirementMigration = await readFile(new URL("../../../infra/postgres/migrations/049-compliance-requirement-removal.sql", import.meta.url), "utf8");
@@ -46,6 +47,7 @@ async function setup(runAi, reports = {}) {
   await pg.exec(captureMigration);
   await pg.exec(auditPairMigration);
   await pg.exec(removeRequirementMigration);
+  await pg.exec(overdueReportMigration);
   await pg.exec("INSERT INTO roles VALUES('owner','OWNER'),('technician','TECHNICIAN'),('operator','OPERATOR'),('admin','ADMIN')");
   await pg.query("INSERT INTO users(id,role_id,display_name) VALUES($1,'owner','Owner'),($2,'technician','Technician'),($3,'operator','Operator'),($4,'admin','Admin')", [owner, technician, operator, admin]);
   await pg.query("INSERT INTO locations VALUES($1,'Vienna','Europe/Vienna'),($2,'Other','Europe/Vienna')", [location, secondLocation]);
@@ -878,6 +880,36 @@ test("the paired phone can advance within its audit and read only the latest sub
     assert.deepEqual(next.photoFeedback, []);
     assert.deepEqual((await advance(notes.id, 4)).body, next);
     assert.equal((await status()).body.checkId, notes.id);
+  } finally { await h.pg.close(); }
+});
+
+test("an overdue check does not block the monthly report and is recorded at its original deadline", async () => {
+  const payloads = [];
+  const h = await setup(async () => ({}), {
+    renderReport: async payload => { payloads.push(payload); return Buffer.from("%PDF-1.7\nfixture"); },
+  });
+  try {
+    const monthStart = addAuditMonths(h.today.slice(0, 7) + "-01", -1);
+    const { body: rule } = await h.call("post", "/requirements", { body: {
+      locationId: location, title: "Overdue protocol", instructions: "Submit the protocol", expectedResult: "Protocol attached",
+      zoneId: zone, evidenceTypes: ["FILE"], monthlyDueDay: 1,
+    } });
+    await h.pg.query("UPDATE compliance_requirements SET activated_at=$2::date + time '12:00' WHERE id=$1", [rule.id, monthStart]);
+    await scheduleComplianceChecks(h.db);
+    const list = async () => (await h.call("get", "/checks", { query: { locationId: location, month: monthStart.slice(0, 7) } })).body;
+    const { audit: period, checks: [check] } = await list();
+    assert.equal(check.overdue, true);
+    assert.equal(period.reportCanFinalize, true);
+    const finalize = await h.call("post", "/audits/:id/finalize", { params: { id: period.id } });
+    assert.equal(finalize.statusCode, 202);
+    assert.equal((await list()).checks[0].status, "OPEN");
+    const submitted = await h.call("post", "/checks/:id/submit", { params: { id: check.id },
+      body: { checkedOn: h.today, evidence: [{ type: "FILE", ...pdf }] } });
+    assert.equal(submitted.body.status, "COMPLETED");
+    await h.worker.runOnce();
+    assert.equal(payloads.length, 1);
+    assert.deepEqual(payloads[0].checks, [{ title: "Overdue protocol", zoneName: "VR", dueDate: monthStart, overdue: true }]);
+    assert.equal((await list()).audit.report.status, "READY");
   } finally { await h.pg.close(); }
 });
 

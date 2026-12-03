@@ -113,7 +113,7 @@ const errors: Record<string, string> = {
   AI_ROUTER_NOT_CONFIGURED: "AI Router пока не настроен.",
   AI_ROUTER_UNAVAILABLE: "AI Router временно недоступен. Повторите попытку.",
   MODEL_NOT_ALLOWED: "Выбранная модель больше недоступна. Обновите список моделей.",
-  AUDIT_CHECKS_INCOMPLETE: "Завершите все проверки со сроком в этом месяце.",
+  AUDIT_CHECKS_INCOMPLETE: "За этот месяц ещё есть незавершённые проверки, срок которых не истёк.",
   AUDIT_EMPTY: "В этом месяце нет проверок для итогового отчёта.",
   INVALID_REPORT_RECIPIENT: "Выберите владельца или администратора с доступом к этой локации.",
   REPORT_BUSY: "Отчёт уже обрабатывается. Статус обновится автоматически.",
@@ -181,7 +181,8 @@ export class ComplianceComponent {
   readonly documents = signal<SourceDocument[]>([]);
   readonly requirements = signal<Requirement[]>([]);
   readonly audit = signal<ChecksResponse>(emptyAudit());
-  readonly checkGroups = computed(() => this.groupByZone(this.audit().checks, check => check.requirement));
+  readonly checkGroups = computed(() => this.groupByZone(this.audit().checks.filter(check => !check.overdue), check => check.requirement));
+  readonly overdueChecks = computed(() => this.audit().checks.filter(check => check.overdue && this.matchesZone(check.requirement)));
   readonly requirementGroups = computed(() => this.groupByZone(this.requirements(), requirement => requirement));
   readonly upcoming = computed(() => this.audit().upcoming.filter(check => this.matchesZone(check)));
   readonly busy = signal(false);

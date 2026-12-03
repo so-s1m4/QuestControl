@@ -37,7 +37,7 @@ export async function findAuditReportRecipient(db, userId, locationId) {
 
 export async function auditChecks(db, audit) {
   return (await db.query(
-    `SELECT c.id,c.status FROM compliance_checks c
+    `SELECT c.id,c.status,c.due_date::text AS "dueDate" FROM compliance_checks c
      WHERE c.location_id=$1 AND (c.audit_id=$2 OR (c.audit_id IS NULL
        AND c.due_date >= $3::date AND c.due_date < $3::date+interval '1 month'))
        AND c.status<>'SUPERSEDED' ORDER BY c.due_date,c.id`,
@@ -63,7 +63,8 @@ async function assembleReport(db, report, audit) {
     `SELECT c.id,c.snapshot->>'title' AS title,c.snapshot->>'sourceReference' AS "sourceReference",
        COALESCE(c.snapshot->>'zoneName',zone.name) AS "zoneName",
        c.snapshot->>'instructions' AS instructions,c.snapshot->>'expectedResult' AS "expectedResult",
-       c.due_date::text AS "dueDate",c.checked_on::text AS "checkedOn",c.completed_at AS "completedAt",
+       COALESCE($3::jsonb->>c.id::text,c.due_date::text) AS "dueDate",c.checked_on::text AS "checkedOn",
+       c.completed_at AS "completedAt",($3::jsonb ? c.id::text) AS overdue,
        doc.title AS "documentTitle",version.version_number AS "documentVersion",
        assignee.display_name AS "assigneeName",submitter.display_name AS "submittedBy",
        reviewer.display_name AS "reviewerName",submission.review_comment AS "reviewComment",
@@ -78,13 +79,13 @@ async function assembleReport(db, report, audit) {
      LEFT JOIN compliance_document_versions version ON version.id=r.version_id
      LEFT JOIN compliance_documents doc ON doc.id=version.document_id
      LEFT JOIN users assignee ON assignee.id=c.assignee_id
-     LEFT JOIN LATERAL (SELECT s.* FROM compliance_submissions s WHERE s.check_id=c.id
+     LEFT JOIN LATERAL (SELECT s.* FROM compliance_submissions s WHERE s.check_id=c.id AND NOT ($3::jsonb ? c.id::text)
        ORDER BY s.submitted_at DESC,s.id DESC LIMIT 1) submission ON true
      LEFT JOIN users submitter ON submitter.id=submission.submitted_by
      LEFT JOIN users reviewer ON reviewer.id=submission.reviewer_id
      WHERE c.id=ANY($1::uuid[]) AND c.location_id=$2
      ORDER BY "zoneName" NULLS FIRST,c.due_date,title,c.id`,
-    [report.check_ids, audit.location_id],
+    [report.check_ids, audit.location_id, report.overdue_due_dates || {}],
   );
   if (rows.length !== report.check_ids.length) throw new ComplianceReportError(422, "AUDIT_REPORT_INVALID");
   const photos = rows.flatMap(check => check.evidence.filter(evidence => evidence.type === "PHOTO"));
@@ -94,13 +95,15 @@ async function assembleReport(db, report, audit) {
     throw new ComplianceReportError(413, "AUDIT_REPORT_TOO_LARGE");
   }
 
-  // Fetch the bytes only after verifying aggregate size and only for the accepted submission of each check.
+  // Fetch bytes after verifying the aggregate size of the accepted photos.
   const attachments = photos.length ? (await db.query(
     "SELECT id,content FROM compliance_evidence WHERE id=ANY($1::uuid[])",
     [photos.map(photo => photo.id)],
   )).rows : [];
   const dataById = new Map(attachments.map(attachment => [attachment.id, attachment.content]));
-  const checks = rows.map(({ id: _id, evidence, ...check }) => ({
+  const checks = rows.map(({ id: _id, evidence, ...check }) => check.overdue ? {
+    title: check.title, zoneName: check.zoneName, dueDate: check.dueDate, overdue: true,
+  } : {
     ...check,
     evidence: evidence.map(({ id, photoBytes: _photoBytes, ...item }) => {
       if (item.type !== "PHOTO") return item;
@@ -108,7 +111,7 @@ async function assembleReport(db, report, audit) {
       if (!bytes?.length) throw new ComplianceReportError(422, "AUDIT_REPORT_INVALID");
       return { ...item, photoBase64: Buffer.from(bytes).toString("base64") };
     }),
-  }));
+  });
   return {
     location: audit.name, timezone: audit.timezone, month: audit.month.slice(0, 7),
     finalizedAt: report.finalized_at, finalizedBy: audit.finalized_by_name, checks,

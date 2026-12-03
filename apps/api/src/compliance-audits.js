@@ -1274,6 +1274,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     return (await client.query(
       `SELECT c.id,c.status,c.snapshot,c.opens_on::text AS opens_on_text,c.due_date::text AS due_on
        FROM compliance_checks c WHERE ${visibleAuditChecks} AND c.opens_on<=$7::date AND c.status=ANY($8::text[])
+       AND c.due_date >= $7::date
        AND ($11::uuid IS NULL OR (c.due_date,c.snapshot->>'title',c.id)>($9::date,$10::text,$11::uuid))
        ORDER BY ${auditCheckOrder} LIMIT 1`,
       [...auditCheckScope(pair.location_id, pair.month, pair.today, user), pair.today, submittableStatuses,
@@ -1571,8 +1572,9 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
        LEFT JOIN compliance_checks c ON c.id=n.check_id
        LEFT JOIN compliance_monthly_audits a ON a.id=n.audit_id
        WHERE n.recipient_id=$1 AND COALESCE(c.location_id,a.location_id)=$2
+         AND (c.id IS NULL OR c.due_date >= $3::date OR NOT ${checkActive})
        ORDER BY n.created_at DESC LIMIT 50`,
-      [req.user.sub, input.locationId],
+      [req.user.sub, input.locationId, today],
     )).rows;
     let monthlyAudit = auditRecord && { id: auditRecord.id, month: auditRecord.month, createdAt: auditRecord.createdAt };
     if (monthlyAudit && !restrictToUser) {
@@ -1580,15 +1582,18 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
         `SELECT ${auditReportFields} FROM compliance_audit_reports WHERE audit_id=$1`, [monthlyAudit.id],
       )).rows[0];
       monthlyAudit = { ...monthlyAudit, report: auditReportJson(report),
-        reportCanFinalize: !report && (await auditReportReadiness(db, auditRecord)).ready };
+        reportCanFinalize: !report && (await auditReportReadiness(db, auditRecord, today)).ready };
     }
     res.json({ month: requestedMonth, audit: monthlyAudit, checks, upcoming, notifications });
   }));
 
-  async function auditReportReadiness(client, monthlyAudit) {
+  async function auditReportReadiness(client, monthlyAudit, today) {
     const checks = await auditChecks(client, monthlyAudit);
-    if (!checks.length || checks.some(check => check.status !== "COMPLETED")) {
-      return { ready: false, checks };
+    const incomplete = checks.filter(check => check.status !== "COMPLETED");
+    const overdueDueDates = Object.fromEntries(incomplete.filter(check => check.dueDate < today)
+      .map(check => [check.id, check.dueDate]));
+    if (!checks.length || incomplete.some(check => check.dueDate >= today)) {
+      return { ready: false, checks, overdueDueDates };
     }
     const upcoming = (await client.query(
       `SELECT r.*, ${standalonePointer} FROM compliance_requirements r JOIN locations l ON l.id=r.location_id WHERE r.location_id=$1
@@ -1597,9 +1602,9 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     const nextMonth = addAuditMonths(monthlyAudit.month, 1);
     const scheduledLater = upcoming.filter(row => !row.has_open || row.configuration.scheduleKind === "WEEKLY").some(row => {
       const due = getStandaloneDates(row)?.dueDate;
-      return due && due >= monthlyAudit.month && due < nextMonth;
+      return due && due >= today && due >= monthlyAudit.month && due < nextMonth;
     });
-    return { ready: !scheduledLater, checks };
+    return { ready: !scheduledLater, checks, overdueDueDates };
   }
 
   async function requireMonthlyAudit(req) {
@@ -1627,13 +1632,15 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       if (existing) return { report: existing, created: false };
       const recipient = await findAuditReportRecipient(client, recipientId, monthlyAudit.location_id);
       if (!recipient) throw new AuditError(400, "INVALID_REPORT_RECIPIENT");
-      const { checks, ready } = await auditReportReadiness(client, monthlyAudit);
+      const today = await localDate(client, monthlyAudit.location_id);
+      const { checks, ready, overdueDueDates } = await auditReportReadiness(client, monthlyAudit, today);
       if (!checks.length) throw new AuditError(409, "AUDIT_EMPTY");
       if (!ready) throw new AuditError(409, "AUDIT_CHECKS_INCOMPLETE");
       const report = (await client.query(
-        `INSERT INTO compliance_audit_reports (audit_id,check_ids,finalized_by,recipient_id,telegram_status)
-         VALUES($1,$2,$3,$4,$5) RETURNING ${auditReportFields}`,
-        [monthlyAudit.id, checks.map(check => check.id), req.user.sub, recipientId, recipient.chat_id ? "PENDING" : "WAITING_LINK"],
+        `INSERT INTO compliance_audit_reports (audit_id,check_ids,finalized_by,recipient_id,telegram_status,overdue_due_dates)
+         VALUES($1,$2,$3,$4,$5,$6) RETURNING ${auditReportFields}`,
+        [monthlyAudit.id, checks.map(check => check.id), req.user.sub, recipientId,
+          recipient.chat_id ? "PENDING" : "WAITING_LINK", overdueDueDates],
       )).rows[0];
       return { report, created: true };
     });

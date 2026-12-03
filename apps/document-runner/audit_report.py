@@ -386,12 +386,21 @@ def render_audit_report(payload):
     story = []
     _overview(story, payload, checks, styles, zone)
     groups = {}
+    overdue = []
     for check in checks:
+        if check.get("overdue") is True:
+            overdue.append(check)
+            continue
         zone_name = _text(check.get("zoneName"))
         groups.setdefault(zone_name, []).append(check)
     for zone_name, zone_checks in groups.items():
         for index, check in enumerate(zone_checks):
             _append_check(story, check, styles, zone, target_bytes, zone_name if index == 0 else None)
+    if overdue:
+        story.append(_paragraph("Просроченные проверки", styles["zone"]))
+        for check in overdue:
+            story.append(_paragraph(_joined((check.get("title"), check.get("zoneName"),
+                                             _date(check.get("dueDate")))), styles["meta"]))
 
     output = io.BytesIO()
     document = BaseDocTemplate(
