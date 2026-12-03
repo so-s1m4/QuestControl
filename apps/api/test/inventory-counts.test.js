@@ -332,8 +332,15 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   await call(countUrl + `/entries/${first.id}`, 204, { method: "PATCH", body: { status: "MOVED", actualStorage: "Shelf 5" } });
   await call(countUrl + `/entries/${second.id}`, 400, { method: "PATCH", body: { status: "FOUND" } });
   await call(countUrl + `/entries/${second.id}`, 204, { method: "PATCH", body: { status: "MISSING", note: "Searched storage" } });
+  const uncounted = await call("/assets", 201, { method: "POST", body: {
+    locationId: location, name: "Retired before scan", expectedStorage: "Shelf 6",
+  } });
+  assert.equal((await call(countUrl, 200)).entries.find(entry => entry.asset_id === uncounted.id)?.status, "UNACCOUNTED");
+  await call(`/assets/${uncounted.id}`, 204, { method: "DELETE", role: "OWNER" });
+  await call(`/assets/${first.id}`, 204, { method: "DELETE", role: "OWNER" });
   await call(countUrl + "/close", 204, { method: "POST" });
   const report = await call(countUrl, 200);
+  assert.equal(report.count.period, board.counts[0].period);
   assert.ok(report.count.completed_at);
   assert.deepEqual(report.entries.map(entry => [entry.item_name, entry.expected_zone_id, entry.expected_zone_name]), [
     ["Standalone headset", zone, "Zone Club Wien"], ["VR headset", null, null],
@@ -341,5 +348,7 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   assert.deepEqual(report.entries.map(entry => [entry.status, entry.actual_storage, entry.method]), [
     ["MOVED", "Shelf 5", "QR"], ["MISSING", null, "MANUAL"],
   ]);
+  await call(`/assets/${second.id}`, 204, { method: "DELETE", role: "OWNER" });
+  assert.deepEqual((await call(countUrl, 200)).entries, report.entries);
   await call(countUrl + "/scan", 409, scan);
 });

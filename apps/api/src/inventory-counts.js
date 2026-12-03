@@ -138,7 +138,10 @@ async function scopedAsset(client, req, access, assetId, lock = false) {
 }
 
 async function scopedCount(client, req, access, countId, lock = false) {
-  const { rows } = await client.query(`SELECT * FROM inventory_counts WHERE id=$1 ${lock ? "FOR UPDATE" : ""}`, [countId]);
+  const { rows } = await client.query(
+    `SELECT id,location_id,assignee_id,period::text,timezone,starts_at,due_at,reminder_hour,completed_at,completed_by
+     FROM inventory_counts WHERE id=$1 ${lock ? "FOR UPDATE" : ""}`, [countId],
+  );
   const count = rows[0];
   if (!count) fail(404, "INVENTORY_COUNT_NOT_FOUND");
   if (!await access(req, count.location_id, client)) fail(403, "LOCATION_FORBIDDEN");
@@ -360,9 +363,24 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
 
   app.delete("/inventory/electronics/assets/:assetId", auth, use(async (req, res) => {
     if (!managers.includes(req.user.role)) fail(403, "FORBIDDEN");
-    const asset = await scopedAsset(db, req, locationAllowed, id.parse(req.params.assetId));
-    await db.query("UPDATE inventory_assets SET retired_at=now() WHERE id=$1 AND retired_at IS NULL", [asset.id]);
-    await audit(req, "inventory.asset.retire", "inventory_asset", asset.id, null, null);
+    const assetId = id.parse(req.params.assetId);
+    const { rows: removed } = await inTransaction(db, async client => {
+      await lockCountCreation(client);
+      const asset = await scopedAsset(client, req, locationAllowed, assetId, true);
+      await client.query("UPDATE inventory_assets SET retired_at=now() WHERE id=$1", [asset.id]);
+      return client.query(
+        `WITH open_counts AS (
+           SELECT c.id FROM inventory_counts c JOIN inventory_count_entries e ON e.count_id=c.id
+           WHERE c.location_id=$1 AND c.completed_at IS NULL AND e.asset_id=$2
+           ORDER BY c.period FOR UPDATE OF c
+         )
+         DELETE FROM inventory_count_entries e USING open_counts c
+         WHERE e.count_id=c.id AND e.asset_id=$2 AND e.status='UNACCOUNTED'
+         RETURNING e.count_id`, [asset.location_id, asset.id],
+      );
+    });
+    await audit(req, "inventory.asset.retire", "inventory_asset", assetId, null,
+      { removedFromOpenCounts: removed.map(row => row.count_id) });
     res.status(204).end();
   }));
 

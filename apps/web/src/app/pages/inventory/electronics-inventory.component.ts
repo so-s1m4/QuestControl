@@ -410,11 +410,13 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   }
 
   retire(asset: Asset) {
-    if (!confirm("Снять предмет с учёта? Он останется в истории инвентаризаций.")) return;
+    if (!confirm("Снять предмет с учёта? Уже записанные результаты останутся в истории.")) return;
+    const location = this.locationId();
     void this.request(async () => {
       await firstValueFrom(this.http.delete(`${api}/assets/${asset.id}`));
+      if (!this.active || this.locationId() !== location) return;
       this.selectAsset("");
-      await this.load(this.locationId());
+      await Promise.all([this.load(location), this.refreshOpenCount(location)]);
       this.notice.set("Предмет снят с учёта.");
     }, "Не удалось снять предмет с учёта.");
   }
@@ -552,7 +554,9 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   }
 
   periodLabel(value: string) {
-    return new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(value + "T00:00:00Z"));
+    const date = new Date(value?.slice(0, 10) + "T00:00:00Z");
+    return Number.isNaN(date.getTime()) ? "Период не указан"
+      : new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" }).format(date);
   }
 
   dueLabel(count: Count) {
