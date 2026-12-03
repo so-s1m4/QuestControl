@@ -1,6 +1,7 @@
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { Component, DestroyRef, effect, inject, input, output, signal, untracked } from "@angular/core";
 import { catchError, exhaustMap, firstValueFrom, map, of, timeout, timer } from "rxjs";
+import { AuditPhotoError, auditFileBase64, maxAuditPhotos, prepareAuditPhoto } from "./audit-photo-upload";
 
 export type CaptureItem = {
   id: string;
@@ -17,12 +18,19 @@ const labels: Record<CaptureItem["type"], string> = { PHOTO: "Фото", QR: "QR
 @Component({
   selector: "app-audit-capture-panel",
   template: `
-    @if (items().length || error() || syncError()) {
-    <section class="handoff" aria-label="Доказательства с телефона">
+    @if (minPhotos() || items().length || error() || syncError()) {
+    <section class="handoff" aria-label="Вложения к проверке">
       @if (error()) { <p role="alert" class="handoff-error">{{ error() }}</p> }
       @if (syncError()) { <p role="status">Связь прервалась. Повторяем проверку новых вложений.</p> }
+      @if (minPhotos(); as minimum) {
+        <label>Добавить фотографии
+          <input type="file" accept="image/*" multiple [disabled]="working() || locked() || photoCount() >= maxPhotos" (change)="addPhotos($event)">
+        </label>
+        <p aria-live="polite">Фотографии: {{ photoCount() }} · минимум {{ minimum }} · максимум {{ maxPhotos }}</p>
+        @if (uploading()) { <p role="status">Загружаем фотографии…</p> }
+      }
       @if (items().length) {
-        <p class="received" aria-live="polite">Получено с телефона: {{ items().length }}</p>
+        <p class="received" aria-live="polite">Приложено: {{ items().length }}</p>
         <ul class="evidence-list">
           @for (item of items(); track item.id) {
             <li>
@@ -61,13 +69,16 @@ export class AuditCapturePanelComponent {
   readonly checkId = input.required<string>();
   readonly phoneLinked = input(false);
   readonly locked = input(false);
+  readonly minPhotos = input(0);
   readonly itemsChanged = output<{ checkId: string; items: CaptureItem[] }>();
   readonly items = signal<CaptureItem[]>([]);
   readonly preview = signal<{ id: string; url: string } | null>(null);
   readonly working = signal(false);
+  readonly uploading = signal(false);
   readonly error = signal("");
   readonly syncError = signal(false);
   readonly labels = labels;
+  readonly maxPhotos = maxAuditPhotos;
   private revision = 0;
   private syncUntil = 0;
 
@@ -78,6 +89,7 @@ export class AuditCapturePanelComponent {
         ++this.revision;
         this.syncUntil = 0;
         this.working.set(false);
+        this.uploading.set(false);
         this.error.set("");
         this.syncError.set(false);
         this.setItems(checkId, []);
@@ -102,6 +114,36 @@ export class AuditCapturePanelComponent {
       onCleanup(() => updates.unsubscribe());
     });
     this.destroyRef.onDestroy(() => this.closePreview());
+  }
+
+  photoCount() { return this.items().filter(item => item.type === "PHOTO").length; }
+
+  async addPhotos(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    input.value = "";
+    if (!files.length || !this.minPhotos() || this.working() || this.locked()) return;
+    if (this.photoCount() + files.length > this.maxPhotos) {
+      this.error.set(`В один пункт можно добавить до ${this.maxPhotos} фотографий.`);
+      return;
+    }
+    await this.perform(async (checkId, revision) => {
+      this.uploading.set(true);
+      try {
+        for (const source of files) {
+          const file = await prepareAuditPhoto(source);
+          const contentBase64 = await auditFileBase64(file);
+          if (!this.current(checkId, revision)) return;
+          const state = await firstValueFrom(this.http.put<CaptureState>(`${this.endpoint(checkId)}/photo`, {
+            type: "PHOTO", uploadId: crypto.randomUUID(), filename: file.name, mimeType: file.type, contentBase64,
+          }).pipe(timeout(45_000)));
+          if (!this.current(checkId, revision)) return;
+          this.applyState(checkId, state);
+        }
+      } finally {
+        if (this.current(checkId, revision)) this.uploading.set(false);
+      }
+    }, "Не удалось загрузить все фотографии. Уже загруженные снимки сохранены.");
   }
 
   async remove(item: CaptureItem) {
@@ -170,7 +212,11 @@ export class AuditCapturePanelComponent {
       await action(checkId, revision);
     } catch (error) {
       if (this.current(checkId, revision)) {
-        if (error instanceof HttpErrorResponse && error.error?.error === "CHECK_NOT_ACCEPTING_SUBMISSIONS") {
+        if (error instanceof AuditPhotoError) {
+          this.error.set(error.message);
+        } else if (error instanceof HttpErrorResponse && error.error?.error === "TOO_MANY_PHOTOS") {
+          this.error.set(`В один пункт можно добавить до ${this.maxPhotos} фотографий.`);
+        } else if (error instanceof HttpErrorResponse && error.error?.error === "CHECK_NOT_ACCEPTING_SUBMISSIONS") {
           this.error.set("Эта проверка уже закрыта для отправки доказательств.");
         } else if (error instanceof HttpErrorResponse && error.status === 409) {
           this.syncError.set(true);

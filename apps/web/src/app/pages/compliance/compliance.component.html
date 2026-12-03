@@ -169,11 +169,14 @@
             <ul>@for (criterion of check.requirement.photoCriteria; track $index) { <li>{{ criterion }}</li> }</ul>
           }
           <h3>Обязательные доказательства</h3>
-          <ul>@for (type of check.requirement.evidenceTypes; track type) { <li>{{ evidenceLabels[type] }}</li> }</ul>
+          <ul>@for (type of check.requirement.evidenceTypes; track type) {
+            <li>{{ evidenceLabels[type] }} @if (type === 'PHOTO') { · минимум {{ minimumPhotos(check) }} }</li>
+          }</ul>
           @if (canSubmit(check)) {
             @if (supportsPhoneCapture(check)) {
               @for (captureScope of [captureKey(check)]; track captureScope) {
                 <app-audit-capture-panel [checkId]="check.id" [phoneLinked]="phoneLinked()" [locked]="busy()"
+                  [minPhotos]="minimumPhotos(check)"
                   (itemsChanged)="updateCaptureItems($event, captureScope)" />
               }
             }
@@ -183,10 +186,9 @@
                 @let captured = captureItem(check.id, entry.type);
                 <label>{{ evidenceLabels[entry.type] }}
                   @if (captured && !entry.file && !entry.value) { <span class="meta">Получено с телефона</span> }
-                  @if (entry.type === 'PHOTO' || entry.type === 'FILE') {
+                  @if (entry.type === 'FILE') {
                     @if (entry.file) { <span class="meta">Выбрано · {{ entry.file.name }}</span> }
-                    <input type="file" [attr.accept]="entry.type === 'PHOTO' ? 'image/jpeg,image/png,image/webp' : null"
-                      [attr.capture]="entry.type === 'PHOTO' ? 'environment' : null" (change)="entry.file = file($event) || undefined" [required]="!captured && !entry.file">
+                    <input type="file" (change)="entry.file = file($event) || undefined" [required]="!captured && !entry.file">
                   } @else if (entry.type === 'QR') {
                     <input [name]="'evidence-' + entry.type" [ngModel]="entry.value || captured?.value || ''" placeholder="Отсканируйте QR-код" readonly [required]="!captured">
                   } @else {
@@ -195,7 +197,7 @@
                 </label>
                 @if (entry.type === 'QR') { <app-qr-scanner (scanned)="entry.value = $event" /> }
               }
-              <button [disabled]="busy()">Отправить доказательства</button>
+              <button [disabled]="busy() || capturePanel()?.working() || !hasRequiredPhotos(check)">Отправить доказательства</button>
             </form>
           }
           @if (manager && check.status === 'UNDER_REVIEW') {
@@ -379,6 +381,9 @@
             }
           </fieldset>
           @if (form.evidenceTypes.includes('PHOTO')) {
+            <label>Минимум фотографий
+              <input type="number" name="minPhotos" min="1" [max]="maxPhotos" step="1" [(ngModel)]="form.minPhotos" required>
+            </label>
             <label class="wide">Что должно быть видно на фото (по одному критерию в строке)
               <textarea name="photoCriteria" [(ngModel)]="photoCriteria" required></textarea>
             </label>

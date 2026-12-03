@@ -9,6 +9,7 @@ import { QrScannerComponent } from "../../shared/qr-scanner.component";
 import { LocationScopeService } from "../../core/location-scope.service";
 import { AuditCapturePanelComponent, type CaptureItem } from "./audit-capture-panel.component";
 import { AuditPhoneLinkComponent } from "./audit-phone-link.component";
+import { maxAuditPhotos } from "./audit-photo-upload";
 
 type EvidenceType = "PHOTO" | "QR" | "READING" | "FILE" | "COMMENT";
 type ScheduleKind = "MONTHLY" | "WEEKLY" | "INTERVAL" | "FIXED";
@@ -24,7 +25,7 @@ type Version = {
 type SourceDocument = { id: string; title: string; kind: "LICENSE" | "INTERNAL"; activeVersionId: string | null; versions: Version[] };
 type Requirement = Zoned & {
   id: string; versionId: string | null; title: string; sourceReference: string | null;
-  instructions: string; expectedResult: string; evidenceTypes: EvidenceType[]; photoCriteria: string[];
+  instructions: string; expectedResult: string; evidenceTypes: EvidenceType[]; photoCriteria: string[]; minPhotos?: number;
   scheduleKind: ScheduleKind; intervalMonths: number | null; fixedDate: string | null;
   fixedWindowStart: string | null; lastCheckedOn: string | null; monthlyDueDay: number; weeklyDueDay?: number;
   expectedQrCode: string | null; expectedAssetId?: string | null; assigneeId: string | null;
@@ -96,7 +97,9 @@ const deliveryLabels: Record<AuditReport["telegramStatus"], string> = {
 const errors: Record<string, string> = {
   INVALID_FILE_CONTENT: "Проверьте формат и содержимое файла.",
   INVALID_FILE_SIZE: "Размер вложений превышает лимит.",
-  EVIDENCE_FILES_TOO_LARGE: "Общий размер вложений должен быть до 6 МБ.",
+  EVIDENCE_FILES_TOO_LARGE: "Общий размер вложений должен быть до 30 МБ.",
+  MORE_PHOTOS_REQUIRED: "Добавьте минимальное количество фотографий, указанное в проверке.",
+  TOO_MANY_PHOTOS: `В один пункт можно добавить до ${maxAuditPhotos} фотографий.`,
   CAPTURE_EVIDENCE_CHANGED: "Вложения с телефона изменились. Проверьте их и отправьте доказательства снова.",
   CHECK_EVIDENCE_CHANGED: "Требования к доказательствам изменились. Проверьте обновлённый список и отправьте их снова.",
   PHOTO_OVERRIDE_UNAVAILABLE: "Доказательства или требования изменились. Откройте актуальную проверку.",
@@ -192,6 +195,8 @@ export class ComplianceComponent {
   readonly changes = signal<{ versionId: string; result: VersionChanges } | null>(null);
   readonly evidenceLabels = evidenceLabels;
   readonly evidenceTypes = Object.keys(evidenceLabels) as EvidenceType[];
+  readonly maxPhotos = maxAuditPhotos;
+  readonly capturePanel = viewChild(AuditCapturePanelComponent);
   readonly weeklyDays = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
   readonly selected = signal<Check | null>(null);
   readonly phoneLinked = signal(false);
@@ -628,7 +633,7 @@ export class ComplianceComponent {
 
   private reconcileEvidence(check: Check, entries: EvidenceDraft[], previousQrTarget: string | null) {
     const qrTarget = this.qrTarget(check);
-    return check.requirement.evidenceTypes.map(type => {
+    return check.requirement.evidenceTypes.filter(type => type !== "PHOTO").map(type => {
       const entry = entries.find(item => item.type === type);
       if (type === "QR" && qrTarget && qrTarget !== previousQrTarget && entry?.value
         && entry.value.trim().toLowerCase() !== check.requirement.expectedQrCode?.trim().toLowerCase()) return { type };
@@ -660,16 +665,33 @@ export class ComplianceComponent {
     return captured?.checkId === checkId ? captured.items.find(item => item.type === type) : undefined;
   }
 
+  minimumPhotos(check: Check) {
+    return check.requirement.evidenceTypes.includes("PHOTO") ? check.requirement.minPhotos ?? 1 : 0;
+  }
+
+  private attachedPhotos(check: Check) {
+    const captured = this.capturedEvidence();
+    return this.minimumPhotos(check) && captured?.checkId === check.id
+      ? captured.items.filter(item => item.type === "PHOTO") : [];
+  }
+
+  hasRequiredPhotos(check: Check) { return this.attachedPhotos(check).length >= this.minimumPhotos(check); }
+
   file(event: Event) {
     return (event.target as HTMLInputElement).files?.[0] || null;
   }
 
   async submitEvidence(check: Check) {
-    if (!this.canSubmit(check)) return;
+    if (!this.canSubmit(check) || this.capturePanel()?.working()) return;
     const checkedOn = this.checkedOn;
+    const photos = this.attachedPhotos(check);
+    if (photos.length < this.minimumPhotos(check)) {
+      this.error.set(errors["MORE_PHOTOS_REQUIRED"]);
+      return;
+    }
     const entries = this.evidence.map(item => ({ ...item, captured: this.captureItem(check.id, item.type) }));
     const total = entries.reduce((size, item) => size + (item.file?.size || 0), 0);
-    if (total > 6 * 1024 * 1024) { this.error.set("Общий размер вложений должен быть до 6 МБ."); return; }
+    if (total > 6 * 1024 * 1024) { this.error.set("Размер файла должен быть до 6 МБ."); return; }
     if (entries.some(item => !(item.value?.trim() || item.file || item.captured))) {
       this.error.set("Заполните все обязательные поля и приложите доказательства.");
       return;
@@ -680,11 +702,12 @@ export class ComplianceComponent {
         if (value?.trim()) return { type, value: value.trim() };
         return { type, captureEvidenceId: captured?.id };
       }));
+      evidence.push(...photos.map(photo => ({ type: photo.type, captureEvidenceId: photo.id })));
       try {
         await firstValueFrom(this.http.post(api + `/checks/${check.id}/submit`, { checkedOn, evidence }));
       } catch (error) {
         if (error instanceof HttpErrorResponse
-          && ["CHECK_EVIDENCE_CHANGED", "REQUIRED_EVIDENCE_MISSING", "QR_ASSET_MISMATCH"].includes(error.error?.error)) {
+          && ["CHECK_EVIDENCE_CHANGED", "REQUIRED_EVIDENCE_MISSING", "MORE_PHOTOS_REQUIRED", "QR_ASSET_MISMATCH"].includes(error.error?.error)) {
           await this.reload();
         }
         throw error;
@@ -692,7 +715,7 @@ export class ComplianceComponent {
       this.checkDrafts.delete(check.id);
       if (this.selected()?.id === check.id) {
         this.capturedEvidence.set(null);
-        this.evidence = check.requirement.evidenceTypes.map(type => ({ type }));
+        this.evidence = this.reconcileEvidence(check, [], null);
       }
     }, "Доказательства отправлены.");
   }
@@ -807,7 +830,8 @@ export class ComplianceComponent {
   editRequirement(requirement?: Requirement) {
     const form = requirement ?? { ...blankRequirement(), zoneId: this.selectedZoneForNewRequirement() };
     this.error.set("");
-    this.edited.set({ ...form, evidenceTypes: [...form.evidenceTypes], weeklyDueDay: form.weeklyDueDay ?? defaultWeeklyDueDay });
+    this.edited.set({ ...form, evidenceTypes: [...form.evidenceTypes], minPhotos: form.minPhotos ?? 1,
+      weeklyDueDay: form.weeklyDueDay ?? defaultWeeklyDueDay });
     this.reminderDays = (form.reminderOffsetsDays || []).join(", ");
     this.photoCriteria = (form.photoCriteria || []).join("\n");
   }
@@ -870,6 +894,11 @@ export class ComplianceComponent {
 
   async saveRequirement(form: Requirement) {
     if (!form.evidenceTypes.length) { this.error.set("Выберите хотя бы один вид доказательства."); return; }
+    const minPhotos = form.minPhotos ?? 0;
+    if (form.evidenceTypes.includes("PHOTO") && (!Number.isInteger(minPhotos) || minPhotos < 1 || minPhotos > maxAuditPhotos)) {
+      this.error.set(`Укажите целое число фотографий от 1 до ${maxAuditPhotos}.`);
+      return;
+    }
     const reminderOffsetsDays = this.reminderDays.split(/[,\s]+/).filter(Boolean).map(Number);
     if (reminderOffsetsDays.some(days => !Number.isInteger(days) || days < 1 || days > 90)) {
       this.error.set("Предварительные напоминания задаются целыми днями от 1 до 90.");

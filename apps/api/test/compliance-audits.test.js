@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { addAuditMonths, registerComplianceAudits, scheduleComplianceChecks } from "../src/compliance-audits.js";
@@ -8,6 +9,7 @@ const migration = await readFile(new URL("../../../infra/postgres/migrations/042
 const reportMigration = await readFile(new URL("../../../infra/postgres/migrations/045-compliance-audit-reports.sql", import.meta.url), "utf8");
 const overdueReportMigration = await readFile(new URL("../../../infra/postgres/migrations/052-audit-overdue-report.sql", import.meta.url), "utf8");
 const captureMigration = await readFile(new URL("../../../infra/postgres/migrations/047-audit-mobile-capture.sql", import.meta.url), "utf8");
+const multiplePhotosMigration = await readFile(new URL("../../../infra/postgres/migrations/053-audit-capture-multiple-photos.sql", import.meta.url), "utf8");
 const auditPairMigration = await readFile(new URL("../../../infra/postgres/migrations/048-audit-capture-pairs.sql", import.meta.url), "utf8");
 const removeRequirementMigration = await readFile(new URL("../../../infra/postgres/migrations/049-compliance-requirement-removal.sql", import.meta.url), "utf8");
 const zone = "00000000-0000-4000-8000-000000000014";
@@ -45,6 +47,7 @@ async function setup(runAi, reports = {}) {
   await pg.exec(reportMigration);
   await pg.exec(reportMigration);
   await pg.exec(captureMigration);
+  await pg.exec(multiplePhotosMigration);
   await pg.exec(auditPairMigration);
   await pg.exec(removeRequirementMigration);
   await pg.exec(overdueReportMigration);
@@ -880,6 +883,41 @@ test("the paired phone can advance within its audit and read only the latest sub
     assert.deepEqual(next.photoFeedback, []);
     assert.deepEqual((await advance(notes.id, 4)).body, next);
     assert.equal((await status()).body.checkId, notes.id);
+  } finally { await h.pg.close(); }
+});
+
+test("desktop and paired phone collect twelve photos and the audit enforces the current minimum", async () => {
+  const h = await setup(async () => ({ verdict: "ACCEPTED", explanation: "Visible evidence" }));
+  try {
+    const { body: rule } = await h.call("post", "/requirements", { body: {
+      locationId: location, title: "Room photos", instructions: "Photograph every angle", expectedResult: "All surfaces are visible",
+      evidenceTypes: ["PHOTO", "FILE"], minPhotos: 10,
+    } });
+    await scheduleComplianceChecks(h.db);
+    const check = (await h.call("get", "/checks")).body.checks[0];
+    const { body: pair } = await h.call("post", "/audit-capture", { body: { locationId: location, month: h.today.slice(0, 7), checkId: check.id } });
+    const desktop = body => h.call("put", "/checks/:id/capture/photo", { params: { id: check.id }, body });
+    const phone = (method, body) => h.call(method, "/capture", { headers: { authorization: `Capture ${pair.token}` }, body });
+    const photos = Array.from({ length: 12 }, (_, i) => ({ ...photo, filename: `angle-${i + 1}.png`, uploadId: randomUUID() }));
+    for (const [index, item] of photos.entries()) {
+      const upload = index < 6 ? await desktop(item) : await phone("put", { ...item, checkId: check.id, revision: pair.revision });
+      assert.equal(upload.body.items.length, index + 1);
+    }
+    assert.equal((await desktop(photos[0])).body.items.length, 12);
+    assert.equal((await phone("delete", { photoId: photos[11].uploadId, checkId: check.id, revision: pair.revision })).body.items.length, 11);
+    assert.equal((await phone("put", { ...photos[11], checkId: check.id, revision: pair.revision })).body.items.length, 12);
+    await h.call("patch", "/requirements/:id", { params: { id: rule.id }, body: { minPhotos: 12 } });
+    assert.equal((await phone("get")).body.minPhotos, 12);
+    const submit = items => h.call("post", "/checks/:id/submit", { params: { id: check.id }, body: {
+      checkedOn: h.today, evidence: [...items.map(item => ({ type: "PHOTO", captureEvidenceId: item.uploadId })), { type: "FILE", ...pdf }],
+    } });
+    assert.equal((await submit(photos.slice(0, 11))).body.error, "MORE_PHOTOS_REQUIRED");
+    assert.equal((await submit(photos)).body.status, "PENDING_AI");
+    await h.worker.runOnce({ drainPhotos: true });
+    const completed = (await h.call("get", "/checks")).body.checks[0];
+    assert.equal(completed.status, "COMPLETED");
+    assert.equal(completed.submissions[0].evidence.filter(item => item.verdict === "ACCEPTED").length, 12);
+    assert.equal((await phone("get")).body.photoFeedback.length, 12);
   } finally { await h.pg.close(); }
 });
 

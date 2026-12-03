@@ -8,6 +8,8 @@ import {
 
 const MAX_FILE_BYTES = 6 * 1024 * 1024;
 const MAX_BASE64_CHARS = Math.ceil(MAX_FILE_BYTES / 3) * 4;
+const MAX_PHOTOS = 20;
+const MAX_EVIDENCE_BYTES = 30 * 1024 * 1024;
 const eligibleRoles = ["OWNER", "ADMIN", "OPERATOR", "TECHNICIAN"];
 const managerRoles = ["OWNER", "ADMIN"];
 const id = z.string().uuid();
@@ -28,8 +30,10 @@ function canOverridePhotoVerdict(check, submission) {
   if (!rejectedPhotoVerdicts.includes(check.status) || !submission || submission.reviewedAt
     || submission.reviewComment || submission.checkedOn < check.opensOn) return false;
   const provided = new Set(submission.evidence.map(item => item.type));
+  const photos = submission.evidence.filter(item => item.type === "PHOTO");
   return check.requirement.evidenceTypes.every(type => provided.has(type))
-    && submission.evidence.some(item => item.type === "PHOTO" && rejectedPhotoVerdicts.includes(item.verdict));
+    && photos.length >= (check.requirement.minPhotos ?? 1)
+    && photos.some(item => rejectedPhotoVerdicts.includes(item.verdict));
 }
 
 const fileInput = {
@@ -51,6 +55,7 @@ const requirementFields = {
   fixedDate: date.nullable().optional(),
   fixedWindowStart: date.nullable().optional(),
   photoCriteria: z.array(safeText(shortText)).max(20).nullish().transform(value => value ?? []),
+  minPhotos: z.number().int().min(1).max(MAX_PHOTOS).optional(),
 };
 const draftRequirement = z.object(requirementFields);
 const requirementConfig = z.object({
@@ -80,11 +85,13 @@ const auditCaptureInput = captureSelectionInput.extend({ locationId: id, month }
 const auditCaptureUpdate = captureSelectionInput.extend({ revision: captureRevision.positive().optional() });
 const auditCaptureNext = captureSelectionInput.extend({ revision: captureRevision });
 const captureUploadSelection = { checkId: id.optional(), revision: captureRevision.optional() };
+const photoUpload = z.object({ type: z.literal("PHOTO"), uploadId: id.optional(), ...captureUploadSelection, ...fileInput }).strict();
 const captureEvidenceInput = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("PHOTO"), ...captureUploadSelection, ...fileInput }).strict(),
+  photoUpload,
   z.object({ type: z.literal("FILE"), ...captureUploadSelection, ...fileInput }).strict(),
   z.object({ type: z.literal("QR"), ...captureUploadSelection, value: safeText(longText) }).strict(),
 ]);
+const capturePhotoRemoval = z.object({ ...captureUploadSelection, photoId: id }).strict();
 const submissionInput = z.object({
   checkedOn: date,
   evidence: z.array(z.object({
@@ -95,7 +102,7 @@ const submissionInput = z.object({
     contentBase64: fileInput.contentBase64.optional(),
     captureEvidenceId: id.optional(),
   }).refine(item => !item.captureEvidenceId || !(item.value || item.filename || item.mimeType || item.contentBase64),
-    "A capture reference cannot be combined with inline evidence")).min(1).max(12),
+    "A capture reference cannot be combined with inline evidence")).min(1).max(MAX_PHOTOS + 4),
 });
 const extractedRequirements = z.object({
   requirements: z.array(draftRequirement).max(300),
@@ -225,7 +232,7 @@ function compareRequirements(before, after) {
 }
 
 function samePolicy(before, after) {
-  const properties = ["instructions", "expectedResult", "evidenceTypes", "scheduleKind", "weeklyDueDay", "intervalMonths", "fixedDate", "fixedWindowStart", "photoCriteria"];
+  const properties = ["instructions", "expectedResult", "evidenceTypes", "scheduleKind", "weeklyDueDay", "intervalMonths", "fixedDate", "fixedWindowStart", "photoCriteria", "minPhotos"];
   return properties.every(property => {
     const value = config => Array.isArray(config[property]) ? [...config[property]].sort() : config[property] ?? null;
     return JSON.stringify(value(before)) === JSON.stringify(value(after));
@@ -234,6 +241,7 @@ function samePolicy(before, after) {
 
 function configurationForWrite(input, status) {
   const config = requirementConfig.parse(input);
+  if (!config.evidenceTypes.includes("PHOTO") || config.minPhotos === 1) delete config.minPhotos;
   if (config.scheduleKind === "WEEKLY") config.weeklyDueDay ??= 5;
   else delete config.weeklyDueDay;
   if (config.scheduleKind === "INTERVAL" && !config.intervalMonths && status === "ACTIVE") {
@@ -591,14 +599,14 @@ async function claimPhoto(db) {
 
 async function evaluateEvidence(db, runAi) {
   const job = await claimPhoto(db);
-  if (!job) return;
+  if (!job) return false;
   try {
     const check = (await db.query(
       `SELECT c.*,s.checked_on::text AS submitted_check_date FROM compliance_submissions s
        JOIN compliance_checks c ON c.id=s.check_id WHERE s.id=$1`,
       [job.submission_id],
     )).rows[0];
-    if (!check) return;
+    if (!check) return true;
     const criteria = check.snapshot.photoCriteria.length ? check.snapshot.photoCriteria : [check.snapshot.expectedResult];
     const result = photoVerdict.parse(await runAi("evaluatePhoto", {
       mimeType: job.mime_type, base64: job.content.toString("base64"), title: check.snapshot.title, criteria,
@@ -637,6 +645,7 @@ async function evaluateEvidence(db, runAi) {
       [job.id, job.claim_token, retryDelayMinutes(job.attempts)],
     );
   }
+  return true;
 }
 
 async function deliverNotifications(db, sendNotification) {
@@ -1024,7 +1033,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       }
 
       const changed = key => JSON.stringify(config[key] ?? null) !== JSON.stringify(before.configuration[key] ?? null);
-      const proofKeys = ["instructions", "expectedResult", "photoCriteria", "requiresReview", "evidenceTypes", "expectedQrCode", "expectedAssetId"];
+      const proofKeys = ["instructions", "expectedResult", "photoCriteria", "minPhotos", "requiresReview", "evidenceTypes", "expectedQrCode", "expectedAssetId"];
       const remindersChanged = ["reminderTime", "reminderOffsetsDays", "repeatHours", "escalateAfterDays"].some(changed);
       const rescheduled = await rescheduleOpenAuditChecks(client, updated, before.configuration, today);
       const { rows: reopened } = await client.query(
@@ -1177,7 +1186,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     const { rows: [state] } = await client.query(
       `SELECT s.expires_at AS "expiresAt",COALESCE((
          SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.type,'filename',e.filename,
-           'mimeType',e.mime_type,'value',e.value,'updatedAt',e.updated_at) ORDER BY e.type)
+           'mimeType',e.mime_type,'value',e.value,'updatedAt',e.updated_at) ORDER BY e.type,e.updated_at,e.id)
          FROM compliance_capture_evidence e WHERE e.session_id=s.id
        ),'[]'::jsonb) AS items
        FROM compliance_capture_sessions s WHERE s.check_id=$1 AND s.user_id=$2 AND s.draft_expires_at>now()`,
@@ -1226,21 +1235,42 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     res.json({ ...state, token });
   }));
 
+  app.put("/compliance/checks/:id/capture/photo", ...captureRoute(async (req, res, checkId, today) => {
+    const input = photoUpload.required({ uploadId: true }).parse(req.body);
+    res.json(await transaction(db, async client => {
+      const check = await lockCheck(client, checkId);
+      if (!managerRoles.includes(req.user.role) && check.assignee_id !== req.user.sub) {
+        throw new AuditError(403, "CHECK_ASSIGNEE_REQUIRED");
+      }
+      if (!submittableStatuses.includes(check.status) || today < check.opens_on_text) {
+        throw new AuditError(409, "CHECK_NOT_ACCEPTING_SUBMISSIONS");
+      }
+      if (!check.snapshot.evidenceTypes.includes("PHOTO")) throw new AuditError(400, "CAPTURE_EVIDENCE_NOT_REQUIRED");
+      const draftId = await ensureCaptureDraft(client, checkId, req.user.sub);
+      await storeCapturedEvidence(client, draftId, check, ["PHOTO"], input);
+      return captureState(client, checkId, req.user.sub);
+    }));
+  }));
+
   app.delete("/compliance/checks/:id/capture/:type", ...captureRoute(async (req, res, checkId) => {
     const type = captureTypes.parse(req.params.type);
     const { expectedId } = z.object({ expectedId: id.optional() }).parse(req.query);
     res.json(await transaction(db, async client => {
       await lockCheck(client, checkId);
-      const { rows } = await client.query(
-        `DELETE FROM compliance_capture_evidence e USING compliance_capture_sessions s
-         WHERE e.session_id=s.id AND s.check_id=$1 AND s.user_id=$2 AND e.type=$3 AND s.draft_expires_at>now()
-           AND ($4::uuid IS NULL OR e.id=$4) RETURNING e.id`,
-        [checkId, req.user.sub, type, expectedId ?? null],
-      );
-      if (expectedId && !rows.length) throw new AuditError(409, "CAPTURE_EVIDENCE_CHANGED");
+      await deleteCapturedEvidence(client, checkId, req.user.sub, type, expectedId);
       return captureState(client, checkId, req.user.sub);
     }));
   }));
+
+  async function deleteCapturedEvidence(client, checkId, userId, type, expectedId) {
+    const { rowCount } = await client.query(
+      `DELETE FROM compliance_capture_evidence e USING compliance_capture_sessions s
+       WHERE e.session_id=s.id AND s.check_id=$1 AND s.user_id=$2 AND e.type=$3 AND s.draft_expires_at>now()
+         AND ($4::uuid IS NULL OR e.id=$4)`,
+      [checkId, userId, type, expectedId ?? null],
+    );
+    if (expectedId && !rowCount) throw new AuditError(409, "CAPTURE_EVIDENCE_CHANGED");
+  }
 
   app.get("/compliance/checks/:id/capture/:type/file", ...captureRoute(async (req, res, checkId) => {
     const type = z.enum(["PHOTO", "FILE"]).parse(req.params.type);
@@ -1249,7 +1279,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       `SELECT e.filename,e.mime_type,e.content FROM compliance_capture_evidence e
        JOIN compliance_capture_sessions s ON e.session_id=s.id
        WHERE s.check_id=$1 AND s.user_id=$2 AND e.type=$3 AND s.draft_expires_at>now()
-         AND ($4::uuid IS NULL OR e.id=$4)`,
+         AND ($4::uuid IS NULL OR e.id=$4) ORDER BY e.updated_at DESC,e.id LIMIT 1`,
       [checkId, req.user.sub, type, expectedId ?? null],
     );
     if (!file && expectedId) throw new AuditError(409, "CAPTURE_EVIDENCE_CHANGED");
@@ -1401,16 +1431,18 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
   async function mobilePairState(client, pair, user, check, nextCheck) {
     const evidenceTypes = capturableEvidence(check, pair.today);
     const items = evidenceTypes.length ? (await captureState(client, check.id, user.sub)).items : [];
-    const photoFeedback = check?.snapshot.evidenceTypes.includes("PHOTO") ? (await client.query(
-      `SELECT verdict,explanation FROM compliance_evidence WHERE type='PHOTO' AND submission_id=(
+    const feedback = check?.snapshot.evidenceTypes.includes("PHOTO") ? (await client.query(
+      `SELECT verdict,explanation,filename FROM compliance_evidence WHERE type='PHOTO' AND submission_id=(
          SELECT id FROM compliance_submissions WHERE check_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1
        ) ORDER BY id`, [check.id],
     )).rows : [];
     return {
       checkId: check?.id ?? null, title: check?.snapshot.title ?? null, locationName: pair.locationName,
       photoCriteria: evidenceTypes.includes("PHOTO") ? check.snapshot.photoCriteria ?? [] : [], evidenceTypes, items,
+      ...(check?.snapshot.minPhotos ? { minPhotos: check.snapshot.minPhotos } : {}),
       expiresAt: pair.expiresAt, pairRevision: pair.revision, checkStatus: check?.status ?? null,
-      canAdvance: Boolean(nextCheck) && pair.revision < Number.MAX_SAFE_INTEGER, photoFeedback,
+      canAdvance: Boolean(nextCheck) && pair.revision < Number.MAX_SAFE_INTEGER,
+      photoFeedback: feedback.length > 1 ? feedback : feedback.map(({ verdict, explanation }) => ({ verdict, explanation })),
     };
   }
 
@@ -1426,8 +1458,12 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     if (input) {
       const evidenceTypes = capturableEvidence(check, pair.today);
       if (!check || !evidenceTypes.length) throw captureChanged();
-      const draftId = await ensureCaptureDraft(client, check.id, user.sub);
-      await storeCapturedEvidence(client, draftId, check, evidenceTypes, input);
+      if (input.photoId) {
+        await deleteCapturedEvidence(client, check.id, user.sub, "PHOTO", input.photoId);
+      } else {
+        const draftId = await ensureCaptureDraft(client, check.id, user.sub);
+        await storeCapturedEvidence(client, draftId, check, evidenceTypes, input);
+      }
     }
     return mobilePairState(client, pair, user, check, await nextAuditCheck(client, pair, user, check));
   }
@@ -1458,7 +1494,9 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
         if (!pair) throw captureExpired();
         return advanceMobileAuditCapture(client, pair, auditCaptureNext.parse(req.body));
       }
-      if (pair) return mobileAuditCapture(client, pair, mode === "upload" ? captureEvidenceInput.parse(req.body) : null);
+      const input = mode === "upload" ? captureEvidenceInput.parse(req.body)
+        : mode === "remove" ? capturePhotoRemoval.parse(req.body) : null;
+      if (pair) return mobileAuditCapture(client, pair, input);
       const { rows: [link] } = await client.query(
         "SELECT check_id FROM compliance_capture_sessions WHERE token_hash=$1 AND expires_at>now()", [hash],
       );
@@ -1476,15 +1514,16 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
         || !await locationAllowed({ user: { sub: session.user_id, role: session.role } }, check.location_id, client)) throw captureExpired();
       const evidenceTypes = capturableEvidence(check, session.today);
       if (!evidenceTypes.length) throw captureExpired();
-      if (mode === "upload") {
-        const input = captureEvidenceInput.parse(req.body);
+      if (input) {
         if (input.checkId && input.checkId !== check.id) throw captureChanged();
-        await storeCapturedEvidence(client, session.id, check, evidenceTypes, input);
+        if (input.photoId) await deleteCapturedEvidence(client, check.id, session.user_id, "PHOTO", input.photoId);
+        else await storeCapturedEvidence(client, session.id, check, evidenceTypes, input);
       }
       return {
         ...await captureState(client, check.id, session.user_id),
         checkId: check.id, title: check.snapshot.title, locationName: session.locationName,
         photoCriteria: check.snapshot.photoCriteria ?? [], evidenceTypes,
+        ...(check.snapshot.minPhotos ? { minPhotos: check.snapshot.minPhotos } : {}),
       };
     });
     res.json(data);
@@ -1492,24 +1531,37 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
 
   app.get("/compliance/capture", mobileCapture());
   app.put("/compliance/capture", mobileCapture("upload"));
+  app.delete("/compliance/capture", mobileCapture("remove"));
   app.post("/compliance/capture/next", mobileCapture("advance"));
 
   async function storeCapturedEvidence(client, sessionId, check, evidenceTypes, input) {
     if (!evidenceTypes.includes(input.type)) throw new AuditError(400, "CAPTURE_EVIDENCE_NOT_REQUIRED");
     const item = await normalizeEvidence(client, input, check);
-    if (item.data) {
-      const { rows: [{ bytes }] } = await client.query(
-        "SELECT COALESCE(sum(octet_length(content)),0)::integer AS bytes FROM compliance_capture_evidence WHERE session_id=$1 AND type<>$2",
-        [sessionId, item.type],
+    if (item.type === "PHOTO") {
+      const { rows: photos } = await client.query(
+        "SELECT id,octet_length(content) AS bytes FROM compliance_capture_evidence WHERE session_id=$1 AND type='PHOTO' ORDER BY updated_at DESC,id DESC",
+        [sessionId],
       );
-      if (bytes + item.data.length > MAX_FILE_BYTES) throw new AuditError(400, "EVIDENCE_FILES_TOO_LARGE");
+      if (photos.some(photo => photo.id === input.uploadId)) return;
+      const replaced = input.uploadId ? null : photos[0];
+      if (!replaced && photos.length >= MAX_PHOTOS) throw new AuditError(400, "TOO_MANY_PHOTOS");
+      const bytes = photos.reduce((sum, photo) => sum + photo.bytes, 0) - (replaced?.bytes ?? 0);
+      if (bytes + item.data.length > MAX_EVIDENCE_BYTES - MAX_FILE_BYTES) throw new AuditError(400, "EVIDENCE_FILES_TOO_LARGE");
+      if (replaced) await client.query("DELETE FROM compliance_capture_evidence WHERE id=$1", [replaced.id]);
+      const inserted = await client.query(
+        `INSERT INTO compliance_capture_evidence(id,session_id,type,filename,mime_type,content)
+         VALUES($1,$2,'PHOTO',$3,$4,$5) ON CONFLICT(id) DO NOTHING`,
+        [input.uploadId ?? randomUUID(), sessionId, item.filename, item.mimeType, item.data],
+      );
+      if (!inserted.rowCount) throw new AuditError(409, "CAPTURE_EVIDENCE_CHANGED");
+    } else {
+      await client.query(
+        `INSERT INTO compliance_capture_evidence(session_id,type,value,filename,mime_type,content) VALUES($1,$2,$3,$4,$5,$6)
+         ON CONFLICT(session_id,type) WHERE type <> 'PHOTO' DO UPDATE SET id=excluded.id,value=excluded.value,
+           filename=excluded.filename,mime_type=excluded.mime_type,content=excluded.content,updated_at=now()`,
+        [sessionId, item.type, item.value ?? null, item.filename ?? null, item.mimeType ?? null, item.data ?? null],
+      );
     }
-    await client.query(
-      `INSERT INTO compliance_capture_evidence(session_id,type,value,filename,mime_type,content) VALUES($1,$2,$3,$4,$5,$6)
-       ON CONFLICT(session_id,type) DO UPDATE SET id=excluded.id,value=excluded.value,filename=excluded.filename,
-         mime_type=excluded.mime_type,content=excluded.content,updated_at=now()`,
-      [sessionId, item.type, item.value ?? null, item.filename ?? null, item.mimeType ?? null, item.data ?? null],
-    );
     await client.query("UPDATE compliance_capture_sessions SET draft_expires_at=now()+interval '7 days' WHERE id=$1", [sessionId]);
   }
 
@@ -1703,6 +1755,9 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
         throw new AuditError(409, "CHECK_EVIDENCE_CHANGED");
       }
       if (check.snapshot.evidenceTypes.some(type => !provided.has(type))) throw new AuditError(400, "REQUIRED_EVIDENCE_MISSING");
+      const photoCount = input.evidence.filter(item => item.type === "PHOTO").length;
+      if (photoCount > MAX_PHOTOS) throw new AuditError(400, "TOO_MANY_PHOTOS");
+      if (provided.has("PHOTO") && photoCount < (check.snapshot.minPhotos ?? 1)) throw new AuditError(400, "MORE_PHOTOS_REQUIRED");
       const captureIds = input.evidence.flatMap(item => item.captureEvidenceId ? [item.captureEvidenceId] : []);
       const captures = captureIds.length ? (await client.query(
         `SELECT e.id,e.type,e.value,e.filename,e.mime_type AS "mimeType",e.content FROM compliance_capture_evidence e
@@ -1724,7 +1779,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
         }
         const proof = await normalizeEvidence(client, source, check);
         totalFileBytes += proof.data?.length ?? 0;
-        if (totalFileBytes > MAX_FILE_BYTES) throw new AuditError(400, "EVIDENCE_FILES_TOO_LARGE");
+        if (totalFileBytes > MAX_EVIDENCE_BYTES) throw new AuditError(400, "EVIDENCE_FILES_TOO_LARGE");
         evidence.push(proof);
       }
       const submissionId = (await client.query(
@@ -1801,7 +1856,13 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
   let scheduling = false;
   let extracting = false;
   let evaluating = false;
-  async function runOnce() {
+  async function reviewPhotoQueue() {
+    for (let count = 0; count < 8; count++) {
+      if (!await evaluateEvidence(db, runAi)) break;
+    }
+  }
+
+  async function runOnce({ drainPhotos = false } = {}) {
     const pending = [];
     if (!scheduling) {
       scheduling = true;
@@ -1821,7 +1882,11 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     }
     if (!evaluating) {
       evaluating = true;
-      pending.push(evaluateEvidence(db, runAi).finally(() => { evaluating = false; }));
+      const photoJobs = drainPhotos ? Array.from({ length: 3 }, reviewPhotoQueue) : [evaluateEvidence(db, runAi)];
+      pending.push(Promise.allSettled(photoJobs).then(results => {
+        const failed = results.find(item => item.status === "rejected");
+        if (failed) throw failed.reason;
+      }).finally(() => { evaluating = false; }));
     }
     if (runReports) pending.push(runReports());
     const results = await Promise.allSettled(pending);

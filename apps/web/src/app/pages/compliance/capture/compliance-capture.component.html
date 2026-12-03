@@ -48,6 +48,7 @@
                   <div class="feedback-result" [class.error]="item.verdict === 'REWORK' || item.verdict === 'NONCOMPLIANT'"
                     [class.accepted]="item.verdict === 'ACCEPTED'">
                     @if (item.verdict; as verdict) { <strong>{{ photoVerdicts[verdict] || 'Результат проверки' }}</strong> }
+                    @if (item.filename) { <span class="filename">{{ item.filename }}</span> }
                     @if (item.explanation) { <p>{{ item.explanation }}</p> }
                   </div>
                 }
@@ -63,7 +64,8 @@
               <section class="evidence-card" [attr.aria-labelledby]="'capture-' + type">
                 <div class="evidence-heading">
                   <h2 [id]="'capture-' + type">{{ evidenceNames[type] }}</h2>
-                  @if (item) { <span class="received">Получено</span> }
+                  @if (type === 'PHOTO') { <span class="received">{{ photos().length }} · минимум {{ current.minPhotos ?? 1 }}</span> }
+                  @else if (item) { <span class="received">Получено</span> }
                 </div>
                 @switch (type) {
                   @case ('PHOTO') {
@@ -77,15 +79,26 @@
                       <img class="photo-preview" [src]="preview" alt="Фотография, полученная на компьютере">
                     }
                     <div class="capture-actions">
-                      <label class="picker primary" [class.disabled]="busy()">
-                        <span>{{ item || photoNeedsWork() ? 'Переснять фото' : 'Сделать фото' }}</span>
-                        <input type="file" accept="image/*" capture="environment" [disabled]="busy()" (change)="chooseFile(current.revision, 'PHOTO', $event)">
+                      <label class="picker primary" [class.disabled]="busy() || photos().length >= maxPhotos">
+                        <span>{{ photos().length ? 'Сделать ещё фото' : 'Сделать фото' }}</span>
+                        <input type="file" accept="image/*" capture="environment" [disabled]="busy() || photos().length >= maxPhotos" (change)="chooseFile(current.revision, 'PHOTO', $event)">
                       </label>
-                      <label class="picker secondary" [class.disabled]="busy()">
-                        <span>Выбрать фото</span>
-                        <input type="file" accept="image/*" [disabled]="busy()" (change)="chooseFile(current.revision, 'PHOTO', $event)">
+                      <label class="picker secondary" [class.disabled]="busy() || photos().length >= maxPhotos">
+                        <span>Выбрать фотографии</span>
+                        <input type="file" accept="image/*" multiple [disabled]="busy() || photos().length >= maxPhotos" (change)="chooseFile(current.revision, 'PHOTO', $event)">
                       </label>
                     </div>
+                    @if (photos().length) {
+                      <details>
+                        <summary>Приложенные фотографии</summary>
+                        <ul class="photo-list">
+                          @for (photo of photos(); track photo.id) {
+                            <li><span class="filename">{{ photo.filename }}</span><button type="button" class="secondary" [disabled]="busy()"
+                              [attr.aria-label]="'Убрать ' + photo.filename" (click)="removePhoto(current.revision, photo.id)">Убрать</button></li>
+                          }
+                        </ul>
+                      </details>
+                    }
                   }
                   @case ('QR') {
                     @if (item && !replacingQr()) {
@@ -101,8 +114,8 @@
                     </label>
                   }
                 }
-                @if (item?.filename) { <p class="filename">{{ item?.filename }}</p> }
-                @if (pending() === type) { <p class="upload-status" role="status">Отправляем на компьютер…</p> }
+                @if (type !== 'PHOTO' && item?.filename) { <p class="filename">{{ item?.filename }}</p> }
+                @if (pending() === type) { <p class="upload-status" role="status">Обновляем вложения…</p> }
                 @if (failure(); as failed) {
                   @if (failed.type === type) {
                     <p class="error" role="alert">{{ failed.message }}</p>

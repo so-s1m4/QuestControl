@@ -368,7 +368,7 @@ def render_audit_report(payload):
         if not isinstance(check, dict):
             raise AuditReportError("Invalid check in report")
         evidence = check.get("evidence", [])
-        if not isinstance(evidence, list) or len(evidence) > 12 or any(not isinstance(item, dict) for item in evidence):
+        if not isinstance(evidence, list) or len(evidence) > 24 or any(not isinstance(item, dict) for item in evidence):
             raise AuditReportError("Invalid evidence list")
         photo_count += sum(item.get("type") == "PHOTO" for item in evidence)
     if photo_count > 800:

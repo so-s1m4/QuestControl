@@ -5018,7 +5018,7 @@ server.listen(env.PORT, "0.0.0.0", () => {
   setTimeout(() => void runTelegramNotifications(), 5_000).unref();
   setInterval(() => void inventoryCounts.runOnce(), 60_000).unref();
   void inventoryCounts.runOnce();
-  const runComplianceAudits = () => complianceAudits.runOnce()
+  const runComplianceAudits = () => complianceAudits.runOnce({ drainPhotos: true })
     .catch(error => console.error("Compliance audit scheduler failed", error.message));
   setTimeout(() => void runComplianceAudits(), 5_000).unref();
   setInterval(() => void runComplianceAudits(), 60_000).unref();

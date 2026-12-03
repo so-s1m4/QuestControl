@@ -51,6 +51,11 @@ class AuditReportTest(unittest.TestCase):
         with self.assertRaises(AuditReportError):
             read_audit_report(io.BytesIO(b"{}X"), 3)
 
+    def test_renders_more_than_ten_photos_on_one_check(self):
+        photos = [proof((i * 13, 30, 50)) for i in range(12)]
+        report = render_audit_report({"checks": [{"title": "Фотографии проверки", "evidence": photos}]})
+        self.assertEqual(report.count(b"/Subtype /Image"), len(photos))
+
     def test_rejects_missing_and_disguised_photo(self):
         for entry in ({"type": "PHOTO"}, {**proof("orange"), "mimeType": "image/jpeg"}):
             with self.subTest(entry=entry):

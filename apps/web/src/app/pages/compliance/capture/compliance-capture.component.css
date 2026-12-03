@@ -56,6 +56,8 @@ header .location, .criteria-label { font-weight: 700; }
 .criteria { margin: -6px 0 0; padding-inline-start: 20px; line-height: 1.5; }
 .criteria li { overflow-wrap: anywhere; }
 .filename { font-size: 12px; }
+.photo-list { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
+.photo-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
 .photo-preview {
   display: block;
   max-width: 100%;

@@ -2,10 +2,11 @@ import { Component, DestroyRef, computed, inject, signal } from "@angular/core";
 import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { ActivatedRoute } from "@angular/router";
 import { QrScannerComponent } from "../../../shared/qr-scanner.component";
+import { AuditPhotoError, auditFileBase64, maxAuditPhotos, prepareAuditPhoto } from "../audit-photo-upload";
 
 type CaptureType = "PHOTO" | "QR" | "FILE";
 type CaptureItem = { id: string; type: CaptureType; filename: string | null };
-type PhotoFeedback = { verdict: string | null; explanation: string | null };
+type PhotoFeedback = { verdict: string | null; explanation: string | null; filename?: string | null };
 type Capture = {
   checkId?: string | null;
   pairRevision?: number;
@@ -15,18 +16,18 @@ type Capture = {
   title: string | null;
   locationName: string;
   photoCriteria: string[];
+  minPhotos?: number;
   evidenceTypes: CaptureType[];
   items: CaptureItem[];
   expiresAt: string;
 };
 type DisplayedCapture = Capture & { revision: number };
-type Evidence = { type: "PHOTO" | "FILE"; file: File } | { type: "QR"; value: string };
-type Failure = { type: CaptureType; message: string; retry: Evidence | null };
-type CaptureAction = "read" | "upload" | "next";
+type Evidence = { type: "PHOTO"; file: File; uploadId: string } | { type: "FILE"; file: File } | { type: "QR"; value: string };
+type Failure = { type: CaptureType; message: string; retry: Evidence[] | null };
+type CaptureAction = "read" | "upload" | "remove" | "next";
 
 const endpoint = "/api/compliance/capture";
 const maxFileBytes = 6 * 1024 * 1024;
-const supportedPhotoTypes = ["image/jpeg", "image/png", "image/webp"];
 const evidenceNames: Record<CaptureType, string> = {
   PHOTO: "Фото", QR: "QR-код", FILE: "Файл или протокол",
 };
@@ -35,7 +36,8 @@ const photoVerdicts: Record<string, string> = {
 };
 const messages: Record<string, string> = {
   CAPTURE_EVIDENCE_NOT_REQUIRED: "Для этой проверки больше не требуется это доказательство.",
-  EVIDENCE_FILES_TOO_LARGE: "Общий размер фото и файлов для проверки должен быть до 6 МБ.",
+  EVIDENCE_FILES_TOO_LARGE: "Снимки занимают слишком много места. Уберите лишние фотографии на компьютере.",
+  TOO_MANY_PHOTOS: `В один пункт можно добавить до ${maxAuditPhotos} фотографий.`,
   INVALID_FILE_SIZE: "Размер файла должен быть до 6 МБ.",
   INVALID_FILE_CONTENT: "Файл не читается. Выберите другой файл или повторите съёмку.",
   UNSUPPORTED_EVIDENCE_PHOTO: "Сделайте новое фото или выберите JPEG, PNG или WebP.",
@@ -48,59 +50,6 @@ class CaptureRequestError extends Error {
   constructor(readonly status: number, readonly code: string) {
     super(code);
   }
-}
-
-async function loadPhoto(file: File): Promise<{ source: CanvasImageSource; width: number; height: number; release: () => void }> {
-  if (typeof createImageBitmap === "function") {
-    const bitmap = await createImageBitmap(file).catch(() => null);
-    if (bitmap) return { source: bitmap, width: bitmap.width, height: bitmap.height, release: () => bitmap.close() };
-  }
-  const url = URL.createObjectURL(file);
-  const image = new Image();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      image.onload = () => resolve();
-      image.onerror = reject;
-      image.src = url;
-    });
-    return { source: image, width: image.naturalWidth, height: image.naturalHeight, release: () => URL.revokeObjectURL(url) };
-  } catch (error) {
-    URL.revokeObjectURL(url);
-    throw error;
-  }
-}
-
-async function preparePhoto(file: File): Promise<File> {
-  if (supportedPhotoTypes.includes(file.type) && file.size <= maxFileBytes) return file;
-  try {
-    const image = await loadPhoto(file);
-    try {
-      const scale = Math.min(1, 2048 / Math.max(image.width, image.height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(image.width * scale));
-      canvas.height = Math.max(1, Math.round(image.height * scale));
-      const context = canvas.getContext("2d", { alpha: false });
-      if (!context) throw new Error("Image canvas unavailable");
-      context.drawImage(image.source, 0, 0, canvas.width, canvas.height);
-      const jpeg = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.85));
-      if (!jpeg) throw new Error("Image encoding failed");
-      const basename = file.name.replace(/\.[^.]+$/, "").slice(0, 240) || "photo";
-      return new File([jpeg], `${basename}.jpg`, { type: "image/jpeg" });
-    } finally {
-      image.release();
-    }
-  } catch {
-    throw new CaptureRequestError(400, "UNSUPPORTED_EVIDENCE_PHOTO");
-  }
-}
-
-function contentBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
-    reader.onerror = () => reject(new CaptureRequestError(400, "INVALID_FILE_CONTENT"));
-    reader.readAsDataURL(file);
-  });
 }
 
 @Component({
@@ -145,7 +94,14 @@ export class ComplianceCaptureComponent {
   readonly photoNeedsWork = computed(() => this.capture()?.photoFeedback?.some(item =>
     item.verdict === "REWORK" || item.verdict === "NONCOMPLIANT",
   ) ?? false);
-  readonly received = computed(() => this.capture()?.evidenceTypes.filter(type => this.receivedItem(type)).length || 0);
+  readonly maxPhotos = maxAuditPhotos;
+  readonly photos = computed(() => this.capture()?.items.filter(item => item.type === "PHOTO") ?? []);
+  readonly received = computed(() => {
+    const current = this.capture();
+    if (!current) return 0;
+    return current.evidenceTypes.filter(type => type === "PHOTO"
+      ? this.photos().length >= (current.minPhotos ?? 1) : this.receivedItem(type)).length;
+  });
 
   constructor() {
     this.route.fragment.pipe(takeUntilDestroyed()).subscribe(token => this.open(token || ""));
@@ -166,21 +122,60 @@ export class ComplianceCaptureComponent {
 
   chooseFile(revision: number, type: "PHOTO" | "FILE", event: Event) {
     const input = event.target as HTMLInputElement;
-    const file = input.files?.[0];
+    const files = Array.from(input.files ?? []);
     input.value = "";
-    if (file) void this.send(revision, { type, file });
+    if (!files.length) return;
+    if (type === "PHOTO") {
+      if (files.length + this.photos().length > this.maxPhotos) {
+        this.failure.set({ type, message: messages["TOO_MANY_PHOTOS"], retry: null });
+        return;
+      }
+      void this.send(revision, files.map(file => ({ type, file, uploadId: crypto.randomUUID() })));
+    } else {
+      void this.send(revision, [{ type, file: files[0] }]);
+    }
   }
 
   scan(revision: number, value: string) {
-    void this.send(revision, { type: "QR", value });
+    void this.send(revision, [{ type: "QR", value }]);
   }
 
   replaceQr(revision: number) {
     if (this.capture()?.revision === revision) this.replacingQr.set(true);
   }
 
-  retryUpload(revision: number, evidence: Evidence) {
+  retryUpload(revision: number, evidence: Evidence[]) {
     void this.send(revision, evidence);
+  }
+
+  async removePhoto(revision: number, photoId: string) {
+    const check = this.capture();
+    if (!check || check.revision !== revision || this.busy()) return;
+    const request = new AbortController();
+    this.uploadRequest = request;
+    this.pending.set("PHOTO");
+    this.failure.set(null);
+    this.stopPolling();
+    try {
+      const updated = await this.request(request, "remove", {
+        photoId, checkId: check.checkId, ...(check.pairRevision === undefined ? {} : { revision: check.pairRevision }),
+      });
+      if (this.uploadRequest === request) this.setCapture(updated);
+    } catch (error) {
+      if (this.uploadRequest !== request) return;
+      if (this.expired(error)) this.close();
+      else if (error instanceof CaptureRequestError && error.status === 409) {
+        this.notice.set("Проверка или список фотографий уже изменились.");
+      } else {
+        this.failure.set({ type: "PHOTO", message: "Не удалось убрать фотографию. Попробуйте снова.", retry: null });
+      }
+    } finally {
+      if (this.uploadRequest === request) {
+        this.uploadRequest = undefined;
+        this.pending.set(null);
+        void this.refresh();
+      }
+    }
   }
 
   async next(revision: number) {
@@ -216,7 +211,7 @@ export class ComplianceCaptureComponent {
     const deadline = setTimeout(() => controller.abort(), action === "upload" ? 45_000 : 8000);
     try {
       const response = await fetch(action === "next" ? endpoint + "/next" : endpoint, {
-        method: action === "read" ? "GET" : action === "upload" ? "PUT" : "POST", cache: "no-store", credentials: "omit",
+        method: { read: "GET", upload: "PUT", remove: "DELETE", next: "POST" }[action], cache: "no-store", credentials: "omit",
         referrerPolicy: "no-referrer", redirect: "error", signal: controller.signal,
         headers: { Authorization: `Capture ${this.token}`, ...(payload ? { "Content-Type": "application/json" } : {}) },
         body: payload ? JSON.stringify(payload) : undefined,
@@ -270,59 +265,65 @@ export class ComplianceCaptureComponent {
     }
   }
 
-  private async send(revision: number, evidence: Evidence) {
+  private async send(revision: number, evidence: Evidence[]) {
     const check = this.capture();
-    if (!check || check.revision !== revision || !check.evidenceTypes.includes(evidence.type) || this.busy()) return;
+    const type = evidence[0]?.type;
+    if (!check || check.revision !== revision || !type || !check.evidenceTypes.includes(type) || this.busy()) return;
     const request = new AbortController();
     this.uploadRequest = request;
-    this.pending.set(evidence.type);
+    this.pending.set(type);
     this.failure.set(null);
     this.notice.set("");
+    this.stopPolling();
+    let index = 0;
     try {
-      let photo: File | null = null;
-      let payload: object;
-      if (evidence.type === "QR") {
-        payload = { type: "QR", value: evidence.value };
-      } else {
-        const file = evidence.type === "PHOTO" ? await preparePhoto(evidence.file) : evidence.file;
-        if (!file.size || file.size > maxFileBytes) throw new CaptureRequestError(400, "INVALID_FILE_SIZE");
-        const mimeType = file.type || (file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "application/octet-stream");
-        payload = { type: evidence.type, filename: file.name, mimeType, contentBase64: await contentBase64(file) };
-        if (evidence.type === "PHOTO") photo = file;
+      for (; index < evidence.length; index++) {
+        const item = evidence[index];
+        let photo: File | null = null;
+        let payload: object;
+        if (item.type === "QR") {
+          payload = { type: item.type, value: item.value };
+        } else {
+          const file = item.type === "PHOTO" ? await prepareAuditPhoto(item.file) : item.file;
+          if (!file.size || file.size > maxFileBytes) throw new CaptureRequestError(400, "INVALID_FILE_SIZE");
+          const mimeType = file.type || (file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "application/octet-stream");
+          payload = { type: item.type, filename: file.name, mimeType, contentBase64: await auditFileBase64(file) };
+          if (item.type === "PHOTO") {
+            photo = file;
+            payload = { ...payload, uploadId: item.uploadId };
+          }
+        }
+        if (this.uploadRequest !== request) return;
+        const capture = await this.request(request, "upload", {
+          ...payload, checkId: check.checkId, ...(check.pairRevision === undefined ? {} : { revision: check.pairRevision }),
+        });
+        if (this.uploadRequest !== request) return;
+        this.setCapture(capture);
+        if (this.capture()?.revision !== revision) return;
+        if (photo && item.type === "PHOTO") this.setPreview(URL.createObjectURL(photo), item.uploadId);
       }
-      if (this.uploadRequest !== request) return;
-      const capture = await this.request(request, "upload", {
-        ...payload, checkId: check.checkId, ...(check.pairRevision === undefined ? {} : { revision: check.pairRevision }),
-      });
-      if (this.uploadRequest !== request) return;
-      // A GET started before the upload response may still contain an older set of proofs.
-      this.stopPolling();
-      this.setCapture(capture);
-      void this.refresh();
-      if (this.capture()?.revision !== revision) return;
-      const photoItem = photo ? capture.items.find(item => item.type === "PHOTO") : null;
-      if (photo && photoItem) this.setPreview(URL.createObjectURL(photo), photoItem.id);
-      if (evidence.type === "QR") this.replacingQr.set(false);
+      if (type === "QR") this.replacingQr.set(false);
     } catch (error) {
       if (this.uploadRequest !== request) return;
       if (this.expired(error)) {
         this.close();
       } else if (error instanceof CaptureRequestError && error.code === "CAPTURE_CHECK_CHANGED") {
-        this.notice.set("На компьютере переключили проверку. Сделайте новое доказательство для открытой проверки.");
-        this.stopPolling();
-        void this.refresh();
+        this.notice.set("На компьютере переключили проверку. Добавьте доказательство для открытой проверки.");
       } else {
         const failure = error instanceof CaptureRequestError ? error : null;
+        const message = error instanceof AuditPhotoError ? error.message
+          : (failure && messages[failure.code]) || "Не удалось отправить доказательство. Проверьте соединение и повторите.";
         this.failure.set({
-          type: evidence.type,
-          message: (failure && messages[failure.code]) || "Не удалось отправить доказательство. Проверьте соединение и повторите.",
-          retry: !failure || failure.status >= 500 || failure.status === 429 ? evidence : null,
+          type, message,
+          retry: !(error instanceof AuditPhotoError) && (!failure || failure.status >= 500 || failure.status === 429)
+            ? evidence.slice(index) : null,
         });
       }
     } finally {
       if (this.uploadRequest === request) {
         this.uploadRequest = undefined;
         this.pending.set(null);
+        void this.refresh();
       }
     }
   }
