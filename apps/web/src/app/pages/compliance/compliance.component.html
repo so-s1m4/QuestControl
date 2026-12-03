@@ -30,7 +30,7 @@
         <button type="button" class="secondary" (click)="loadZones()">Обновить зоны</button>
       </div>
     }
-    @if (error() && !edited() && !deletionTarget()) { <p class="feedback error" role="alert">{{ error() }}</p> }
+    @if (error() && !edited() && !deletionTarget() && !photoReview()) { <p class="feedback error" role="alert">{{ error() }}</p> }
     @if (notice()) { <p class="feedback" role="status">{{ notice() }}</p> }
     @if (loading()) { <p role="status">Обновляем аудит…</p> }
   }
@@ -157,6 +157,9 @@
               }
             </section>
           }
+          @if (manager && check.canOverridePhotoVerdict) {
+            <button type="button" class="secondary" [disabled]="busy()" (click)="openPhotoReview(check)">Посмотреть фото и принять решение</button>
+          }
           @if (check.requirement.lastCheckedOn) { <p class="meta">Предыдущая проверка · {{ check.requirement.lastCheckedOn }}</p> }
           @if (check.requirement.sourceReference) { <p class="meta">Источник · {{ check.requirement.sourceReference }}</p> }
           <h3>Что проверить</h3><p>{{ check.requirement.instructions }}</p>
@@ -209,6 +212,12 @@
             @for (submission of check.submissions; track submission.id; let latest = $first) {
               <article class="history">
                 <strong>Проверено {{ submission.checkedOn }}</strong>
+                @if (submission.reviewedAt && submission.reviewerId) {
+                  <p class="meta">{{ latest && check.status === 'COMPLETED' ? 'Подтверждено вручную' : 'Рассмотрено вручную' }}
+                    · {{ submission.reviewedAt | date:'dd.MM.yyyy HH:mm' }}
+                    @if (assignedName(submission.reviewerId); as name) { · {{ name }} }
+                  </p>
+                }
                 @if (submission.reviewComment && (!latest || check.status !== 'REWORK')) { <p>{{ submission.reviewComment }}</p> }
                 @for (item of submission.evidence; track item.id) {
                   <div>
@@ -434,6 +443,58 @@
         <footer class="actions requirement-editor-actions">
           <button type="button" class="secondary" [disabled]="busy()" (click)="cancelRequirementDeletion()" autofocus>Отмена</button>
           <button type="button" class="danger" [disabled]="busy()" (click)="deleteRequirement(requirement)">Удалить</button>
+        </footer>
+      </div>
+    }
+  </dialog>
+  <dialog #photoReviewDialog class="requirement-dialog" aria-labelledby="photo-review-title" (cancel)="cancelPhotoReview($event)">
+    @if (photoReview(); as review) {
+      <div class="requirement-editor">
+        <header class="requirement-editor-header">
+          <h2 id="photo-review-title">{{ review.check.requirement.title }}</h2>
+        </header>
+        <div class="requirement-editor-fields stack">
+          @if (error()) {
+            <p class="feedback error" role="alert">{{ error() }}</p>
+          } @else if (!photoReviewIsCurrent()) {
+            <p class="feedback error" role="alert">Доказательства или требования изменились. Откройте актуальную проверку.</p>
+          }
+          @if (photoReviewIsCurrent()) {
+            @if (selected(); as current) {
+              <p class="meta">{{ current.requirement.expectedResult }}</p>
+              @if (current.requirement.photoCriteria.length) {
+                <ul>@for (criterion of current.requirement.photoCriteria; track $index) { <li>{{ criterion }}</li> }</ul>
+              }
+            }
+          }
+          @if (photoReviewLoadError()) {
+            <p class="feedback error" role="alert">Не удалось открыть фотографии. Закройте окно и попробуйте снова.</p>
+          } @else if (loadedReviewPhotos().length < review.photos.length) {
+            <p role="status">Загружаем фотографии…</p>
+          }
+          @for (photo of review.photos; track photo.id) {
+            @if (photoReviewUrls()[photo.id]; as url) {
+              <figure class="review-photo">
+                <a [href]="url" target="_blank" rel="noopener" [attr.aria-label]="'Открыть в полном размере: ' + (photo.filename || 'Фото доказательства')">
+                  <img [src]="url" [alt]="photo.filename || 'Фото доказательства'"
+                    (load)="markReviewPhotoLoaded(photo.id)" (error)="photoReviewLoadError.set(true)">
+                </a>
+                @if (photo.verdict || photo.explanation) {
+                  <figcaption class="meta">Агент · {{ photo.verdict ? label(photo.verdict) : '' }}
+                    @if (photo.explanation) { · {{ photo.explanation }} }
+                  </figcaption>
+                }
+              </figure>
+            }
+          }
+          <label>Комментарий к решению (необязательно)
+            <textarea [(ngModel)]="photoReviewComment" rows="2" maxlength="6000"></textarea>
+          </label>
+        </div>
+        <footer class="actions requirement-editor-actions">
+          <button type="button" class="secondary" [disabled]="busy()" (click)="cancelPhotoReview()" autofocus>Закрыть</button>
+          <button type="button" [disabled]="busy() || !photoReviewIsCurrent() || photoReviewLoadError() || loadedReviewPhotos().length !== review.photos.length"
+            (click)="confirmPhotoReview(review)">Подтвердить выполнение</button>
         </footer>
       </div>
     }

@@ -22,6 +22,15 @@ const supportedPhotoTypes = ["image/jpeg", "image/png", "image/webp"];
 const evidenceTypes = z.enum(["PHOTO", "QR", "READING", "FILE", "COMMENT"]);
 const captureTypes = z.enum(["PHOTO", "QR", "FILE"]);
 const submittableStatuses = ["OPEN", "REWORK", "NONCOMPLIANT"];
+const rejectedPhotoVerdicts = ["NONCOMPLIANT", "REWORK"];
+
+function canOverridePhotoVerdict(check, submission) {
+  if (!rejectedPhotoVerdicts.includes(check.status) || !submission || submission.reviewedAt
+    || submission.reviewComment || submission.checkedOn < check.opensOn) return false;
+  const provided = new Set(submission.evidence.map(item => item.type));
+  return check.requirement.evidenceTypes.every(type => provided.has(type))
+    && submission.evidence.some(item => item.type === "PHOTO" && rejectedPhotoVerdicts.includes(item.verdict));
+}
 
 const fileInput = {
   filename: z.string().min(1).max(255).regex(/^[^\x00-\x1f\x7f/\\]+$/),
@@ -613,7 +622,7 @@ async function evaluateEvidence(db, runAi) {
         [job.submission_id],
       );
       if (rows.some(row => row.verdict === null)) return;
-      const status = ["NONCOMPLIANT", "REWORK"].find(value => rows.some(row => row.verdict === value))
+      const status = rejectedPhotoVerdicts.find(value => rows.some(row => row.verdict === value))
         || (check.snapshot.requiresReview ? "UNDER_REVIEW" : "COMPLETED");
       if (status === "COMPLETED") {
         await confirmCheck(client, check, check.submitted_check_date);
@@ -1020,7 +1029,14 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       const rescheduled = await rescheduleOpenAuditChecks(client, updated, before.configuration, today);
       const { rows: reopened } = await client.query(
         `UPDATE compliance_checks c SET status='REWORK' WHERE c.requirement_id=$1
-         AND c.status IN ('PENDING_AI','UNDER_REVIEW') AND (
+         AND (c.status IN ('PENDING_AI','UNDER_REVIEW') OR (c.status IN ('REWORK','NONCOMPLIANT') AND EXISTS (
+           SELECT 1 FROM (
+             SELECT id,reviewed_at,review_comment FROM compliance_submissions WHERE check_id=c.id
+             ORDER BY submitted_at DESC,id DESC LIMIT 1
+           ) latest JOIN compliance_evidence e ON e.submission_id=latest.id
+           WHERE latest.reviewed_at IS NULL AND latest.review_comment IS NULL
+             AND e.type='PHOTO' AND e.verdict IN ('REWORK','NONCOMPLIANT')
+         ))) AND (
            EXISTS(SELECT 1 FROM unnest($2::text[]) AS fields(key)
              WHERE NULLIF(c.snapshot->fields.key,'null') IS DISTINCT FROM NULLIF($3::jsonb->fields.key,'null'))
            OR (c.id=ANY($4::uuid[]) AND c.opens_on>
@@ -1522,6 +1538,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       params,
     )).rows.map(check => ({
       ...check,
+      canOverridePhotoVerdict: !restrictToUser && canOverridePhotoVerdict(check, check.submissions[0]),
       overdue: check.dueDate < today && !["COMPLETED", "SUPERSEDED"].includes(check.status),
       completedLate: check.checkedOn !== null && check.checkedOn > check.dueDate,
     }));
@@ -1726,23 +1743,38 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
   app.post("/compliance/checks/:id/review", ...route(async (req, res) => {
     requireManager(req);
     const checkId = id.parse(req.params.id);
-    const input = z.object({ accept: z.boolean(), comment: safeText(longText).optional() }).parse(req.body);
+    const input = z.object({
+      accept: z.boolean(), comment: safeText(longText).optional(), photoOverrideSubmissionId: id.optional(),
+    }).parse(req.body);
     if (!input.accept && !input.comment) throw new AuditError(400, "REVIEW_COMMENT_REQUIRED");
+    if (!input.accept && input.photoOverrideSubmissionId) throw new AuditError(400, "INVALID_PHOTO_OVERRIDE");
     await requireCheck(req, checkId);
     const result = await transaction(db, async client => {
       const check = await lockCheck(client, checkId);
-      if (check.status !== "UNDER_REVIEW") throw new AuditError(409, "CHECK_NOT_AWAITING_REVIEW");
+      const override = Boolean(input.photoOverrideSubmissionId);
+      if (!override && check.status !== "UNDER_REVIEW") throw new AuditError(409, "CHECK_NOT_AWAITING_REVIEW");
       const submission = (await client.query(
-        "SELECT id,checked_on::text AS checked_on FROM compliance_submissions WHERE check_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1",
+        `SELECT id,checked_on::text AS "checkedOn",reviewed_at AS "reviewedAt",review_comment AS "reviewComment"
+         FROM compliance_submissions WHERE check_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1`,
         [checkId],
       )).rows[0];
+      if (override) {
+        if (submission?.id !== input.photoOverrideSubmissionId) throw new AuditError(409, "PHOTO_OVERRIDE_UNAVAILABLE");
+        const { rows: evidence } = await client.query(
+          "SELECT type,value,verdict FROM compliance_evidence WHERE submission_id=$1", [submission.id],
+        );
+        if (!canOverridePhotoVerdict({ status: check.status, opensOn: check.opens_on_text, requirement: check.snapshot },
+          { ...submission, evidence })) throw new AuditError(409, "PHOTO_OVERRIDE_UNAVAILABLE");
+        for (const item of evidence.filter(item => item.type === "QR")) await normalizeEvidence(client, item, check);
+      }
       await client.query(
         "UPDATE compliance_submissions SET reviewer_id=$2,review_comment=$3,reviewed_at=now() WHERE id=$1",
         [submission.id, req.user.sub, input.comment ?? null],
       );
-      if (input.accept) await confirmCheck(client, check, submission.checked_on);
+      if (input.accept) await confirmCheck(client, check, submission.checkedOn);
       else await client.query("UPDATE compliance_checks SET status='REWORK' WHERE id=$1", [checkId]);
-      return { checkId, submissionId: submission.id, status: input.accept ? "COMPLETED" : "REWORK" };
+      return { checkId, submissionId: submission.id, status: input.accept ? "COMPLETED" : "REWORK",
+        ...(override ? { photoVerdictOverridden: true } : {}) };
     });
     await audit(req, "compliance.check.review", "compliance_check", checkId, null, result);
     res.json(result);

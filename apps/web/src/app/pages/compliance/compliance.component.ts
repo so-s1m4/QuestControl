@@ -32,13 +32,19 @@ type Requirement = Zoned & {
   reminderTime: string; reminderOffsetsDays: number[]; repeatHours: number;
   escalateAfterDays: number; status: RequirementStatus;
 };
-type SubmittedEvidence = { id: string; type: EvidenceType; filename?: string; value?: string; verdict?: string | null; explanation?: string | null };
-type Submission = { id: string; checkedOn: string; submittedAt: string; reviewComment?: string | null; evidence: SubmittedEvidence[] };
+type SubmittedEvidence = {
+  id: string; type: EvidenceType; filename?: string; mimeType?: string; value?: string; verdict?: string | null; explanation?: string | null;
+};
+type Submission = {
+  id: string; checkedOn: string; submittedAt: string; reviewedAt?: string | null; reviewerId?: string | null;
+  reviewComment?: string | null; evidence: SubmittedEvidence[];
+};
 type Check = {
   id: string; requirementId: string; assigneeId: string | null; status: string; dueDate: string;
   opensOn: string; checkedOn: string | null; overdue: boolean; completedLate: boolean;
-  requirement: Requirement; submissions: Submission[];
+  requirement: Requirement; submissions: Submission[]; canOverridePhotoVerdict?: boolean;
 };
+type PhotoReview = { check: Check; submissionId: string; photos: SubmittedEvidence[] };
 type AuditReport = {
   status: "QUEUED" | "RENDERING" | "READY" | "FAILED";
   telegramStatus: "PENDING" | "WAITING_LINK" | "SENT" | "FAILED";
@@ -93,6 +99,7 @@ const errors: Record<string, string> = {
   EVIDENCE_FILES_TOO_LARGE: "Общий размер вложений должен быть до 6 МБ.",
   CAPTURE_EVIDENCE_CHANGED: "Вложения с телефона изменились. Проверьте их и отправьте доказательства снова.",
   CHECK_EVIDENCE_CHANGED: "Требования к доказательствам изменились. Проверьте обновлённый список и отправьте их снова.",
+  PHOTO_OVERRIDE_UNAVAILABLE: "Доказательства или требования изменились. Откройте актуальную проверку.",
   REQUIRED_EVIDENCE_MISSING: "Добавьте все обязательные доказательства.",
   QR_MISMATCH: "QR-код не соответствует устройству из задания.",
   QR_ASSET_MISMATCH: "QR-код не соответствует устройству из задания.",
@@ -189,6 +196,18 @@ export class ComplianceComponent {
   readonly phoneLinked = signal(false);
   readonly latestPhotos = computed(() => this.selected()?.submissions[0]?.evidence.filter(item => item.type === "PHOTO") ?? []);
   readonly latestPhotosNeedWork = computed(() => this.latestPhotos().some(item => item.verdict === "REWORK" || item.verdict === "NONCOMPLIANT"));
+  readonly photoReview = signal<PhotoReview | null>(null);
+  readonly photoReviewUrls = signal<Record<string, string>>({});
+  readonly loadedReviewPhotos = signal<string[]>([]);
+  readonly photoReviewLoadError = signal(false);
+  readonly photoReviewIsCurrent = computed(() => {
+    const review = this.photoReview();
+    const check = this.selected();
+    return !!(review && check?.canOverridePhotoVerdict && check.id === review.check.id
+      && check.submissions[0]?.id === review.submissionId);
+  });
+  private readonly photoReviewDialog = viewChild<ElementRef<HTMLDialogElement>>("photoReviewDialog");
+  photoReviewComment = "";
   private readonly capturedEvidence = signal<{ checkId: string; items: CaptureItem[] } | null>(null);
   private readonly checkDrafts = new Map<string, CheckDraft>();
   private phoneSelection = 0;
@@ -234,6 +253,7 @@ export class ComplianceComponent {
       if (!confirming) this.setDialogOpen(deletion, false);
       this.setDialogOpen(this.requirementDialog()?.nativeElement, this.edited() !== null);
       if (confirming) this.setDialogOpen(deletion, true);
+      this.setDialogOpen(this.photoReviewDialog()?.nativeElement, this.photoReview() !== null);
     });
     this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe(params => {
       const zoneId = params.get("zoneId") || "";
@@ -267,7 +287,10 @@ export class ComplianceComponent {
       if (documentsPending || reportPending) void this.reload();
       else if (photoPending || openSelected) void this.refreshChecks();
     }, 10_000);
-    inject(DestroyRef).onDestroy(() => clearInterval(poll));
+    inject(DestroyRef).onDestroy(() => {
+      clearInterval(poll);
+      this.clearPhotoReview();
+    });
   }
 
   private sessionUser(): { role?: string; sub?: string } | null {
@@ -678,6 +701,64 @@ export class ComplianceComponent {
     await this.perform(() => firstValueFrom(this.http.post(api + `/checks/${check.id}/review`, {
       accept, comment: this.reviewComment.trim() || undefined,
     })), accept ? "Проверка принята." : "Проверка возвращена на доработку.");
+  }
+
+  async openPhotoReview(check: Check) {
+    const submission = check.submissions[0];
+    if (!this.manager || !check.canOverridePhotoVerdict || !submission || this.busy()) return;
+    const photos = submission.evidence.filter(item => item.type === "PHOTO");
+    if (!photos.length) return;
+    this.clearPhotoReview();
+    this.error.set("");
+    const review = { check, submissionId: submission.id, photos };
+    this.photoReview.set(review);
+    try {
+      const blobs = await Promise.all(photos.map(photo => firstValueFrom(this.http.get(
+        api + `/evidence/${photo.id}/file`, { responseType: "blob" },
+      ).pipe(timeout(15000)))));
+      if (this.photoReview() !== review) return;
+      this.photoReviewUrls.set(Object.fromEntries(photos.map((photo, index) => [
+        photo.id, URL.createObjectURL(new Blob([blobs[index]], { type: photo.mimeType })),
+      ])));
+    } catch {
+      if (this.photoReview() === review) this.photoReviewLoadError.set(true);
+    }
+  }
+
+  markReviewPhotoLoaded(id: string) {
+    this.loadedReviewPhotos.update(ids => ids.includes(id) ? ids : [...ids, id]);
+  }
+
+  cancelPhotoReview(event?: Event) {
+    event?.preventDefault();
+    if (this.busy()) return;
+    this.clearPhotoReview();
+    this.error.set("");
+  }
+
+  private clearPhotoReview() {
+    this.photoReview.set(null);
+    Object.values(this.photoReviewUrls()).forEach(url => URL.revokeObjectURL(url));
+    this.photoReviewUrls.set({});
+    this.loadedReviewPhotos.set([]);
+    this.photoReviewLoadError.set(false);
+    this.photoReviewComment = "";
+  }
+
+  async confirmPhotoReview(review: PhotoReview) {
+    if (this.photoReview() !== review || !this.photoReviewIsCurrent() || this.photoReviewLoadError()
+      || this.loadedReviewPhotos().length !== review.photos.length) return;
+    await this.perform(async () => {
+      try {
+        await firstValueFrom(this.http.post(api + `/checks/${review.check.id}/review`, {
+          accept: true, photoOverrideSubmissionId: review.submissionId, comment: this.photoReviewComment.trim() || undefined,
+        }));
+      } catch (error) {
+        if (error instanceof HttpErrorResponse && error.status === 409) await this.reload();
+        throw error;
+      }
+      this.clearPhotoReview();
+    }, "Выполнение подтверждено администратором.");
   }
 
   async uploadDocument() {

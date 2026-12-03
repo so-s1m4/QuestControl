@@ -205,6 +205,8 @@ input::file-selector-button {
 .panel .photo-feedback p { margin-top: 6px; }
 .photo-feedback.needs-work { border-color: var(--audit-danger-line); background: var(--audit-danger-bg); }
 .compliance .photo-feedback.needs-work :is(h3,p) { color: var(--audit-danger-ink); }
+.review-photo { margin: 0; min-width: 0; display: grid; gap: 6px; }
+.review-photo img { display: block; width: 100%; max-height: 55dvh; object-fit: contain; border-radius: 8px; background: var(--audit-raised); }
 .summary li { margin-block: 6px; }
 .summary span { display: block; }
 .wide { grid-column: 1 / -1; }

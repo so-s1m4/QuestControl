@@ -106,6 +106,61 @@ test("calendar addition clips month-end while a fixed anchor can retain its orig
   assert.equal(addAuditMonths("2028-01-31", 1), "2028-02-29");
 });
 
+test("an administrator can confirm the latest eligible photos while keeping the agent's verdict", async () => {
+  const verdicts = ["REWORK", "NONCOMPLIANT", "REWORK"];
+  const h = await setup(async () => ({ verdict: verdicts.shift(), explanation: "Possible streaks" }));
+  try {
+    const user = { sub: admin, role: "ADMIN" };
+    const assigned = { sub: technician, role: "TECHNICIAN" };
+    const { body: rule } = await h.call("post", "/requirements", { body: {
+      locationId: location, title: "Cleaning check", instructions: "Inspect the mirror",
+      expectedResult: "Clean mirror", photoCriteria: ["No streaks"], evidenceTypes: ["PHOTO", "FILE"], assigneeId: technician,
+    } });
+    await scheduleComplianceChecks(h.db);
+    const readCheck = async (viewer = user) => (await h.call("get", "/checks", { user: viewer })).body.checks[0];
+    const params = { id: (await readCheck()).id };
+    const submit = evidence => h.call("post", "/checks/:id/submit", { params, user: assigned, body: { checkedOn: h.today, evidence } });
+    const review = (submissionId, reviewer = user) => h.call("post", "/checks/:id/review", {
+      params, user: reviewer, body: { accept: true, photoOverrideSubmissionId: submissionId, comment: "Light reflecting off the glass" },
+    });
+    const evidence = [photo, { type: "FILE", ...pdf }];
+    assert.equal((await submit([photo])).body.error, "REQUIRED_EVIDENCE_MISSING");
+    const first = (await submit(evidence)).body.submissionId;
+    assert.equal((await review(first)).body.error, "PHOTO_OVERRIDE_UNAVAILABLE");
+    await h.worker.runOnce();
+    assert.equal((await readCheck()).canOverridePhotoVerdict, true);
+    assert.equal((await readCheck(assigned)).canOverridePhotoVerdict, false);
+    assert.equal((await review(first, assigned)).statusCode, 403);
+
+    const second = (await submit(evidence)).body.submissionId;
+    await h.worker.runOnce();
+    assert.equal((await readCheck()).status, "NONCOMPLIANT");
+    assert.equal((await review(first)).body.error, "PHOTO_OVERRIDE_UNAVAILABLE");
+    await h.call("patch", "/requirements/:id", { params: { id: rule.id }, body: { photoCriteria: ["Check the frame too"] } });
+    assert.equal((await readCheck()).canOverridePhotoVerdict, false);
+    assert.equal((await review(second)).body.error, "PHOTO_OVERRIDE_UNAVAILABLE");
+
+    const latest = (await submit(evidence)).body.submissionId;
+    await h.worker.runOnce();
+    assert.equal((await review(latest)).body.photoVerdictOverridden, true);
+    const accepted = await readCheck();
+    assert.equal(accepted.status, "COMPLETED");
+    assert.equal(accepted.checkedOn, h.today);
+    assert.equal(accepted.canOverridePhotoVerdict, false);
+    const [submission] = accepted.submissions;
+    assert.equal(submission.reviewerId, admin);
+    assert.ok(submission.reviewedAt);
+    assert.equal(submission.reviewComment, "Light reflecting off the glass");
+    const storedPhoto = submission.evidence.find(item => item.type === "PHOTO");
+    assert.equal(storedPhoto.verdict, "REWORK");
+    assert.equal(storedPhoto.explanation, "Possible streaks");
+    const file = await h.call("get", "/evidence/:id/file", { user, params: { id: storedPhoto.id } });
+    assert.equal(Buffer.from(file.body).toString("base64"), photo.contentBase64);
+  } finally {
+    await h.pg.close();
+  }
+});
+
 test("editing an active requirement updates open proof rules and cannot accept a stale photo evaluation", async () => {
   let releasePrevious;
   const previousFinished = new Promise(resolve => { releasePrevious = resolve; });
