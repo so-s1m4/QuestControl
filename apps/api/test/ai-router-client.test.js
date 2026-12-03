@@ -23,6 +23,32 @@ test("sends photo evidence and criteria only to the dedicated authenticated rout
   assert.deepEqual(await runAi("evaluatePhoto", photo), { verdict: "REWORK", explanation: "Пол не виден." });
 });
 
+test("prepares oversized photo sets without dropping attachments and asks for one combined verdict", async () => {
+  const image = { mimeType: "image/png", base64: "AAAA" };
+  const prepared = [image, { ...image, base64: "AAAB" }];
+  const requests = [];
+  const runAi = createQuestControlAi({ routerUrl, token, documentRunnerUrl, fetcher: async (url, options) => {
+    requests.push(url.pathname);
+    const body = JSON.parse(options.body);
+    if (url.origin === documentRunnerUrl) {
+      assert.equal(options.headers.Authorization, undefined);
+      assert.equal(body.images.length, 2);
+      return Response.json({ images: prepared });
+    }
+    assert.equal(body.operation, "evaluatePhoto");
+    assert.equal(body.image, undefined);
+    assert.deepEqual(body.images, prepared);
+    assert.match(body.prompt, /one set/);
+    assert.match(body.prompt, /avoid counting the same item/);
+    assert.match(body.prompt, /Касса/);
+    return json({ verdict: "REWORK", explanation: "Камера у кассы не подтверждена." });
+  } });
+  const result = await runAi("evaluatePhotoSet", { title: "Проверка восьми камер", criteria: ["Видны все камеры"],
+    comments: "Касса отмечена на втором фото", images: Array(2).fill({ ...image, base64: "AAAA".repeat(1_100_000) }) });
+  assert.equal(result.verdict, "REWORK");
+  assert.deepEqual(requests, ["/prepare-audit-photos", "/api/service/questcontrol/infer"]);
+});
+
 test("extracts document in the local runner and submits referenced text in bounded batches", async () => {
   const draft = {
     title: "Проверка звука", sourceReference: "Страница 1", instructions: "Выполнить тест",

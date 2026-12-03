@@ -10,6 +10,7 @@ const reportMigration = await readFile(new URL("../../../infra/postgres/migratio
 const overdueReportMigration = await readFile(new URL("../../../infra/postgres/migrations/052-audit-overdue-report.sql", import.meta.url), "utf8");
 const captureMigration = await readFile(new URL("../../../infra/postgres/migrations/047-audit-mobile-capture.sql", import.meta.url), "utf8");
 const multiplePhotosMigration = await readFile(new URL("../../../infra/postgres/migrations/053-audit-capture-multiple-photos.sql", import.meta.url), "utf8");
+const photoSetMigration = await readFile(new URL("../../../infra/postgres/migrations/054-audit-photo-set-review.sql", import.meta.url), "utf8");
 const auditPairMigration = await readFile(new URL("../../../infra/postgres/migrations/048-audit-capture-pairs.sql", import.meta.url), "utf8");
 const removeRequirementMigration = await readFile(new URL("../../../infra/postgres/migrations/049-compliance-requirement-removal.sql", import.meta.url), "utf8");
 const zone = "00000000-0000-4000-8000-000000000014";
@@ -48,6 +49,7 @@ async function setup(runAi, reports = {}) {
   await pg.exec(reportMigration);
   await pg.exec(captureMigration);
   await pg.exec(multiplePhotosMigration);
+  await pg.exec(photoSetMigration);
   await pg.exec(auditPairMigration);
   await pg.exec(removeRequirementMigration);
   await pg.exec(overdueReportMigration);
@@ -887,7 +889,12 @@ test("the paired phone can advance within its audit and read only the latest sub
 });
 
 test("desktop and paired phone collect twelve photos and the audit enforces the current minimum", async () => {
-  const h = await setup(async () => ({ verdict: "ACCEPTED", explanation: "Visible evidence" }));
+  const evaluations = [];
+  const h = await setup(async (operation, input) => {
+    evaluations.push({ operation, input });
+    if (evaluations.length === 1) throw new Error("Temporary inference failure");
+    return { verdict: "REWORK", explanation: "The cash-desk camera cannot be identified across the set" };
+  });
   try {
     const { body: rule } = await h.call("post", "/requirements", { body: {
       locationId: location, title: "Room photos", instructions: "Photograph every angle", expectedResult: "All surfaces are visible",
@@ -914,10 +921,28 @@ test("desktop and paired phone collect twelve photos and the audit enforces the 
     assert.equal((await submit(photos.slice(0, 11))).body.error, "MORE_PHOTOS_REQUIRED");
     assert.equal((await submit(photos)).body.status, "PENDING_AI");
     await h.worker.runOnce({ drainPhotos: true });
-    const completed = (await h.call("get", "/checks")).body.checks[0];
-    assert.equal(completed.status, "COMPLETED");
-    assert.equal(completed.submissions[0].evidence.filter(item => item.verdict === "ACCEPTED").length, 12);
-    assert.equal((await phone("get")).body.photoFeedback.length, 12);
+    const pending = (await h.call("get", "/checks")).body.checks[0];
+    assert.equal(pending.status, "PENDING_AI");
+    assert.equal(pending.submissions[0].photoReview.verdict, null);
+    await h.pg.query("UPDATE compliance_evidence SET next_attempt_at=now() WHERE submission_id=$1", [pending.submissions[0].id]);
+    await h.worker.runOnce({ drainPhotos: true });
+    const reviewed = (await h.call("get", "/checks")).body.checks[0];
+    assert.equal(reviewed.status, "REWORK");
+    assert.equal(reviewed.canOverridePhotoVerdict, true);
+    assert.equal(evaluations.length, 2);
+    assert.equal(evaluations[1].operation, "evaluatePhotoSet");
+    assert.equal(evaluations[1].input.images.length, 12);
+    const submission = reviewed.submissions[0];
+    assert.equal(submission.evidence.filter(item => item.type === "PHOTO" && !item.verdict).length, 12);
+    assert.equal(submission.photoReview.verdict, "REWORK");
+    const mobile = (await phone("get")).body;
+    assert.equal(mobile.photoCount, 12);
+    assert.deepEqual(mobile.photoReview, submission.photoReview);
+    assert.deepEqual(mobile.photoFeedback, []);
+    const accepted = await h.call("post", "/checks/:id/review", { params: { id: check.id },
+      body: { accept: true, photoOverrideSubmissionId: submission.id, comment: "The camera is on photo 7" } });
+    assert.equal(accepted.body.status, "COMPLETED");
+    assert.deepEqual((await h.call("get", "/checks")).body.checks[0].submissions[0].photoReview, submission.photoReview);
   } finally { await h.pg.close(); }
 });
 

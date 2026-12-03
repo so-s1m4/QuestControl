@@ -148,12 +148,19 @@
           @if (latestPhotos().length) {
             <section class="photo-feedback" [class.needs-work]="latestPhotosNeedWork()" aria-live="polite">
               <h3>{{ check.status === 'REWORK' && check.submissions[0]?.reviewComment ? 'Фото предыдущей отправки' : 'Проверка фото' }}</h3>
-              @for (photo of latestPhotos(); track photo.id) {
-                <p>
-                  @if (latestPhotos().length > 1 && photo.filename) { <span>{{ photo.filename }} · </span> }
-                  <b>{{ photo.verdict ? label(photo.verdict) : 'Ожидает проверки' }}</b>
-                  @if (photo.explanation) { <span> · {{ photo.explanation }}</span> }
-                </p>
+              @if (latestPhotoReview(); as review) {
+                <p><b>Комплект · {{ latestPhotos().length }} фото · {{ review.verdict ? label(review.verdict) : 'Ожидает проверки' }}</b></p>
+                <p>{{ review.explanation }}</p>
+              } @else if (evaluatingPhotoSet()) {
+                <p>Агент проверяет комплект из {{ latestPhotos().length }} фото целиком.</p>
+              } @else {
+                @for (photo of latestPhotos(); track photo.id) {
+                  <p>
+                    @if (latestPhotos().length > 1 && photo.filename) { <span>{{ photo.filename }} · </span> }
+                    <b>{{ photo.verdict ? label(photo.verdict) : 'Ожидает проверки' }}</b>
+                    @if (photo.explanation) { <span> · {{ photo.explanation }}</span> }
+                  </p>
+                }
               }
             </section>
           }
@@ -221,12 +228,17 @@
                   </p>
                 }
                 @if (submission.reviewComment && (!latest || check.status !== 'REWORK')) { <p>{{ submission.reviewComment }}</p> }
+                @if (!latest && submission.photoReview; as review) {
+                  <p>@if (review.verdict) { <b>Комплект фото · {{ label(review.verdict) }}</b> · }{{ review.explanation }}</p>
+                }
                 @for (item of submission.evidence; track item.id) {
                   <div>
-                    <b>{{ evidenceLabels[item.type] }}</b>
-                    @if (item.filename) { <button type="button" class="text-button" (click)="download('/evidence/' + item.id + '/file', item.filename)">{{ item.filename }}</button> }
+                    <b>{{ evidenceLabels[item.type] }} @if (item.type === 'PHOTO' && submission.photoReview) { {{ photoNumber(submission, item.id) }} }</b>
+                    @if (item.filename) {
+                      <button type="button" class="text-button" (click)="download('/evidence/' + item.id + '/file', item.filename)">{{ item.filename }}</button>
+                    }
                     @if (item.value) { <p>{{ item.value }}</p> }
-                    @if ((!latest || item.type !== 'PHOTO') && (item.verdict || item.explanation)) {
+                    @if ((item.type !== 'PHOTO' || (!latest && !submission.photoReview)) && (item.verdict || item.explanation)) {
                       <p>@if (item.verdict) { <b>{{ label(item.verdict) }}</b> · }{{ item.explanation }}</p>
                     }
                   </div>
@@ -488,14 +500,18 @@
           } @else if (loadedReviewPhotos().length < review.photos.length) {
             <p role="status">Загружаем фотографии…</p>
           }
-          @for (photo of review.photos; track photo.id) {
+          @if (latestPhotoReview(); as result) {
+            <p class="meta">Комплект · {{ result.verdict ? label(result.verdict) : '' }} · {{ result.explanation }}</p>
+          }
+          @for (photo of review.photos; track photo.id; let number = $index) {
             @if (photoReviewUrls()[photo.id]; as url) {
               <figure class="review-photo">
                 <a [href]="url" target="_blank" rel="noopener" [attr.aria-label]="'Открыть в полном размере: ' + (photo.filename || 'Фото доказательства')">
                   <img [src]="url" [alt]="photo.filename || 'Фото доказательства'"
                     (load)="markReviewPhotoLoaded(photo.id)" (error)="photoReviewLoadError.set(true)">
                 </a>
-                @if (photo.verdict || photo.explanation) {
+                @if (review.photos.length > 1) { <figcaption class="meta">Фото {{ number + 1 }} · {{ photo.filename }}</figcaption> }
+                @if (!latestPhotoReview() && (photo.verdict || photo.explanation)) {
                   <figcaption class="meta">Агент · {{ photo.verdict ? label(photo.verdict) : '' }}
                     @if (photo.explanation) { · {{ photo.explanation }} }
                   </figcaption>

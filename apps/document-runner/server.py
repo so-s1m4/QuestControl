@@ -18,7 +18,7 @@ from docx.oxml import OxmlElement
 from docx.shared import Inches
 from docx.table import Table
 
-from audit_report import AuditReportTooLarge, read_audit_report, render_audit_report
+from audit_report import AuditReportError, AuditReportTooLarge, prepare_audit_photos, read_audit_report, render_audit_report
 
 MAX_BODY = 20_000_000
 MAX_SCRIPT = 300_000
@@ -306,6 +306,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/audit-report":
             return self.send_audit_report()
+        if self.path == "/prepare-audit-photos":
+            if not DOCUMENT_PROCESSING_SLOT.acquire(blocking=False):
+                return self.send_json(503, {"error": "PHOTO_PREPARATION_BUSY"})
+            try:
+                self.connection.settimeout(30)
+                size = int(self.headers.get("Content-Length", "0"))
+                if size <= 0 or size > 35 * 1024 * 1024:
+                    return self.send_json(413, {"error": "PHOTOS_TOO_LARGE"})
+                payload = json.loads(self.rfile.read(size))
+                return self.send_json(200, prepare_audit_photos(payload["images"]))
+            except (AuditReportError, KeyError, ValueError, TypeError, TimeoutError):
+                return self.send_json(422, {"error": "PHOTO_PREPARATION_FAILED"})
+            finally:
+                DOCUMENT_PROCESSING_SLOT.release()
         if self.path == "/extract-compliance":
             if not DOCUMENT_PROCESSING_SLOT.acquire(blocking=False):
                 return self.send_json(503, {"error": "EXTRACTION_BUSY"})

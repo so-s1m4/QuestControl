@@ -38,7 +38,7 @@ type SubmittedEvidence = {
 };
 type Submission = {
   id: string; checkedOn: string; submittedAt: string; reviewedAt?: string | null; reviewerId?: string | null;
-  reviewComment?: string | null; evidence: SubmittedEvidence[];
+  reviewComment?: string | null; photoReview?: { verdict: string | null; explanation: string } | null; evidence: SubmittedEvidence[];
 };
 type Check = {
   id: string; requirementId: string; assigneeId: string | null; status: string; dueDate: string;
@@ -201,7 +201,13 @@ export class ComplianceComponent {
   readonly selected = signal<Check | null>(null);
   readonly phoneLinked = signal(false);
   readonly latestPhotos = computed(() => this.selected()?.submissions[0]?.evidence.filter(item => item.type === "PHOTO") ?? []);
-  readonly latestPhotosNeedWork = computed(() => this.latestPhotos().some(item => item.verdict === "REWORK" || item.verdict === "NONCOMPLIANT"));
+  readonly latestPhotoReview = computed(() => this.selected()?.submissions[0]?.photoReview);
+  readonly evaluatingPhotoSet = computed(() => this.latestPhotos().length > 1 && this.selected()?.status === "PENDING_AI");
+  readonly latestPhotosNeedWork = computed(() => {
+    const review = this.latestPhotoReview();
+    if (review || this.evaluatingPhotoSet()) return review?.verdict === "REWORK" || review?.verdict === "NONCOMPLIANT";
+    return this.latestPhotos().some(item => item.verdict === "REWORK" || item.verdict === "NONCOMPLIANT");
+  });
   readonly photoReview = signal<PhotoReview | null>(null);
   readonly photoReviewUrls = signal<Record<string, string>>({});
   readonly loadedReviewPhotos = signal<string[]>([]);
@@ -667,6 +673,10 @@ export class ComplianceComponent {
 
   minimumPhotos(check: Check) {
     return check.requirement.evidenceTypes.includes("PHOTO") ? check.requirement.minPhotos ?? 1 : 0;
+  }
+
+  photoNumber(submission: Submission, id: string) {
+    return submission.evidence.filter(item => item.type === "PHOTO").findIndex(item => item.id === id) + 1;
   }
 
   private attachedPhotos(check: Check) {

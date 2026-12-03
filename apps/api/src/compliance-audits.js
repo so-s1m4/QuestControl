@@ -33,7 +33,8 @@ function canOverridePhotoVerdict(check, submission) {
   const photos = submission.evidence.filter(item => item.type === "PHOTO");
   return check.requirement.evidenceTypes.every(type => provided.has(type))
     && photos.length >= (check.requirement.minPhotos ?? 1)
-    && photos.some(item => rejectedPhotoVerdicts.includes(item.verdict));
+    && (submission.photoReview ? rejectedPhotoVerdicts.includes(submission.photoReview.verdict)
+      : photos.some(item => rejectedPhotoVerdicts.includes(item.verdict)));
 }
 
 const fileInput = {
@@ -588,7 +589,11 @@ async function claimPhoto(db) {
      SET claim_token=$1,next_attempt_at=now()+interval '20 minutes',attempts=attempts+1
      WHERE e.id=(SELECT photo.id FROM compliance_evidence photo
        JOIN compliance_submissions s ON s.id=photo.submission_id JOIN compliance_checks c ON c.id=s.check_id
-       WHERE photo.type='PHOTO' AND photo.verdict IS NULL AND photo.next_attempt_at<=now() AND c.status='PENDING_AI'
+       WHERE photo.type='PHOTO' AND photo.next_attempt_at<=now() AND c.status='PENDING_AI'
+        AND s.photo_review->>'verdict' IS NULL
+        AND photo.id=(SELECT first.id FROM compliance_evidence first WHERE first.submission_id=s.id AND first.type='PHOTO' ORDER BY first.id LIMIT 1)
+        AND (photo.verdict IS NULL OR EXISTS(SELECT 1 FROM compliance_evidence other
+          WHERE other.submission_id=s.id AND other.type='PHOTO' AND other.id<>photo.id))
         AND s.id=(SELECT latest.id FROM compliance_submissions latest WHERE latest.check_id=c.id
           ORDER BY latest.submitted_at DESC,latest.id DESC LIMIT 1)
        ORDER BY photo.next_attempt_at FOR UPDATE OF photo SKIP LOCKED LIMIT 1)
@@ -600,6 +605,7 @@ async function claimPhoto(db) {
 async function evaluateEvidence(db, runAi) {
   const job = await claimPhoto(db);
   if (!job) return false;
+  let group = false;
   try {
     const check = (await db.query(
       `SELECT c.*,s.checked_on::text AS submitted_check_date FROM compliance_submissions s
@@ -607,10 +613,20 @@ async function evaluateEvidence(db, runAi) {
       [job.submission_id],
     )).rows[0];
     if (!check) return true;
-    const criteria = check.snapshot.photoCriteria.length ? check.snapshot.photoCriteria : [check.snapshot.expectedResult];
-    const result = photoVerdict.parse(await runAi("evaluatePhoto", {
-      mimeType: job.mime_type, base64: job.content.toString("base64"), title: check.snapshot.title, criteria,
+    const { rows: proof } = await db.query(
+      "SELECT type,value,mime_type,content FROM compliance_evidence WHERE submission_id=$1 AND type IN ('PHOTO','COMMENT') ORDER BY id",
+      [job.submission_id],
+    );
+    const photos = proof.filter(item => item.type === "PHOTO").map(item => ({
+      mimeType: item.mime_type, base64: item.content.toString("base64"),
     }));
+    group = photos.length > 1;
+    const criteria = check.snapshot.photoCriteria.length ? check.snapshot.photoCriteria : [check.snapshot.expectedResult];
+    const result = photoVerdict.parse(group ? await runAi("evaluatePhotoSet", {
+      images: photos, criteria, title: check.snapshot.title, instructions: check.snapshot.instructions,
+      expectedResult: check.snapshot.expectedResult,
+      comments: proof.filter(item => item.type === "COMMENT").map(item => item.value).join("\n").slice(0, 6000),
+    }) : await runAi("evaluatePhoto", { ...photos[0], title: check.snapshot.title, criteria }));
     await transaction(db, async client => {
       await client.query("SELECT id FROM compliance_requirements WHERE id=$1 FOR UPDATE", [check.requirement_id]);
       const pendingCheck = (await client.query(
@@ -620,18 +636,15 @@ async function evaluateEvidence(db, runAi) {
         [check.id, job.submission_id],
       )).rows[0];
       if (!pendingCheck) return;
-      const updated = await client.query(
-        `UPDATE compliance_evidence SET verdict=$3,explanation=$4,claim_token=NULL WHERE id=$1 AND claim_token=$2`,
+      const updated = group ? await client.query(
+        "UPDATE compliance_evidence SET claim_token=NULL WHERE id=$1 AND claim_token=$2", [job.id, job.claim_token],
+      ) : await client.query(
+        "UPDATE compliance_evidence SET verdict=$3,explanation=$4,claim_token=NULL WHERE id=$1 AND claim_token=$2",
         [job.id, job.claim_token, result.verdict, result.explanation],
       );
       if (!updated.rowCount) return;
-      const { rows } = await client.query(
-        "SELECT verdict FROM compliance_evidence WHERE submission_id=$1 AND type='PHOTO'",
-        [job.submission_id],
-      );
-      if (rows.some(row => row.verdict === null)) return;
-      const status = rejectedPhotoVerdicts.find(value => rows.some(row => row.verdict === value))
-        || (check.snapshot.requiresReview ? "UNDER_REVIEW" : "COMPLETED");
+      if (group) await client.query("UPDATE compliance_submissions SET photo_review=$2 WHERE id=$1", [job.submission_id, result]);
+      const status = result.verdict === "ACCEPTED" ? (check.snapshot.requiresReview ? "UNDER_REVIEW" : "COMPLETED") : result.verdict;
       if (status === "COMPLETED") {
         await confirmCheck(client, check, check.submitted_check_date);
       } else {
@@ -640,9 +653,13 @@ async function evaluateEvidence(db, runAi) {
     });
   } catch {
     await db.query(
-      `UPDATE compliance_evidence SET claim_token=NULL,explanation='Ожидает повторной проверки агентом.',
-       next_attempt_at=now()+make_interval(mins => $3) WHERE id=$1 AND claim_token=$2`,
-      [job.id, job.claim_token, retryDelayMinutes(job.attempts)],
+      `WITH released AS (
+         UPDATE compliance_evidence SET claim_token=NULL,explanation=CASE WHEN $4::boolean THEN explanation ELSE $5 END,
+         next_attempt_at=now()+make_interval(mins => $3) WHERE id=$1 AND claim_token=$2 RETURNING submission_id
+       ) UPDATE compliance_submissions s SET photo_review=jsonb_build_object('verdict',NULL,'explanation',$5::text)
+       FROM released r, compliance_checks c WHERE $4::boolean AND s.id=r.submission_id AND c.id=s.check_id AND c.status='PENDING_AI'
+         AND s.photo_review->>'verdict' IS NULL`,
+      [job.id, job.claim_token, retryDelayMinutes(job.attempts), group, "Ожидает повторной проверки агентом."],
     );
   }
   return true;
@@ -1040,11 +1057,12 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
         `UPDATE compliance_checks c SET status='REWORK' WHERE c.requirement_id=$1
          AND (c.status IN ('PENDING_AI','UNDER_REVIEW') OR (c.status IN ('REWORK','NONCOMPLIANT') AND EXISTS (
            SELECT 1 FROM (
-             SELECT id,reviewed_at,review_comment FROM compliance_submissions WHERE check_id=c.id
+             SELECT id,reviewed_at,review_comment,photo_review FROM compliance_submissions WHERE check_id=c.id
              ORDER BY submitted_at DESC,id DESC LIMIT 1
-           ) latest JOIN compliance_evidence e ON e.submission_id=latest.id
+           ) latest
            WHERE latest.reviewed_at IS NULL AND latest.review_comment IS NULL
-             AND e.type='PHOTO' AND e.verdict IN ('REWORK','NONCOMPLIANT')
+             AND (latest.photo_review->>'verdict' IN ('REWORK','NONCOMPLIANT') OR EXISTS (
+               SELECT 1 FROM compliance_evidence e WHERE e.submission_id=latest.id AND e.type='PHOTO' AND e.verdict IN ('REWORK','NONCOMPLIANT')))
          ))) AND (
            EXISTS(SELECT 1 FROM unnest($2::text[]) AS fields(key)
              WHERE NULLIF(c.snapshot->fields.key,'null') IS DISTINCT FROM NULLIF($3::jsonb->fields.key,'null'))
@@ -1431,18 +1449,22 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
   async function mobilePairState(client, pair, user, check, nextCheck) {
     const evidenceTypes = capturableEvidence(check, pair.today);
     const items = evidenceTypes.length ? (await captureState(client, check.id, user.sub)).items : [];
-    const feedback = check?.snapshot.evidenceTypes.includes("PHOTO") ? (await client.query(
-      `SELECT verdict,explanation,filename FROM compliance_evidence WHERE type='PHOTO' AND submission_id=(
-         SELECT id FROM compliance_submissions WHERE check_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1
-       ) ORDER BY id`, [check.id],
-    )).rows : [];
+    const photoSubmission = check?.snapshot.evidenceTypes.includes("PHOTO") ? (await client.query(
+      `SELECT s.photo_review AS "photoReview",COALESCE((SELECT jsonb_agg(jsonb_build_object(
+        'verdict',e.verdict,'explanation',e.explanation,'filename',e.filename) ORDER BY e.id)
+        FROM compliance_evidence e WHERE e.submission_id=s.id AND e.type='PHOTO'),'[]') AS feedback
+       FROM compliance_submissions s WHERE s.check_id=$1 ORDER BY s.submitted_at DESC,s.id DESC LIMIT 1`, [check.id],
+    )).rows[0] : null;
+    const feedback = photoSubmission?.feedback ?? [];
+    const showSetReview = feedback.length > 1 && (photoSubmission.photoReview || check.status === "PENDING_AI");
     return {
       checkId: check?.id ?? null, title: check?.snapshot.title ?? null, locationName: pair.locationName,
       photoCriteria: evidenceTypes.includes("PHOTO") ? check.snapshot.photoCriteria ?? [] : [], evidenceTypes, items,
       ...(check?.snapshot.minPhotos ? { minPhotos: check.snapshot.minPhotos } : {}),
       expiresAt: pair.expiresAt, pairRevision: pair.revision, checkStatus: check?.status ?? null,
       canAdvance: Boolean(nextCheck) && pair.revision < Number.MAX_SAFE_INTEGER,
-      photoFeedback: feedback.length > 1 ? feedback : feedback.map(({ verdict, explanation }) => ({ verdict, explanation })),
+      ...(showSetReview && { photoCount: feedback.length, photoReview: photoSubmission.photoReview }),
+      photoFeedback: showSetReview ? [] : feedback.length > 1 ? feedback : feedback.map(({ verdict, explanation }) => ({ verdict, explanation })),
     };
   }
 
@@ -1581,7 +1603,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
        c.due_date::text AS "dueDate",c.opens_on::text AS "opensOn",c.checked_on::text AS "checkedOn",
        c.completed_at AS "completedAt",c.snapshot AS requirement,
        COALESCE((SELECT jsonb_agg(jsonb_build_object('id',s.id,'checkedOn',s.checked_on,'submittedAt',s.submitted_at,
-         'submittedBy',s.submitted_by,'reviewedAt',s.reviewed_at,'reviewerId',s.reviewer_id,'reviewComment',s.review_comment,
+         'submittedBy',s.submitted_by,'reviewedAt',s.reviewed_at,'reviewerId',s.reviewer_id,'reviewComment',s.review_comment,'photoReview',s.photo_review,
          'evidence',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.type,'value',e.value,'filename',e.filename,
            'mimeType',e.mime_type,'verdict',e.verdict,'explanation',e.explanation) ORDER BY e.id)
            FROM compliance_evidence e WHERE e.submission_id=s.id),'[]')) ORDER BY s.submitted_at DESC,s.id DESC)
@@ -1816,7 +1838,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       const override = Boolean(input.photoOverrideSubmissionId);
       if (!override && check.status !== "UNDER_REVIEW") throw new AuditError(409, "CHECK_NOT_AWAITING_REVIEW");
       const submission = (await client.query(
-        `SELECT id,checked_on::text AS "checkedOn",reviewed_at AS "reviewedAt",review_comment AS "reviewComment"
+        `SELECT id,checked_on::text AS "checkedOn",reviewed_at AS "reviewedAt",review_comment AS "reviewComment",photo_review AS "photoReview"
          FROM compliance_submissions WHERE check_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1`,
         [checkId],
       )).rows[0];
@@ -1882,7 +1904,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     }
     if (!evaluating) {
       evaluating = true;
-      const photoJobs = drainPhotos ? Array.from({ length: 3 }, reviewPhotoQueue) : [evaluateEvidence(db, runAi)];
+      const photoJobs = drainPhotos ? Array.from({ length: 2 }, reviewPhotoQueue) : [evaluateEvidence(db, runAi)];
       pending.push(Promise.allSettled(photoJobs).then(results => {
         const failed = results.find(item => item.status === "rejected");
         if (failed) throw failed.reason;

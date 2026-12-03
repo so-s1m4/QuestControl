@@ -197,7 +197,7 @@ def _timestamp(value, zone):
     return instant.astimezone(zone).strftime("%d.%m.%Y, %H:%M %Z")
 
 
-def _photo(source, target_bytes):
+def _encode_photo(source, target_bytes):
     media_type = source.get("mimeType")
     expected = PHOTO_MIME_TYPES.get(media_type) if isinstance(media_type, str) else None
     encoded = source.get("photoBase64")
@@ -233,15 +233,30 @@ def _photo(source, target_bytes):
             rgb.save(output, format="JPEG", quality=quality, optimize=True)
             if output.tell() <= target_bytes:
                 output.seek(0)
-                width, height = rgb.size
-                scale = min(345 / width, 246 / height, 1)
-                rendered = PdfImage(output, width=width * scale, height=height * scale)
-                rendered.hAlign = "LEFT"
-                return rendered
+                return output, rgb.size
         if max_side <= 400:
             raise AuditReportTooLarge("Photo evidence cannot fit the report size limit")
         max_side = max(400, int(max_side * 0.78))
         rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+
+
+def prepare_audit_photos(images):
+    if not isinstance(images, list) or not 2 <= len(images) <= 20 or any(not isinstance(item, dict) for item in images):
+        raise AuditReportError("Invalid photo set")
+    target_bytes = (5 * 1024 * 1024) // len(images)
+    prepared = []
+    for image in images:
+        photo, _ = _encode_photo({"mimeType": image.get("mimeType"), "photoBase64": image.get("base64")}, target_bytes)
+        prepared.append({"mimeType": "image/jpeg", "base64": base64.b64encode(photo.getvalue()).decode("ascii")})
+    return {"images": prepared}
+
+
+def _photo(source, target_bytes):
+    output, (width, height) = _encode_photo(source, target_bytes)
+    scale = min(345 / width, 246 / height, 1)
+    rendered = PdfImage(output, width=width * scale, height=height * scale)
+    rendered.hAlign = "LEFT"
+    return rendered
 
 
 def _append_evidence(story, evidence, styles, target_bytes, heading=None):
@@ -309,6 +324,12 @@ def _append_check(story, check, styles, zone, target_bytes, zone_name=None):
                 f'<font size="9.6"><b>{_safe(label)}</b></font><br/>{_safe(check[key])}',
                 styles["fieldBody"],
             ))
+
+    photo_review = check.get("photoReview")
+    if isinstance(photo_review, dict) and photo_review.get("verdict") in VERDICT_LABELS:
+        story.append(_pairs((("Оценка комплекта фото", VERDICT_LABELS[photo_review["verdict"]]),), styles["proof"]))
+        if photo_review.get("explanation"):
+            story.append(_paragraph(photo_review["explanation"], styles["meta"]))
 
     for index, proof in enumerate(check.get("evidence", [])):
         heading = _paragraph("Доказательства", styles["field"]) if index == 0 else None

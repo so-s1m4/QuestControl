@@ -67,7 +67,7 @@ async function assembleReport(db, report, audit) {
        c.completed_at AS "completedAt",($3::jsonb ? c.id::text) AS overdue,
        doc.title AS "documentTitle",version.version_number AS "documentVersion",
        assignee.display_name AS "assigneeName",submitter.display_name AS "submittedBy",
-       reviewer.display_name AS "reviewerName",submission.review_comment AS "reviewComment",
+       reviewer.display_name AS "reviewerName",submission.review_comment AS "reviewComment",submission.photo_review AS "photoReview",
        (SELECT count(*)::integer FROM compliance_submissions WHERE check_id=c.id) AS "submissionCount",
        COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.type,'value',e.value,'filename',e.filename,
           'mimeType',e.mime_type,'verdict',e.verdict,'explanation',e.explanation,
@@ -109,7 +109,7 @@ async function assembleReport(db, report, audit) {
       if (item.type !== "PHOTO") return item;
       const bytes = dataById.get(id);
       if (!bytes?.length) throw new ComplianceReportError(422, "AUDIT_REPORT_INVALID");
-      return { ...item, photoBase64: Buffer.from(bytes).toString("base64") };
+      return { ...item, ...(check.photoReview && { verdict: null, explanation: null }), photoBase64: Buffer.from(bytes).toString("base64") };
     }),
   });
   return {

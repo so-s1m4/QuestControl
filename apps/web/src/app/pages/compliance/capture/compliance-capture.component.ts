@@ -13,6 +13,8 @@ type Capture = {
   canAdvance?: boolean;
   checkStatus?: string | null;
   photoFeedback?: PhotoFeedback[];
+  photoCount?: number;
+  photoReview?: PhotoFeedback | null;
   title: string | null;
   locationName: string;
   photoCriteria: string[];
@@ -91,9 +93,11 @@ export class ComplianceCaptureComponent {
   readonly photoPreview = signal("");
   readonly evidenceNames = evidenceNames;
   readonly photoVerdicts = photoVerdicts;
-  readonly photoNeedsWork = computed(() => this.capture()?.photoFeedback?.some(item =>
-    item.verdict === "REWORK" || item.verdict === "NONCOMPLIANT",
-  ) ?? false);
+  readonly photoNeedsWork = computed(() => {
+    const capture = this.capture();
+    const feedback = capture?.photoReview ? [capture.photoReview] : capture?.photoFeedback ?? [];
+    return feedback.some(item => item.verdict === "REWORK" || item.verdict === "NONCOMPLIANT");
+  });
   readonly maxPhotos = maxAuditPhotos;
   readonly photos = computed(() => this.capture()?.items.filter(item => item.type === "PHOTO") ?? []);
   readonly received = computed(() => {

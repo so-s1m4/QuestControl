@@ -29,7 +29,7 @@
               <h1>{{ current.title }}</h1>
               @if (current.evidenceTypes.length) {
                 <p>Добавьте доказательства здесь и завершите проверку на компьютере.</p>
-              } @else if (current.checkStatus !== 'PENDING_AI' && !current.photoFeedback?.length) {
+              } @else if (current.checkStatus !== 'PENDING_AI' && !current.photoFeedback?.length && !current.photoReview) {
                 <p>Для этой проверки на телефоне ничего добавлять не нужно.</p>
               }
             }
@@ -39,10 +39,17 @@
           }
           @if (notice()) { <p class="capture-state" role="status">{{ notice() }}</p> }
           @let feedback = current.photoFeedback || [];
-          @if (current.checkStatus === 'PENDING_AI' || feedback.length) {
+          @if (current.checkStatus === 'PENDING_AI' || feedback.length || current.photoReview) {
             <section class="photo-feedback" aria-label="Проверка фото" aria-live="polite">
               <h2>Проверка фото</h2>
-              @if (current.checkStatus === 'PENDING_AI') { <p>Агент проверяет фото…</p> }
+              @if (current.photoReview; as review) {
+                <div class="feedback-result" [class.error]="photoNeedsWork()" [class.accepted]="review.verdict === 'ACCEPTED'">
+                  <strong>Комплект · {{ current.photoCount }} фото · {{ review.verdict ? photoVerdicts[review.verdict] : 'Ожидает проверки' }}</strong>
+                  <p>{{ review.explanation }}</p>
+                </div>
+              } @else if (current.checkStatus === 'PENDING_AI') {
+                <p>{{ current.photoCount ? 'Агент проверяет комплект фото целиком…' : 'Агент проверяет фото…' }}</p>
+              }
               @for (item of feedback; track $index) {
                 @if (item.verdict || item.explanation) {
                   <div class="feedback-result" [class.error]="item.verdict === 'REWORK' || item.verdict === 'NONCOMPLIANT'"
