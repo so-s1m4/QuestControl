@@ -3,6 +3,7 @@ import { Component, OnChanges, OnDestroy, OnInit, SimpleChanges, computed, injec
 import { FormsModule } from "@angular/forms";
 import { firstValueFrom } from "rxjs";
 import { QrScannerComponent, decodeImageQr } from "../../shared/qr-scanner.component";
+import { buildElectronicsLabelsPdf, downloadElectronicsPdf } from "./electronics-labels-pdf";
 
 type Location = { id: string; name: string };
 type Zone = { id: string; name: string };
@@ -385,10 +386,7 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     if (!asset.qr_code) return;
     const code = asset.qr_code;
     void this.request(async () => {
-      const [pdfModule, fontModule] = await Promise.all([import("pdfmake/build/pdfmake"), import("pdfmake/build/vfs_fonts")]);
-      const pdf = (pdfModule as unknown as { default?: typeof pdfModule }).default || pdfModule;
-      const fonts = ((fontModule as unknown as { default?: Record<string, string> }).default || fontModule) as Record<string, string>;
-      pdf.createPdf({
+      await downloadElectronicsPdf({
         pageSize: { width: 200, height: 136 },
         pageMargins: [10, 10, 10, 10],
         content: [
@@ -396,8 +394,26 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
           { text: asset.item_name.slice(0, 55), alignment: "center", fontSize: 10, bold: true, margin: [0, 4, 0, 0] },
           { text: "QuestControl · " + asset.id.slice(0, 8), alignment: "center", fontSize: 8 },
         ],
-      }, undefined, undefined, fonts).download(`questcontrol-label-${asset.id.slice(0, 8)}.pdf`);
+      }, `questcontrol-label-${asset.id.slice(0, 8)}.pdf`);
     }, "Не удалось создать этикетку.");
+  }
+
+  printAllLabels() {
+    const location = this.locations().find(item => item.id === this.locationId());
+    if (!location || !this.inventory()?.canManageAssets) return;
+    void this.request(async () => {
+      const inventory = await firstValueFrom(this.http.get<Inventory>(api, { params: { locationId: location.id } }));
+      if (!this.active || this.locationId() !== location.id) return;
+      const labels = inventory.assets.flatMap(asset => asset.qr_code ? [{
+        id: asset.id, item_name: asset.item_name, qr_code: asset.qr_code,
+      }] : []);
+      if (!labels.length) {
+        this.error.set("В этой локации нет активных QR-этикеток.");
+        return;
+      }
+      const filename = location.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
+      await downloadElectronicsPdf(buildElectronicsLabelsPdf(labels, location.name), `questcontrol-qr-${filename || location.id.slice(0, 8)}.pdf`);
+    }, "Не удалось скачать QR-этикетки.");
   }
 
   reissue(asset: Asset) {

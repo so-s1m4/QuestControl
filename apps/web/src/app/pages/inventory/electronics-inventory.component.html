@@ -118,7 +118,14 @@
     }
 
     <section class="inventory-card">
-      <h3>Оборудование</h3>
+      <div class="detail-heading">
+        <h3>Оборудование</h3>
+        @if (data.canManageAssets) {
+          <button type="button" class="secondary" (click)="printAllLabels()" [disabled]="pending() || loading() || !data.assets.length">
+            Скачать все QR (PDF)
+          </button>
+        }
+      </div>
       <div class="inline-actions category-tools">
         <label>Фильтр по категории
           <select aria-label="Фильтр по категории" [ngModel]="categoryFilter()" (ngModelChange)="changeCategoryFilter($event)">
