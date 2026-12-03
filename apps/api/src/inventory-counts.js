@@ -605,7 +605,6 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       const { rows } = await client.query("SELECT 1 FROM inventory_count_entries WHERE count_id=$1 AND status='UNACCOUNTED' LIMIT 1", [count.id]);
       if (rows.length) fail(409, "UNACCOUNTED_ITEMS");
       await client.query("UPDATE inventory_counts SET completed_at=now(),completed_by=$2 WHERE id=$1", [count.id, req.user.sub]);
-      await client.query("DELETE FROM inventory_count_phone_links WHERE count_id=$1", [count.id]);
     });
     await audit(req, "inventory.count.close", "inventory_count", countId, null, null);
     res.status(204).end();

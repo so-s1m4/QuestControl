@@ -378,7 +378,8 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   await call(countUrl + "/close", 204, { method: "POST" });
   const report = await call(countUrl, 200);
   assert.equal(report.phoneLink, null);
-  assert.equal((await call("/phone", 410, { phoneToken: closingPhone.token })).error, "PHONE_LINK_EXPIRED");
+  assert.equal((await call("/phone", 409, { phoneToken: closingPhone.token })).error, "COUNT_ALREADY_CLOSED");
+  assert.equal((await call("/phone/scan", 409, { ...scan, phoneToken: closingPhone.token })).error, "COUNT_ALREADY_CLOSED");
   assert.equal(report.count.period, board.counts[0].period);
   assert.ok(report.count.completed_at);
   assert.deepEqual(report.entries.map(entry => [entry.item_name, entry.expected_zone_id, entry.expected_zone_name]), [
