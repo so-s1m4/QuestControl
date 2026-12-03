@@ -30,6 +30,7 @@ async function createDatabase(t, { standalone = true } = {}) {
   if (standalone) {
     await db.exec(await migration(standaloneMigration));
     await db.exec(await migration(categoryMigration));
+    await db.exec(await migration("055-inventory-count-phone-links"));
   }
   await db.exec(`
     INSERT INTO roles(name) VALUES ('TECHNICIAN'), ('OWNER');
@@ -263,9 +264,11 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   await once(server, "listening");
   t.after(() => new Promise(resolve => server.close(resolve)));
   const service = `http://127.0.0.1:${server.address().port}/inventory/electronics`;
-  async function call(path, status, { method = "GET", body, role = "TECHNICIAN" } = {}) {
+  async function call(path, status, { method = "GET", body, role = "TECHNICIAN", phoneToken } = {}) {
     const response = await fetch(service + path, {
-      method, headers: { "x-role": role, "Content-Type": "application/json" },
+      method, headers: { "x-role": role, "Content-Type": "application/json",
+        ...(phoneToken ? { "X-Inventory-Phone-Token": phoneToken } : {}),
+      },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const result = status === 204 ? null : await response.json();
@@ -326,12 +329,46 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   assert.equal((await call(`?locationId=${location}`, 200)).assets.find(asset => asset.id === first.id).item_name, "Renamed headset");
   const countUrl = `/counts/${board.counts[0].id}`;
   await call(countUrl + "/close", 409, { method: "POST" });
+  assert.equal((await call("/phone", 410)).error, "PHONE_LINK_EXPIRED");
+  const linkPath = countUrl + "/phone-link";
+  const original = await call(linkPath, 201, { method: "POST" });
+  const phone = await call(linkPath, 201, { method: "POST" });
+  assert.notEqual(phone.id, original.id);
+  assert.equal((await call("/phone", 410, { phoneToken: original.token })).error, "PHONE_LINK_EXPIRED");
+  await call(linkPath + "/" + original.id, 204, { method: "DELETE" });
+  const { remaining, locationName } = await call("/phone", 200, { phoneToken: phone.token });
+  assert.equal(locationName, "Club Wien");
+  assert.deepEqual(remaining.map(entry => [entry.item_name, entry.expected_zone_name, entry.expected_storage]), [
+    ["Standalone headset", "Zone Club Wien", "Shelf 1"], ["VR headset", null, "Shelf 2"],
+  ]);
+  assert.equal("qr_code" in remaining[0], false);
+  assert.deepEqual((await call(countUrl, 200)).phoneLink, { id: phone.id, expiresAt: phone.expiresAt, connected: true });
+  assert.equal((await call(countUrl, 200, { role: "OWNER" })).phoneLink, null);
+  const foreignAsset = await call("/assets", 201, { method: "POST", role: "OWNER", body: {
+    locationId: foreignLocation, name: "Other site asset", expectedStorage: "Other shelf",
+  } });
+  assert.equal((await call("/phone/scan", 404, {
+    method: "POST", phoneToken: phone.token, body: { code: foreignAsset.qr_code },
+  })).error, "QR_NOT_IN_COUNT");
   const scan = { method: "POST", body: { code: first.qr_code } };
-  assert.equal((await call(countUrl + "/scan", 200, scan)).alreadyCounted, false);
+  assert.equal((await call("/phone/scan", 200, { ...scan, phoneToken: phone.token })).alreadyCounted, false);
   assert.equal((await call(countUrl + "/scan", 200, scan)).alreadyCounted, true);
-  await call(countUrl + `/entries/${first.id}`, 204, { method: "PATCH", body: { status: "MOVED", actualStorage: "Shelf 5" } });
   await call(countUrl + `/entries/${second.id}`, 400, { method: "PATCH", body: { status: "FOUND" } });
+  assert.equal((await call("/phone/scan", 200, {
+    method: "POST", phoneToken: phone.token, body: { code: second.qr_code },
+  })).status, "FOUND");
+  const fullyScanned = await call("/phone", 200, { phoneToken: phone.token });
+  assert.equal(fullyScanned.checkedCount, 2);
+  assert.deepEqual(fullyScanned.remaining, []);
+  await db.query("UPDATE users SET is_active=false WHERE id=$1", [technician]);
+  assert.equal((await call("/phone", 410, { phoneToken: phone.token })).error, "PHONE_LINK_EXPIRED");
+  await db.query("UPDATE users SET is_active=true WHERE id=$1", [technician]);
+  await call(linkPath + "/" + phone.id, 204, { method: "DELETE" });
+  assert.equal((await call("/phone/scan", 410, { ...scan, phoneToken: phone.token })).error, "PHONE_LINK_EXPIRED");
+  const closingPhone = await call(linkPath, 201, { method: "POST" });
+  await call(countUrl + `/entries/${first.id}`, 204, { method: "PATCH", body: { status: "MOVED", actualStorage: "Shelf 5" } });
   await call(countUrl + `/entries/${second.id}`, 204, { method: "PATCH", body: { status: "MISSING", note: "Searched storage" } });
+  assert.equal((await call("/phone", 200, { phoneToken: closingPhone.token })).remaining[0].status, "MISSING");
   const uncounted = await call("/assets", 201, { method: "POST", body: {
     locationId: location, name: "Retired before scan", expectedStorage: "Shelf 6",
   } });
@@ -340,6 +377,8 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   await call(`/assets/${first.id}`, 204, { method: "DELETE", role: "OWNER" });
   await call(countUrl + "/close", 204, { method: "POST" });
   const report = await call(countUrl, 200);
+  assert.equal(report.phoneLink, null);
+  assert.equal((await call("/phone", 410, { phoneToken: closingPhone.token })).error, "PHONE_LINK_EXPIRED");
   assert.equal(report.count.period, board.counts[0].period);
   assert.ok(report.count.completed_at);
   assert.deepEqual(report.entries.map(entry => [entry.item_name, entry.expected_zone_id, entry.expected_zone_name]), [

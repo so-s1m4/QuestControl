@@ -1,7 +1,7 @@
 <div class="electronics">
   <div class="inventory-controls">
     <label>Локация
-      <select aria-label="Локация" [ngModel]="locationId()" (ngModelChange)="locationSelected.emit($event)" [disabled]="pending()">
+      <select aria-label="Локация" [ngModel]="locationId()" (ngModelChange)="locationSelected.emit($event)" [disabled]="pending() || countScanBusy()">
         <option value="">Выберите локацию</option>
         @for (location of locations(); track location.id) { <option [value]="location.id">{{ location.name }}</option> }
       </select>
@@ -15,7 +15,7 @@
         </select>
       </label>
     }
-    <button type="button" class="secondary" (click)="refresh()" [disabled]="!locationId() || loading() || pending()">Обновить</button>
+    <button type="button" class="secondary" (click)="refresh()" [disabled]="!locationId() || loading() || pending() || countScanBusy()">Обновить</button>
   </div>
   @if (error()) { <p role="alert" class="message alert">{{ error() }}</p> }
   @if (zonesError()) { <p role="alert" class="message alert">{{ zonesError() }}</p> }
@@ -53,22 +53,20 @@
           <h3 id="count-scan-title">Инвентаризация по QR</h3>
           <p>{{ periodLabel(current.count.period) }} · {{ progress() }} из {{ current.entries.length }} учтены</p>
         </div>
-        <button type="button" class="secondary" (click)="closeCountScanner()" [disabled]="pending()">К списку предметов</button>
+        <button type="button" class="secondary" (click)="closeCountScanner()" [disabled]="pending() || countScanBusy()">К списку предметов</button>
       </div>
       @if (current.count.completed_at) {
         <p>Инвентаризация уже завершена.</p>
       } @else {
-        <p>Сканируйте наклейки одну за другой.</p>
-        <app-qr-scanner [continuous]="true" [autoStart]="true" (scanned)="scanCount($event)" />
+        <div class="count-scan-layout">
+          <div class="count-scan-camera">
+            <p>Сканируйте наклейки одну за другой.</p>
+            <app-inventory-count-scanner [endpoint]="countScanEndpoint(current.count)" [entries]="current.entries" [zoneId]="zoneId()"
+              (busy)="countScanBusy.set($event)" (saved)="markCountScanned($event)" (drained)="syncScanResults()" />
+          </div>
+          <app-inventory-count-remaining [entries]="current.entries" />
+        </div>
       }
-      @if (countScanWaiting()) {
-        <p class="muted">Сохраняем QR: {{ countScanWaiting() }}</p>
-      }
-      <ul class="scan-feedback" aria-live="polite">
-        @for (result of countScanFeedback(); track result.code) {
-          <li class="message" [class.alert]="result.failed">{{ result.message }}</li>
-        }
-      </ul>
     </section>
   } @else if (inventory(); as data) {
     @if (data.canManageAssets) {
@@ -130,8 +128,11 @@
         </div>
         @if (!current.count.completed_at) {
           <div class="inline-actions">
-            <button type="button" (click)="openCountScanner(current.count)" [disabled]="pending()">Сканировать для инвентаризации</button>
+            <button type="button" (click)="openCountScanner()" [disabled]="pending()">Сканировать для инвентаризации</button>
           </div>
+          <app-inventory-count-phone-link [countId]="current.count.id" [link]="current.phoneLink"
+            (linkChanged)="updateCountPhoneLink(current.count.id, $event)" />
+          <app-inventory-count-remaining [entries]="current.entries" />
         }
         @for (zone of groups(); track zone.id) {
           <div class="zone-group">

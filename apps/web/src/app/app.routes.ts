@@ -54,6 +54,7 @@ export const routes: Routes = [
   },
   { path: "rooms", component: RoomsComponent, canActivate: [authGuard] },
   { path: "rooms/:id/control", component: RoomControlComponent, canActivate: [authGuard] },
+  { path: "inventory/phone", loadComponent: () => import("./pages/inventory/inventory-count-phone.component").then(module => module.InventoryCountPhoneComponent) },
   { path: "inventory", component: InventoryComponent, canActivate: [authGuard] },
   { path: "telegram", component: TelegramComponent, canActivate: [authGuard] },
   { path: "integrations", component: IntegrationsComponent, canActivate: [authGuard, adminGuard] },

@@ -310,7 +310,8 @@ export class AppComponent {
 
   private managementRoute(url: string) {
     const path = url.split(/[?#]/, 1)[0];
-    return path !== "/login" && path !== "/compliance/capture" && !path.startsWith("/reception/checkin") && !path.startsWith("/watch/");
+    return path !== "/login" && path !== "/compliance/capture" && path !== "/inventory/phone"
+      && !path.startsWith("/reception/checkin") && !path.startsWith("/watch/");
   }
 
   async installApp() {

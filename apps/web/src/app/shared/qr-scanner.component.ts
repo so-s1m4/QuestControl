@@ -49,7 +49,7 @@ export async function decodeImageQr(file: Blob): Promise<string | null> {
   `,
   styles: `
     .scanner{display:grid;gap:8px}.scan-controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
-    video{width:min(100%,var(--qr-video-width,420px));max-height:45vh;object-fit:contain;background:#111;border-radius:12px}
+    video{width:min(100%,var(--qr-video-width,420px));max-height:var(--qr-video-height,45vh);object-fit:contain;background:#111;border-radius:12px}
     [hidden]{display:none}.scan-controls label{position:relative;display:inline-flex;align-items:center;cursor:pointer;text-decoration:underline;padding:6px 0}
     .scan-controls input{position:absolute;opacity:0;width:100%;height:100%;inset:0;cursor:pointer}
     .scan-controls label:focus-within{outline:2px solid currentColor;outline-offset:3px}.scanner p{margin:0;color:#a34020}

@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 
 const qrPattern = /^qc-inventory:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i;
@@ -40,6 +41,33 @@ const manageAssets = role => [...managers, "TECHNICIAN"].includes(role);
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
+}
+
+const phoneTokenHash = token => createHash("sha256").update(token).digest("hex");
+const phoneLinkFields = 'id,expires_at AS "expiresAt",(connected_at IS NOT NULL) AS connected';
+
+function countQr(body) {
+  const qr = parseInventoryQr(scanInput.parse(body).code);
+  if (!qr) fail(400, "INVALID_INVENTORY_QR");
+  return qr;
+}
+
+async function recordCountQr(client, countId, qr, userId) {
+  const { rows: [entry] } = await client.query(`SELECT e.asset_id,e.status,e.item_name
+    FROM inventory_count_entries e JOIN inventory_assets a ON a.id=e.asset_id
+    WHERE e.count_id=$1 AND a.qr_token=$2 AND a.retired_at IS NULL`, [countId, qr]);
+  if (!entry) fail(404, "QR_NOT_IN_COUNT");
+  if (entry.status !== "MOVED") {
+    await client.query(`UPDATE inventory_count_entries SET status='FOUND',method='QR',
+      actual_storage=CASE WHEN status='FOUND' THEN actual_storage ELSE expected_storage END,
+      note=CASE WHEN status='FOUND' THEN note END,checked_by=$3,checked_at=now()
+      WHERE count_id=$1 AND asset_id=$2 AND (status<>'FOUND' OR method='MANUAL')`,
+    [countId, entry.asset_id, userId]);
+  }
+  return {
+    assetId: entry.asset_id, itemName: entry.item_name, alreadyCounted: ["FOUND", "MOVED"].includes(entry.status),
+    status: entry.status === "MOVED" ? "MOVED" : "FOUND",
+  };
 }
 
 function readPhoto({ mimeType, base64 }) {
@@ -470,37 +498,84 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
 
   app.get("/inventory/electronics/counts/:countId", auth, use(async (req, res) => {
     const count = await scopedCount(db, req, locationAllowed, id.parse(req.params.countId));
-    const { rows: entries } = await db.query(`SELECT e.*,u.display_name AS checked_by_name
-      FROM inventory_count_entries e LEFT JOIN users u ON u.id=e.checked_by
-      WHERE e.count_id=$1
-      ORDER BY lower(e.expected_zone_name) NULLS LAST,lower(e.expected_storage),lower(e.item_name),e.asset_id`, [count.id]);
-    res.json({ count, entries });
+    const [{ rows: entries }, { rows: [phoneLink] }] = await Promise.all([
+      db.query(`SELECT e.*,u.display_name AS checked_by_name
+        FROM inventory_count_entries e LEFT JOIN users u ON u.id=e.checked_by
+        WHERE e.count_id=$1
+        ORDER BY lower(e.expected_zone_name) NULLS LAST,lower(e.expected_storage),lower(e.item_name),e.asset_id`, [count.id]),
+      count.completed_at ? { rows: [] } : db.query(`SELECT ${phoneLinkFields} FROM inventory_count_phone_links
+        WHERE count_id=$1 AND user_id=$2 AND expires_at>now()`, [count.id, req.user.sub]),
+    ]);
+    res.json({ count, entries, phoneLink: phoneLink || null });
   }));
 
   app.post("/inventory/electronics/counts/:countId/scan", auth, use(async (req, res) => {
     const countId = id.parse(req.params.countId);
-    const qr = parseInventoryQr(scanInput.parse(req.body).code);
-    if (!qr) fail(400, "INVALID_INVENTORY_QR");
+    const qr = countQr(req.body);
+    res.json(await inTransaction(db, async client => {
+      await scopedCount(client, req, locationAllowed, countId, true);
+      return recordCountQr(client, countId, qr, req.user.sub);
+    }));
+  }));
+
+  app.post("/inventory/electronics/counts/:countId/phone-link", auth, use(async (req, res) => {
+    const countId = id.parse(req.params.countId);
+    const token = randomBytes(32).toString("base64url");
+    const link = await inTransaction(db, async client => {
+      await scopedCount(client, req, locationAllowed, countId, true);
+      const { rows: [created] } = await client.query(`INSERT INTO inventory_count_phone_links(count_id,user_id,token_hash,expires_at)
+        VALUES($1,$2,$3,now()+interval '12 hours')
+        ON CONFLICT(count_id,user_id) DO UPDATE SET id=gen_random_uuid(),token_hash=EXCLUDED.token_hash,
+          expires_at=EXCLUDED.expires_at,connected_at=NULL RETURNING ${phoneLinkFields}`,
+      [countId, req.user.sub, phoneTokenHash(token)]);
+      return created;
+    });
+    res.status(201).json({ ...link, token });
+  }));
+
+  app.delete("/inventory/electronics/counts/:countId/phone-link/:linkId", auth, use(async (req, res) => {
+    const count = await scopedCount(db, req, locationAllowed, id.parse(req.params.countId));
+    await db.query("DELETE FROM inventory_count_phone_links WHERE count_id=$1 AND user_id=$2 AND id=$3",
+      [count.id, req.user.sub, id.parse(req.params.linkId)]);
+    res.status(204).end();
+  }));
+
+  const usePhone = handler => (req, res, next) => Promise.resolve().then(async () => {
+    res.set("Cache-Control", "private, no-store");
+    const token = req.get("X-Inventory-Phone-Token");
+    if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) fail(410, "PHONE_LINK_EXPIRED");
+    const hash = phoneTokenHash(token);
     const result = await inTransaction(db, async client => {
-      const count = await scopedCount(client, req, locationAllowed, countId, true);
-      const { rows: [entry] } = await client.query(`SELECT e.asset_id,e.status,e.item_name
-        FROM inventory_count_entries e JOIN inventory_assets a ON a.id=e.asset_id
-        WHERE e.count_id=$1 AND a.qr_token=$2 AND a.retired_at IS NULL`, [count.id, qr]);
-      if (!entry) fail(404, "QR_NOT_IN_COUNT");
-      if (["FOUND", "MOVED"].includes(entry.status)) {
-        if (entry.status === "FOUND") {
-          await client.query(`UPDATE inventory_count_entries SET method='QR',checked_by=$3,checked_at=now()
-            WHERE count_id=$1 AND asset_id=$2 AND method='MANUAL'`, [count.id, entry.asset_id, req.user.sub]);
-        }
-        return { assetId: entry.asset_id, itemName: entry.item_name, alreadyCounted: true };
-      }
-      await client.query(`UPDATE inventory_count_entries SET status='FOUND',method='QR',
-          actual_storage=expected_storage,note=NULL,checked_by=$3,checked_at=now()
-        WHERE count_id=$1 AND asset_id=$2`, [count.id, entry.asset_id, req.user.sub]);
-      return { assetId: entry.asset_id, itemName: entry.item_name, alreadyCounted: false };
+      const { rows: [link] } = await client.query(`SELECT p.id,p.count_id,p.user_id,r.name AS role
+        FROM inventory_count_phone_links p JOIN users u ON u.id=p.user_id AND u.is_active JOIN roles r ON r.id=u.role_id
+        WHERE p.token_hash=$1 AND p.expires_at>now()`, [hash]);
+      if (!link || !inventoryRoles.includes(link.role)) fail(410, "PHONE_LINK_EXPIRED");
+      const user = { sub: link.user_id, role: link.role };
+      const count = await scopedCount(client, { user }, locationAllowed, link.count_id, true);
+      // Recheck the token after locking the count, preserving lock order with rotation and close.
+      const { rows: [activeLink] } = await client.query(`SELECT id FROM inventory_count_phone_links
+        WHERE id=$1 AND token_hash=$2 AND expires_at>clock_timestamp() FOR UPDATE`, [link.id, hash]);
+      if (!activeLink) fail(410, "PHONE_LINK_EXPIRED");
+      await client.query("UPDATE inventory_count_phone_links SET connected_at=now() WHERE id=$1 AND connected_at IS NULL", [link.id]);
+      return handler(client, count, user, req);
     });
     res.json(result);
+  }).catch(next);
+
+  app.get("/inventory/electronics/phone", usePhone(async (client, count) => {
+    const { rows: [location] } = await client.query("SELECT name FROM locations WHERE id=$1", [count.location_id]);
+    const { rows: entries } = await client.query(`SELECT asset_id,item_name,expected_zone_id,expected_zone_name,expected_storage,status
+      FROM inventory_count_entries WHERE count_id=$1
+      ORDER BY lower(expected_zone_name) NULLS LAST,lower(expected_storage),lower(item_name),asset_id`, [count.id]);
+    return {
+      locationName: location.name, checkedCount: entries.filter(entry => entry.status !== "UNACCOUNTED").length,
+      totalCount: entries.length, remaining: entries.filter(entry => ["UNACCOUNTED", "MISSING"].includes(entry.status)),
+    };
   }));
+
+  app.post("/inventory/electronics/phone/scan", usePhone((client, count, user, req) =>
+    recordCountQr(client, count.id, countQr(req.body), user.sub),
+  ));
 
   app.patch("/inventory/electronics/counts/:countId/entries/:assetId", auth, use(async (req, res) => {
     const countId = id.parse(req.params.countId);
@@ -530,6 +605,7 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       const { rows } = await client.query("SELECT 1 FROM inventory_count_entries WHERE count_id=$1 AND status='UNACCOUNTED' LIMIT 1", [count.id]);
       if (rows.length) fail(409, "UNACCOUNTED_ITEMS");
       await client.query("UPDATE inventory_counts SET completed_at=now(),completed_by=$2 WHERE id=$1", [count.id, req.user.sub]);
+      await client.query("DELETE FROM inventory_count_phone_links WHERE count_id=$1", [count.id]);
     });
     await audit(req, "inventory.count.close", "inventory_count", countId, null, null);
     res.status(204).end();
@@ -542,6 +618,7 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       void runPhotoQueue();
       try {
         await createDueInventoryCounts(db);
+        await db.query("DELETE FROM inventory_count_phone_links WHERE expires_at<=now()");
         if (telegramEnabled()) await sendCountReminders(db, sendTelegram);
       } catch (error) {
         console.error("Inventory count scheduler failed", error.code || error.name);
