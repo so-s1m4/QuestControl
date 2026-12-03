@@ -976,6 +976,58 @@ test("an overdue check does not block the monthly report and is recorded at its 
   } finally { await h.pg.close(); }
 });
 
+test("future standalone checks stay scheduled while the report can close before later windows open", async () => {
+  const h = await setup(async () => ({}));
+  try {
+    const { rows: [{ tomorrow }] } = await h.pg.query("SELECT ($1::date+1)::text AS tomorrow", [h.today]);
+    const monthStart = tomorrow.slice(0, 7) + "-01";
+    const intervalDate = addAuditMonths(h.today, 6);
+    const make = async fields => (await h.call("post", "/requirements", { body: {
+      locationId: location, instructions: "Inspect the equipment", expectedResult: "Test passed", ...fields,
+    } })).body;
+    const completeRule = await make({ title: "Completed work" });
+    const next = await make({ title: "Upcoming work window", scheduleKind: "FIXED", fixedDate: tomorrow,
+      fixedWindowStart: tomorrow, reminderOffsetsDays: [1] });
+    const later = await make({ title: "Unscheduled future work", scheduleKind: "FIXED", fixedDate: tomorrow,
+      fixedWindowStart: tomorrow, reminderOffsetsDays: [] });
+    const interval = await make({ title: "VR interval", scheduleKind: "INTERVAL", intervalMonths: 6,
+      lastCheckedOn: h.today, baselineEvidence: "Prior report attached" });
+    await scheduleComplianceChecks(h.db);
+    const { rows: [{ id: auditId }] } = await h.pg.query(
+      `INSERT INTO compliance_monthly_audits(location_id,month) VALUES($1,$2)
+       ON CONFLICT(location_id,month) DO UPDATE SET month=excluded.month RETURNING id`, [location, monthStart],
+    );
+    const { rows: [{ id: completed }] } = await h.pg.query(
+      `INSERT INTO compliance_checks(requirement_id,location_id,audit_id,occurrence_key,snapshot,assignee_id,opens_on,due_date,status,checked_on,completed_at)
+       VALUES($1,$2,$3,'completed-fixture',$4,$5,$6,$7,'COMPLETED',$6,now()) RETURNING id`,
+      [completeRule.id, location, auditId, completeRule, owner, h.today, tomorrow],
+    );
+    await h.pg.query(
+      "UPDATE compliance_checks SET status='COMPLETED',checked_on=$2,completed_at=now() WHERE requirement_id=$1",
+      [completeRule.id, h.today],
+    );
+    const { rows: [{ id: future }] } = await h.pg.query(
+      `INSERT INTO compliance_checks(requirement_id,location_id,occurrence_key,snapshot,assignee_id,opens_on,due_date)
+       VALUES($1,$2,'INTERVAL:'||$4,$3,$5,$4::date-7,$4::date) RETURNING id`, [interval.id, location, interval, intervalDate, owner],
+    );
+    const { body: current } = await h.call("get", "/checks");
+    assert.ok(!current.checks.some(check => check.id === future));
+    assert.equal(current.upcoming.find(item => item.checkId === future)?.dueDate, intervalDate);
+    const { body: upcomingMonth } = await h.call("get", "/checks", { query: { locationId: location, month: intervalDate.slice(0, 7) } });
+    assert.ok(upcomingMonth.checks.some(check => check.id === future));
+    const { body: reportMonth } = await h.call("get", "/checks", { query: { locationId: location, month: monthStart.slice(0, 7) } });
+    assert.equal(reportMonth.audit.reportCanFinalize, true);
+    const finalized = await h.call("post", "/audits/:id/finalize", { params: { id: auditId } });
+    assert.equal(finalized.statusCode, 202);
+    const { rows: [{ check_ids }] } = await h.pg.query("SELECT check_ids FROM compliance_audit_reports WHERE audit_id=$1", [auditId]);
+    assert.ok(check_ids.includes(completed));
+    const { rows: futureRows } = await h.pg.query("SELECT id,requirement_id,status FROM compliance_checks WHERE requirement_id=ANY($1)",
+      [[next.id, later.id, interval.id]]);
+    assert.equal(futureRows.length, 2);
+    assert.ok(futureRows.every(check => check.status === "OPEN" && !check_ids.includes(check.id)));
+  } finally { await h.pg.close(); }
+});
+
 test("closing a location audit freezes its zoned checks, saves PDF proof and delivers once to the selected linked administrator", async () => {
   const payloads = [], deliveries = [];
   const pdfOutput = Buffer.from("%PDF-1.7\nfixture");

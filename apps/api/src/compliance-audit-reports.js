@@ -35,13 +35,13 @@ export async function findAuditReportRecipient(db, userId, locationId) {
   )).rows[0] || null;
 }
 
-export async function auditChecks(db, audit) {
+export async function auditChecks(db, audit, today) {
   return (await db.query(
     `SELECT c.id,c.status,c.due_date::text AS "dueDate" FROM compliance_checks c
-     WHERE c.location_id=$1 AND (c.audit_id=$2 OR (c.audit_id IS NULL
-       AND c.due_date >= $3::date AND c.due_date < $3::date+interval '1 month'))
+     WHERE c.location_id=$1 AND c.due_date >= $2::date AND c.due_date < $2::date+interval '1 month'
+       AND (c.opens_on <= $3::date OR c.status='COMPLETED')
        AND c.status<>'SUPERSEDED' ORDER BY c.due_date,c.id`,
-    [audit.location_id, audit.id, audit.month],
+    [audit.location_id, audit.month, today],
   )).rows;
 }
 

@@ -55,7 +55,10 @@ type AuditReport = {
   error: string | null;
 };
 type MonthlyAudit = { id: string; month: string; report: AuditReport | null; reportCanFinalize: boolean };
-type UpcomingCheck = Zoned & { requirementId: string; title: string; dueDate: string | null; status: string; lastCheckedOn?: string | null };
+type UpcomingCheck = Zoned & {
+  requirementId: string; title: string; dueDate: string | null; opensOn?: string; checkId?: string;
+  status: string; lastCheckedOn?: string | null;
+};
 type ChecksResponse = {
   audit: MonthlyAudit | null;
   checks: Check[]; upcoming: UpcomingCheck[];
@@ -116,7 +119,7 @@ const errors: Record<string, string> = {
   AI_ROUTER_NOT_CONFIGURED: "AI Router пока не настроен.",
   AI_ROUTER_UNAVAILABLE: "AI Router временно недоступен. Повторите попытку.",
   MODEL_NOT_ALLOWED: "Выбранная модель больше недоступна. Обновите список моделей.",
-  AUDIT_CHECKS_INCOMPLETE: "За этот месяц ещё есть незавершённые проверки, срок которых не истёк.",
+  AUDIT_CHECKS_INCOMPLETE: "Завершите открытые проверки этого месяца, срок которых ещё не истёк.",
   AUDIT_EMPTY: "В этом месяце нет проверок для итогового отчёта.",
   INVALID_REPORT_RECIPIENT: "Выберите владельца или администратора с доступом к этой локации.",
   REPORT_BUSY: "Отчёт уже обрабатывается. Статус обновится автоматически.",
@@ -407,6 +410,17 @@ export class ComplianceComponent {
 
   changeLocation(locationId: string) {
     this.scope.select(locationId);
+  }
+
+  openUpcoming(item: UpcomingCheck) {
+    if (!item.checkId || !item.dueDate) return;
+    this.month = item.dueDate.slice(0, 7);
+    this.focusedCheck = item.checkId;
+    this.changeScope();
+    void this.router.navigate([], {
+      relativeTo: this.route, queryParams: { month: this.month, check: item.checkId },
+      queryParamsHandling: "merge", replaceUrl: true,
+    });
   }
 
   changeZone(zoneId: string) {

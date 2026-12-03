@@ -77,7 +77,7 @@
               <button type="button" class="secondary" (click)="downloadAuditReport(period)">Скачать PDF</button>
             }
           } @else if (!period.reportCanFinalize) {
-            <p class="meta">Для отчёта должны быть завершены проверки этого месяца, срок которых ещё не истёк.</p>
+            <p class="meta">Для отчёта должны быть завершены открытые проверки этого месяца, срок которых ещё не истёк.</p>
           } @else {
             <p class="meta">Завершение закроет аудит. Система сформирует PDF с доказательствами и отправит его выбранному получателю в Telegram.</p>
           }
@@ -121,9 +121,13 @@
         @if (upcoming().length) {
           <h3>Отдельные сроки</h3>
           <ul class="summary">
-            @for (item of upcoming(); track item.requirementId) {
+            @for (item of upcoming(); track item.checkId ?? item.requirementId + ':' + (item.dueDate ?? item.status)) {
               <li>
-                <b>{{ item.title }}</b> <span>{{ zoneName(item) }} · {{ item.dueDate || '—' }} · {{ label(item.status) }}</span>
+                @if (item.checkId) {
+                  <button type="button" class="text-button" (click)="openUpcoming(item)">{{ item.title }}</button>
+                } @else { <b>{{ item.title }}</b> }
+                <span>{{ zoneName(item) }} · {{ item.dueDate || '—' }} · {{ label(item.status) }}</span>
+                @if (item.opensOn) { <span class="meta">Можно выполнить с {{ item.opensOn }}</span> }
                 @if (item.lastCheckedOn) { <span class="meta">Последняя проверка · {{ item.lastCheckedOn }}</span> }
               </li>
             }

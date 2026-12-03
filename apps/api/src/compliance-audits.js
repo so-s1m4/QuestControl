@@ -296,8 +296,7 @@ const checkActive = "(c.status NOT IN ('COMPLETED','SUPERSEDED'))";
 const visibleAuditChecks = `c.location_id=$1 AND (NOT $4::boolean OR c.assignee_id=$5)
   AND (c.status<>'SUPERSEDED' OR NOT EXISTS(SELECT 1 FROM compliance_requirements r
     WHERE r.id=c.requirement_id AND r.removed_at IS NOT NULL))
-  AND ((c.due_date >= $2 AND c.due_date < $3) OR ($6::boolean AND c.due_date<$2 AND ${checkActive})
-    OR ($6::boolean AND c.audit_id IS NULL AND ${checkActive}))`;
+  AND ((c.due_date >= $2 AND c.due_date < $3) OR ($6::boolean AND c.due_date<$2 AND ${checkActive}))`;
 const auditCheckOrder = "c.due_date,c.snapshot->>'title',c.id";
 
 function auditCheckScope(locationId, requestedMonth, today, user) {
@@ -1618,19 +1617,25 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       completedLate: check.checkedOn !== null && check.checkedOn > check.dueDate,
     }));
     const next = currentMonth ? (await db.query(
-      `SELECT r.*, ${standalonePointer} FROM compliance_requirements r JOIN locations l ON l.id=r.location_id
+      `SELECT r.*, ${standalonePointer},
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('checkId',c.id,'dueDate',c.due_date,'opensOn',c.opens_on) ORDER BY c.due_date,c.id)
+           FROM compliance_checks c WHERE c.requirement_id=r.id AND c.audit_id IS NULL AND ${checkActive}
+             AND c.due_date >= $4::date AND (NOT $2::boolean OR c.assignee_id=$3)), '[]') AS future_checks
+       FROM compliance_requirements r JOIN locations l ON l.id=r.location_id
        WHERE r.location_id=$1 AND r.status='ACTIVE'
        AND r.configuration->>'scheduleKind'<>'MONTHLY'
        AND (NOT $2::boolean OR COALESCE((r.configuration->>'assigneeId')::uuid,r.created_by)=$3)`,
-      [input.locationId, restrictToUser, req.user.sub],
+      [input.locationId, restrictToUser, req.user.sub, params[2]],
     )).rows : [];
-    const upcoming = next.filter(row => !row.has_open || row.configuration.scheduleKind === "WEEKLY").flatMap(row => {
-      const dates = getStandaloneDates(row);
+    const upcoming = next.flatMap(row => {
       const summary = {
         requirementId: row.id, title: row.configuration.title, lastCheckedOn: row.configuration.lastCheckedOn ?? null,
         zoneId: row.configuration.zoneId ?? null, zoneName: row.configuration.zoneName ?? null,
       };
-      if (dates) return [{ ...summary, dueDate: dates.dueDate, status: "UPCOMING" }];
+      const futureChecks = row.future_checks.map(check => ({ ...summary, ...check, status: "UPCOMING" }));
+      if (row.has_open && row.configuration.scheduleKind !== "WEEKLY") return futureChecks;
+      const dates = getStandaloneDates(row);
+      if (dates) return [...futureChecks, { ...summary, dueDate: dates.dueDate, opensOn: dates.opensOn, status: "UPCOMING" }];
       if (row.configuration.scheduleKind === "INTERVAL" && !row.configuration.lastCheckedOn) {
         return [{ ...summary, dueDate: null, status: "BASELINE_REQUIRED" }];
       }
@@ -1662,7 +1667,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
   }));
 
   async function auditReportReadiness(client, monthlyAudit, today) {
-    const checks = await auditChecks(client, monthlyAudit);
+    const checks = await auditChecks(client, monthlyAudit, today);
     const incomplete = checks.filter(check => check.status !== "COMPLETED");
     const overdueDueDates = Object.fromEntries(incomplete.filter(check => check.dueDate < today)
       .map(check => [check.id, check.dueDate]));
@@ -1674,11 +1679,12 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
        AND r.status='ACTIVE' AND r.configuration->>'scheduleKind'<>'MONTHLY'`, [monthlyAudit.location_id],
     )).rows;
     const nextMonth = addAuditMonths(monthlyAudit.month, 1);
-    const scheduledLater = upcoming.filter(row => !row.has_open || row.configuration.scheduleKind === "WEEKLY").some(row => {
-      const due = getStandaloneDates(row)?.dueDate;
-      return due && due >= today && due >= monthlyAudit.month && due < nextMonth;
+    const awaitingSchedule = upcoming.filter(row => !row.has_open || row.configuration.scheduleKind === "WEEKLY").some(row => {
+      const dates = getStandaloneDates(row);
+      return dates && dates.opensOn <= today && dates.dueDate >= today
+        && dates.dueDate >= monthlyAudit.month && dates.dueDate < nextMonth;
     });
-    return { ready: !scheduledLater, checks, overdueDueDates };
+    return { ready: !awaitingSchedule, checks, overdueDueDates };
   }
 
   async function requireMonthlyAudit(req) {
