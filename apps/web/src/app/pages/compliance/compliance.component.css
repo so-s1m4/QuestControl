@@ -246,6 +246,7 @@ fieldset .checkbox { align-items: center; }
 .requirement-editor-header .feedback { margin: 8px 0 0; overflow-wrap: anywhere; }
 .compliance button.close-editor { min-width: 44px; min-height: 44px; font-size: 22px; line-height: 1; }
 .requirement-editor-fields { padding: 16px; overflow: auto; overscroll-behavior: contain; }
+.requirement-update-note { margin: 0; line-height: 1.45; }
 .requirement-editor-actions { justify-content: flex-end; border-top: 1px solid var(--line); }
 .requirement-editor-actions button { min-height: 44px; }
 .requirement-editor-actions .danger-outline { margin-inline-end: auto; }

@@ -150,15 +150,24 @@ function laterDate(first, second) {
   return first > second ? first : second;
 }
 
+function monthlyPeriod(start, config) {
+  return { auditMonth: start, opensOn: start, dueDate: addAuditMonths(start, 0, config.monthlyDueDay) };
+}
+
+function weeklyPeriod(week, config, activatedOn) {
+  const dueDate = addDays(week, (config.weeklyDueDay ?? 5) - 1);
+  const opens = laterDate(week, activatedOn);
+  const opensOn = opens < dueDate ? opens : dueDate;
+  const firstReminder = addDays(dueDate, -Math.max(0, ...config.reminderOffsetsDays));
+  return { week, dueDate, opensOn, scheduleFrom: firstReminder < opensOn ? firstReminder : opensOn };
+}
+
 function getWeeklyDates(config, activatedOn, lastWeek) {
   const dueDay = (config.weeklyDueDay ?? 5) - 1;
   const activationDay = (utc(activatedOn).getUTCDay() + 6) % 7;
   const firstWeek = addDays(activatedOn, -activationDay + (dueDay < activationDay ? 7 : 0));
   const week = lastWeek ? laterDate(firstWeek, addDays(lastWeek, 7)) : firstWeek;
-  const dueDate = addDays(week, dueDay);
-  const opensOn = laterDate(week, activatedOn);
-  const firstReminder = addDays(dueDate, -Math.max(0, ...config.reminderOffsetsDays));
-  return { week, dueDate, opensOn, scheduleFrom: firstReminder < opensOn ? firstReminder : opensOn };
+  return weeklyPeriod(week, config, activatedOn);
 }
 
 function getStandaloneDates({ configuration: config, last_fixed: latestFixedDate, activated_on: activatedOn, last_week: lastWeek }) {
@@ -170,9 +179,9 @@ function getStandaloneDates({ configuration: config, last_fixed: latestFixedDate
     return { dueDate, opensOn, scheduleFrom: opensOn };
   }
   if (config.scheduleKind !== "FIXED" || !config.fixedDate) return null;
-  if (latestFixedDate && !config.intervalMonths) return null;
+  if (latestFixedDate && !config.intervalMonths && config.fixedDate <= latestFixedDate) return null;
   let months = 0;
-  if (latestFixedDate) {
+  if (latestFixedDate && config.intervalMonths) {
     const base = utc(config.fixedDate);
     const latest = utc(latestFixedDate);
     const elapsed = (latest.getUTCFullYear() - base.getUTCFullYear()) * 12 + latest.getUTCMonth() - base.getUTCMonth();
@@ -294,6 +303,106 @@ const standalonePointer = `
 
 const lockScheduler = client => client.query("SELECT pg_advisory_xact_lock(hashtext('questcontrol-compliance-scheduler'))");
 
+async function monthlyAuditId(client, locationId, monthStart) {
+  return (await client.query(
+    `INSERT INTO compliance_monthly_audits(location_id,month) VALUES($1,$2)
+     ON CONFLICT(location_id,month) DO UPDATE SET month=excluded.month
+     WHERE NOT EXISTS (SELECT 1 FROM compliance_audit_reports r WHERE r.audit_id=compliance_monthly_audits.id)
+     RETURNING id`, [locationId, monthStart],
+  )).rows[0]?.id ?? null;
+}
+
+function occurrenceKey(config, period) {
+  return `${config.scheduleKind}:${period.auditMonth ?? period.week ?? period.dueDate}`;
+}
+
+function datePolicy(config) {
+  switch (config.scheduleKind) {
+    case "MONTHLY": return ["MONTHLY", config.monthlyDueDay];
+    case "WEEKLY": return ["WEEKLY", config.weeklyDueDay ?? 5];
+    case "INTERVAL":
+      return ["INTERVAL", config.lastCheckedOn ?? null, config.intervalMonths, Math.max(0, ...(config.reminderOffsetsDays ?? []))];
+    case "FIXED":
+      return ["FIXED", config.fixedDate, config.fixedWindowStart ?? null, config.intervalMonths ?? null,
+        Math.max(0, ...(config.reminderOffsetsDays ?? []))];
+  }
+}
+
+async function writeCheckDates(client, check, period, auditId, key) {
+  if (check.opens_on === period.opensOn && check.due_date === period.dueDate
+    && check.audit_id === auditId && check.occurrence_key === key) return false;
+  await client.query(
+    "UPDATE compliance_checks SET opens_on=$2,due_date=$3,audit_id=$4,occurrence_key=$5 WHERE id=$1",
+    [check.id, period.opensOn, period.dueDate, auditId, key],
+  );
+  return true;
+}
+
+export async function rescheduleOpenAuditChecks(client, requirement, previousConfig, today) {
+  const config = requirement.configuration;
+  const { rows: checks } = await client.query(
+    `SELECT c.id,c.audit_id,c.occurrence_key,c.snapshot,c.opens_on::text,c.due_date::text,a.month::text AS audit_month
+     FROM compliance_checks c LEFT JOIN compliance_monthly_audits a ON a.id=c.audit_id
+     WHERE c.requirement_id=$1 AND ${checkActive}
+     ORDER BY (c.opens_on<=$2::date) DESC,CASE WHEN c.opens_on<=$2::date THEN c.due_date END DESC,c.due_date,c.id
+     FOR UPDATE OF c`, [requirement.id, today],
+  );
+  const policy = JSON.stringify(datePolicy(config));
+  if (!checks.length || (policy === JSON.stringify(datePolicy(previousConfig))
+    && checks.every(check => policy === JSON.stringify(datePolicy(check.snapshot))))) return [];
+
+  const recurringCalendar = ["MONTHLY", "WEEKLY"].includes(config.scheduleKind);
+  const sameCalendar = recurringCalendar && checks.every(check => check.occurrence_key.startsWith(`${config.scheduleKind}:`));
+  if (sameCalendar) {
+    const changed = [];
+    for (const check of checks) {
+      const period = config.scheduleKind === "MONTHLY" ? monthlyPeriod(check.audit_month ?? check.occurrence_key.slice(8), config)
+        : weeklyPeriod(check.occurrence_key.slice(7), config, check.opens_on);
+      if (await writeCheckDates(client, check, period, check.audit_id, check.occurrence_key)) changed.push(check.id);
+    }
+    return changed;
+  }
+
+  const { rows: [schedule] } = await client.query(
+    `SELECT r.configuration, ${standalonePointer} FROM compliance_requirements r JOIN locations l ON l.id=r.location_id WHERE r.id=$1`,
+    [requirement.id],
+  );
+  let auditId = null;
+  let period;
+  if (config.scheduleKind === "MONTHLY") {
+    const thisMonth = today.slice(0, 7) + "-01";
+    let start = schedule.last_month ? laterDate(thisMonth, addAuditMonths(schedule.last_month, 1)) : thisMonth;
+    do {
+      period = monthlyPeriod(start, config);
+      auditId = await monthlyAuditId(client, requirement.location_id, start);
+      if (!auditId) start = addAuditMonths(start, 1);
+    } while (!auditId);
+  } else {
+    period = getStandaloneDates(schedule);
+  }
+  // An initial interval check can be set up manually to obtain the first baseline proof.
+  if (!period && config.scheduleKind === "INTERVAL" && previousConfig.scheduleKind === "INTERVAL"
+    && !previousConfig.lastCheckedOn && !config.lastCheckedOn) return [];
+
+  const key = period && occurrenceKey(config, period);
+  const existing = key && (await client.query(
+    "SELECT id,status FROM compliance_checks WHERE requirement_id=$1 AND occurrence_key=$2",
+    [requirement.id, key],
+  )).rows[0];
+  const current = period && existing?.status !== "COMPLETED"
+    ? checks.find(check => check.occurrence_key === key) ?? checks[0] : null;
+  const superseded = checks.filter(check => check.id !== current?.id).map(check => check.id);
+  if (superseded.length) {
+    await client.query("UPDATE compliance_checks SET status='SUPERSEDED' WHERE id=ANY($1::uuid[])", [superseded]);
+  }
+  if (!current) return superseded;
+  if (existing?.status === "SUPERSEDED") {
+    await client.query("UPDATE compliance_checks SET occurrence_key='SUPERSEDED:'||id::text WHERE id=$1", [existing.id]);
+  }
+  const changed = await writeCheckDates(client, current, period, auditId, key);
+  return changed ? [...superseded, current.id] : superseded;
+}
+
 export async function scheduleComplianceChecks(db) {
   await transaction(db, async client => {
     await lockScheduler(client);
@@ -311,7 +420,7 @@ export async function scheduleComplianceChecks(db) {
         const firstMonth = requirement.last_month ? laterDate(addAuditMonths(requirement.last_month, 1), activationMonth) : activationMonth;
         for (let start = firstMonth;
           start <= current; start = addAuditMonths(start, 1)) {
-          periods.push({ auditMonth: start, opensOn: start, dueDate: addAuditMonths(start, 0, config.monthlyDueDay) });
+          periods.push(monthlyPeriod(start, config));
         }
       } else if (config.scheduleKind === "WEEKLY") {
         let period = getStandaloneDates(requirement);
@@ -325,19 +434,12 @@ export async function scheduleComplianceChecks(db) {
       }
 
       for (const period of periods) {
-        const auditId = period.auditMonth ? (await client.query(
-          `INSERT INTO compliance_monthly_audits(location_id,month) VALUES($1,$2)
-           ON CONFLICT(location_id,month) DO UPDATE SET month=excluded.month
-           WHERE NOT EXISTS (SELECT 1 FROM compliance_audit_reports r WHERE r.audit_id=compliance_monthly_audits.id)
-           RETURNING id`,
-          [requirement.location_id, period.auditMonth],
-        )).rows[0]?.id : null;
+        const auditId = period.auditMonth ? await monthlyAuditId(client, requirement.location_id, period.auditMonth) : null;
         if (period.auditMonth && !auditId) continue;
-        const occurrenceKey = `${config.scheduleKind}:${period.auditMonth ?? period.week ?? period.dueDate}`;
         await client.query(
           `INSERT INTO compliance_checks(requirement_id,location_id,audit_id,occurrence_key,snapshot,assignee_id,opens_on,due_date)
            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(requirement_id,occurrence_key) DO NOTHING`,
-          [requirement.id, requirement.location_id, auditId, occurrenceKey, serializedRequirement(requirement),
+          [requirement.id, requirement.location_id, auditId, occurrenceKey(config, period), serializedRequirement(requirement),
             config.assigneeId ?? requirement.created_by, period.opensOn, period.dueDate],
         );
       }
@@ -391,7 +493,7 @@ async function queueNotifications(db) {
        ) AS choice
      )
      INSERT INTO compliance_notifications(check_id,recipient_id,event_key,message)
-     SELECT id,recipient_id,id||':'||event,
+     SELECT id,recipient_id,id||':'||event||COALESCE(':'||(snapshot->>'reminderRevision'),''),
        message_type||' · '||name||' · '||(snapshot->>'title')||' · '||to_char(local_due,'DD.MM.YYYY HH24:MI')
      FROM due_events ON CONFLICT(recipient_id,event_key) DO NOTHING`,
   );
@@ -470,6 +572,8 @@ async function claimPhoto(db) {
      WHERE e.id=(SELECT photo.id FROM compliance_evidence photo
        JOIN compliance_submissions s ON s.id=photo.submission_id JOIN compliance_checks c ON c.id=s.check_id
        WHERE photo.type='PHOTO' AND photo.verdict IS NULL AND photo.next_attempt_at<=now() AND c.status='PENDING_AI'
+        AND s.id=(SELECT latest.id FROM compliance_submissions latest WHERE latest.check_id=c.id
+          ORDER BY latest.submitted_at DESC,latest.id DESC LIMIT 1)
        ORDER BY photo.next_attempt_at FOR UPDATE OF photo SKIP LOCKED LIMIT 1)
      RETURNING e.*`,
     [claim],
@@ -493,8 +597,10 @@ async function evaluateEvidence(db, runAi) {
     await transaction(db, async client => {
       await client.query("SELECT id FROM compliance_requirements WHERE id=$1 FOR UPDATE", [check.requirement_id]);
       const pendingCheck = (await client.query(
-        "SELECT id FROM compliance_checks WHERE id=$1 AND status='PENDING_AI' FOR UPDATE",
-        [check.id],
+        `SELECT c.id FROM compliance_checks c WHERE c.id=$1 AND c.status='PENDING_AI' AND $2=(
+           SELECT s.id FROM compliance_submissions s WHERE s.check_id=c.id ORDER BY s.submitted_at DESC,s.id DESC LIMIT 1
+         ) FOR UPDATE`,
+        [check.id, job.submission_id],
       )).rows[0];
       if (!pendingCheck) return;
       const updated = await client.query(
@@ -885,6 +991,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
     if (!target) throw new AuditError(404, "REQUIREMENT_NOT_FOUND");
     const today = await requireLocation(req, target.location_id);
     const row = await transaction(db, async client => {
+      await lockScheduler(client);
       const before = (await client.query("SELECT * FROM compliance_requirements WHERE id=$1 AND removed_at IS NULL FOR UPDATE", [requirementId])).rows[0];
       if (!before) throw new AuditError(404, "REQUIREMENT_NOT_FOUND");
       const status = input.status ?? before.status;
@@ -893,36 +1000,66 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
         if (version.active_version_id !== version.id) throw new AuditError(409, "DOCUMENT_VERSION_NOT_ACTIVE");
       }
       const config = await configForRequest(client, { ...before.configuration, ...input }, status, before.location_id, today, before.configuration);
+      const { rows: [updated] } = await client.query(
+        `UPDATE compliance_requirements SET configuration=$2,status=$3,updated_at=now(),
+         activated_at=CASE WHEN $3='ACTIVE' AND (status<>'ACTIVE' OR
+           (configuration->>'scheduleKind') IS DISTINCT FROM ($2::jsonb->>'scheduleKind'))
+           THEN now() ELSE activated_at END WHERE id=$1 RETURNING *`,
+        [requirementId, config, status],
+      );
       if (status !== "ACTIVE") {
         await client.query(
           "UPDATE compliance_checks SET status='SUPERSEDED' WHERE requirement_id=$1 AND status<>'COMPLETED'", [requirementId],
         );
-      } else {
-        const reminderKeys = ["zoneId", "zoneName", "assigneeId", "reminderTime", "reminderOffsetsDays", "repeatHours", "escalationUserId", "escalateAfterDays"];
-        const changed = reminderKeys.filter(key => JSON.stringify(config[key]) !== JSON.stringify(before.configuration[key]));
-        if (changed.length) {
-          const settings = Object.fromEntries(changed.map(key => [key, config[key] ?? null]));
-          const assignee = config.assigneeId ?? before.created_by;
-          await client.query(
-            `UPDATE compliance_checks c SET assignee_id=$2,snapshot=c.snapshot||$3::jsonb
-              WHERE c.requirement_id=$1 AND ${checkActive}`,
-            [requirementId, assignee, settings],
-          );
-          await client.query(
-            `DELETE FROM compliance_notifications n USING compliance_checks c
-              WHERE n.check_id=c.id AND c.requirement_id=$1 AND ${checkActive} AND n.sent_at IS NULL
-              AND n.recipient_id IS DISTINCT FROM c.assignee_id AND n.recipient_id IS DISTINCT FROM $2::uuid`,
-            [requirementId, config.escalationUserId ?? null],
-          );
-        }
+        return updated;
       }
-      return (await client.query(
-        `UPDATE compliance_requirements SET configuration=$2,status=$3,updated_at=now(),
-         activated_at=CASE WHEN $3='ACTIVE' AND (status<>'ACTIVE' OR
-           ((configuration->>'scheduleKind'='WEEKLY') IS DISTINCT FROM ($2::jsonb->>'scheduleKind'='WEEKLY')))
-           THEN now() ELSE activated_at END WHERE id=$1 RETURNING *`,
-        [requirementId, config, status],
-      )).rows[0];
+
+      const changed = key => JSON.stringify(config[key] ?? null) !== JSON.stringify(before.configuration[key] ?? null);
+      const proofKeys = ["instructions", "expectedResult", "photoCriteria", "requiresReview", "evidenceTypes", "expectedQrCode", "expectedAssetId"];
+      const remindersChanged = ["reminderTime", "reminderOffsetsDays", "repeatHours", "escalateAfterDays"].some(changed);
+      const rescheduled = await rescheduleOpenAuditChecks(client, updated, before.configuration, today);
+      const { rows: reopened } = await client.query(
+        `UPDATE compliance_checks c SET status='REWORK' WHERE c.requirement_id=$1
+         AND c.status IN ('PENDING_AI','UNDER_REVIEW') AND (
+           EXISTS(SELECT 1 FROM unnest($2::text[]) AS fields(key)
+             WHERE NULLIF(c.snapshot->fields.key,'null') IS DISTINCT FROM NULLIF($3::jsonb->fields.key,'null'))
+           OR (c.id=ANY($4::uuid[]) AND c.opens_on>
+             (SELECT s.checked_on FROM compliance_submissions s WHERE s.check_id=c.id ORDER BY s.submitted_at DESC,s.id DESC LIMIT 1)))
+         RETURNING c.id`,
+        [requirementId, proofKeys, config, rescheduled],
+      );
+      if (reopened.length) {
+        await client.query(
+          `UPDATE compliance_submissions s SET review_comment=$2 FROM (
+             SELECT DISTINCT ON (check_id) id FROM compliance_submissions WHERE check_id=ANY($1::uuid[])
+             ORDER BY check_id,submitted_at DESC,id DESC
+           ) latest WHERE s.id=latest.id`,
+          [reopened.map(check => check.id), "Требование изменилось. Отправьте доказательства по актуальным условиям."],
+        );
+      }
+
+      await client.query(
+        `DELETE FROM compliance_capture_evidence e USING compliance_capture_sessions s,compliance_checks c
+         WHERE e.session_id=s.id AND s.check_id=c.id AND c.requirement_id=$1 AND ${checkActive}
+           AND (NOT (e.type=ANY($2::text[])) OR (e.type='QR' AND (
+             c.snapshot->>'expectedQrCode' IS DISTINCT FROM $3::text OR c.snapshot->>'expectedAssetId' IS DISTINCT FROM $4::text)))`,
+        [requirementId, config.evidenceTypes, config.expectedQrCode ?? null, config.expectedAssetId ?? null],
+      );
+      await client.query(
+        `UPDATE compliance_checks c SET assignee_id=$2,snapshot=$3::jsonb ||
+           jsonb_strip_nulls(jsonb_build_object('reminderRevision',
+             CASE WHEN $4::boolean OR c.id=ANY($5::uuid[]) THEN $6::text ELSE c.snapshot->>'reminderRevision' END))
+         WHERE c.requirement_id=$1 AND ${checkActive}`,
+        [requirementId, config.assigneeId ?? updated.created_by, serializedRequirement(updated), remindersChanged, rescheduled, randomUUID()],
+      );
+      await client.query(
+        `DELETE FROM compliance_notifications n USING compliance_checks c
+         WHERE n.check_id=c.id AND c.requirement_id=$1 AND n.sent_at IS NULL
+           AND (c.id=ANY($2::uuid[]) OR (${checkActive} AND ($3::boolean OR
+             (n.recipient_id IS DISTINCT FROM c.assignee_id AND n.recipient_id IS DISTINCT FROM $4::uuid))))`,
+        [requirementId, rescheduled, remindersChanged || changed("title"), config.escalationUserId ?? null],
+      );
+      return updated;
     });
     await audit(req, "compliance.requirement.update", "compliance_requirement", row.id, null, { locationId: row.location_id, status: row.status });
     res.json(serializedRequirement(row));
@@ -1378,7 +1515,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
          'submittedBy',s.submitted_by,'reviewedAt',s.reviewed_at,'reviewerId',s.reviewer_id,'reviewComment',s.review_comment,
          'evidence',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.type,'value',e.value,'filename',e.filename,
            'mimeType',e.mime_type,'verdict',e.verdict,'explanation',e.explanation) ORDER BY e.id)
-           FROM compliance_evidence e WHERE e.submission_id=s.id),'[]')) ORDER BY s.submitted_at DESC)
+           FROM compliance_evidence e WHERE e.submission_id=s.id),'[]')) ORDER BY s.submitted_at DESC,s.id DESC)
          FROM compliance_submissions s WHERE s.check_id=c.id),'[]') AS submissions
        FROM compliance_checks c WHERE ${visibleAuditChecks}
        ORDER BY ${auditCheckOrder}`,
@@ -1538,6 +1675,9 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
         throw new AuditError(400, "CHECK_DATE_OUTSIDE_WINDOW");
       }
       const provided = new Set(input.evidence.map(evidence => evidence.type));
+      if ([...provided].some(type => !check.snapshot.evidenceTypes.includes(type))) {
+        throw new AuditError(409, "CHECK_EVIDENCE_CHANGED");
+      }
       if (check.snapshot.evidenceTypes.some(type => !provided.has(type))) throw new AuditError(400, "REQUIRED_EVIDENCE_MISSING");
       const captureIds = input.evidence.flatMap(item => item.captureEvidenceId ? [item.captureEvidenceId] : []);
       const captures = captureIds.length ? (await client.query(
@@ -1593,7 +1733,7 @@ export function registerComplianceAudits(app, { db, auth, locationAllowed, audit
       const check = await lockCheck(client, checkId);
       if (check.status !== "UNDER_REVIEW") throw new AuditError(409, "CHECK_NOT_AWAITING_REVIEW");
       const submission = (await client.query(
-        "SELECT id,checked_on::text AS checked_on FROM compliance_submissions WHERE check_id=$1 ORDER BY submitted_at DESC LIMIT 1",
+        "SELECT id,checked_on::text AS checked_on FROM compliance_submissions WHERE check_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1",
         [checkId],
       )).rows[0];
       await client.query(

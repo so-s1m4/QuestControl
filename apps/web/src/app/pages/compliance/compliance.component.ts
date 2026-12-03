@@ -4,7 +4,7 @@ import { afterRenderEffect, Component, computed, DestroyRef, ElementRef, effect,
 import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { FormsModule } from "@angular/forms";
 import { ActivatedRoute, Router } from "@angular/router";
-import { firstValueFrom } from "rxjs";
+import { firstValueFrom, timeout } from "rxjs";
 import { QrScannerComponent } from "../../shared/qr-scanner.component";
 import { LocationScopeService } from "../../core/location-scope.service";
 import { AuditCapturePanelComponent, type CaptureItem } from "./audit-capture-panel.component";
@@ -33,7 +33,7 @@ type Requirement = Zoned & {
   escalateAfterDays: number; status: RequirementStatus;
 };
 type SubmittedEvidence = { id: string; type: EvidenceType; filename?: string; value?: string; verdict?: string | null; explanation?: string | null };
-type Submission = { id: string; checkedOn: string; submittedAt: string; evidence: SubmittedEvidence[] };
+type Submission = { id: string; checkedOn: string; submittedAt: string; reviewComment?: string | null; evidence: SubmittedEvidence[] };
 type Check = {
   id: string; requirementId: string; assigneeId: string | null; status: string; dueDate: string;
   opensOn: string; checkedOn: string | null; overdue: boolean; completedLate: boolean;
@@ -59,6 +59,7 @@ type VersionChanges = {
   modified: { before: Requirement; after: Requirement }[];
 };
 type EvidenceDraft = { type: EvidenceType; value?: string; file?: File };
+type CheckDraft = { checkedOn: string; evidence: EvidenceDraft[]; reviewComment: string; qrTarget: string | null };
 type AiOperation = "creation" | "photo";
 type AiModelSelection = Record<AiOperation, string | null>;
 type AiSettings = {
@@ -91,8 +92,10 @@ const errors: Record<string, string> = {
   INVALID_FILE_SIZE: "Размер вложений превышает лимит.",
   EVIDENCE_FILES_TOO_LARGE: "Общий размер вложений должен быть до 6 МБ.",
   CAPTURE_EVIDENCE_CHANGED: "Вложения с телефона изменились. Проверьте их и отправьте доказательства снова.",
+  CHECK_EVIDENCE_CHANGED: "Требования к доказательствам изменились. Проверьте обновлённый список и отправьте их снова.",
   REQUIRED_EVIDENCE_MISSING: "Добавьте все обязательные доказательства.",
   QR_MISMATCH: "QR-код не соответствует устройству из задания.",
+  QR_ASSET_MISMATCH: "QR-код не соответствует устройству из задания.",
   EVIDENCE_FILE_REQUIRED: "Приложите запрошенный файл или фотографию.",
   REQUIREMENT_NOT_FOUND: "Требование уже удалено или недоступно. Обновите список.",
   DOCUMENT_EXTRACTION_FAILED: "Не удалось прочитать документ. Проверьте, открывается ли файл.",
@@ -161,6 +164,7 @@ export class ComplianceComponent {
   private readonly user = this.sessionUser();
   readonly userId = this.user?.sub || "";
   private request = 0;
+  private refreshingChecks = false;
   readonly locations = this.scope.locations;
   readonly zones = signal<Zone[]>([]);
   readonly zonesError = signal("");
@@ -186,7 +190,7 @@ export class ComplianceComponent {
   readonly latestPhotos = computed(() => this.selected()?.submissions[0]?.evidence.filter(item => item.type === "PHOTO") ?? []);
   readonly latestPhotosNeedWork = computed(() => this.latestPhotos().some(item => item.verdict === "REWORK" || item.verdict === "NONCOMPLIANT"));
   private readonly capturedEvidence = signal<{ checkId: string; items: CaptureItem[] } | null>(null);
-  private readonly checkDrafts = new Map<string, { checkedOn: string; evidence: EvidenceDraft[]; reviewComment: string }>();
+  private readonly checkDrafts = new Map<string, CheckDraft>();
   private phoneSelection = 0;
   readonly edited = signal<Requirement | null>(null);
   readonly deletionTarget = signal<Requirement | null>(null);
@@ -253,12 +257,15 @@ export class ComplianceComponent {
     });
     const poll = setInterval(() => {
       if (this.loading() || this.busy() || document.hidden) return;
-      const pending = this.audit().checks.some(check => check.status === "PENDING_AI")
-        || this.documents().some(doc => doc.versions.some(version => ["QUEUED", "PROCESSING"].includes(version.extractionStatus)));
+      const documentsPending = this.documents().some(doc => doc.versions.some(version => ["QUEUED", "PROCESSING"].includes(version.extractionStatus)));
+      const photoPending = this.audit().checks.some(check => check.status === "PENDING_AI");
       const report = this.audit().audit?.report;
       const reportPending = report && (["QUEUED", "RENDERING"].includes(report.status)
         || (report.status === "READY" && report.telegramStatus === "PENDING"));
-      if (pending || reportPending) void this.reload();
+      const selected = this.selected();
+      const openSelected = this.tab === "checks" && selected && !["COMPLETED", "SUPERSEDED"].includes(selected.status);
+      if (documentsPending || reportPending) void this.reload();
+      else if (photoPending || openSelected) void this.refreshChecks();
     }, 10_000);
     inject(DestroyRef).onDestroy(() => clearInterval(poll));
   }
@@ -286,23 +293,51 @@ export class ComplianceComponent {
         this.manager ? firstValueFrom(this.http.get<{ assignees: Assignee[] }>(api + "/assignees", { params })) : null,
       ]);
       if (currentRequest !== this.request) return;
-      const previousAudit = this.audit().audit;
-      this.audit.set(audit);
       this.documents.set(documents?.documents || []);
       this.requirements.set(requirements?.requirements || []);
       this.assignees.set(assignees?.assignees || []);
-      if (this.manager) this.restoreReportRecipient(previousAudit, audit.audit);
-      const selectedId = this.selected()?.id || this.focusedCheck;
-      const selected = audit.checks.find(check => check.id === selectedId && this.matchesZone(check.requirement));
-      if (this.selected() && selected) this.selected.set(selected);
-      else if (selected) this.openCheck(selected);
-      else if (this.selected()) this.selected.set(null);
-      this.focusedCheck = null;
+      this.applyAudit(audit);
     } catch (error) {
       if (currentRequest === this.request) this.report(error);
     } finally {
       if (currentRequest === this.request) this.loading.set(false);
     }
+  }
+
+  private async refreshChecks() {
+    if (this.refreshingChecks || !this.locationId || !this.month) return;
+    const request = this.request;
+    const params = { locationId: this.locationId, month: this.month };
+    this.refreshingChecks = true;
+    try {
+      const audit = await firstValueFrom(this.http.get<ChecksResponse>(api + "/checks", { params }).pipe(timeout(8000)));
+      if (request === this.request && !this.busy() && params.locationId === this.locationId && params.month === this.month) {
+        this.applyAudit(audit);
+      }
+    } catch { /* The next refresh retries without interrupting the open form. */ }
+    finally { this.refreshingChecks = false; }
+  }
+
+  private applyAudit(audit: ChecksResponse) {
+    const previousAudit = this.audit().audit;
+    this.audit.set(audit);
+    if (this.manager) this.restoreReportRecipient(previousAudit, audit.audit);
+    const current = this.selected();
+    const selectedId = current?.id || this.focusedCheck;
+    const updated = audit.checks.find(check => check.id === selectedId && this.matchesZone(check.requirement));
+    if (current && updated) {
+      this.evidence = this.reconcileEvidence(updated, this.evidence, this.qrTarget(current));
+      if (this.captureKey(updated) !== this.captureKey(current)) this.capturedEvidence.set(null);
+      if (current.status === "UNDER_REVIEW" && updated.status !== "UNDER_REVIEW") this.reviewComment = "";
+      this.selected.set(updated);
+    } else if (updated) {
+      this.openCheck(updated);
+    } else if (current) {
+      this.rememberCheckDraft();
+      this.selected.set(null);
+      this.capturedEvidence.set(null);
+    }
+    this.focusedCheck = null;
   }
 
   changeScope() {
@@ -523,7 +558,7 @@ export class ComplianceComponent {
     this.capturedEvidence.set(null);
     const saved = this.checkDrafts.get(check.id);
     this.checkedOn = saved?.checkedOn ?? today();
-    this.evidence = saved?.evidence ?? check.requirement.evidenceTypes.map(type => ({ type }));
+    this.evidence = this.reconcileEvidence(check, saved?.evidence ?? [], saved?.qrTarget ?? null);
     this.reviewComment = saved?.reviewComment ?? "";
   }
 
@@ -557,8 +592,28 @@ export class ComplianceComponent {
   private rememberCheckDraft() {
     const check = this.selected();
     if (check && (this.canSubmit(check) || check.status === "UNDER_REVIEW")) {
-      this.checkDrafts.set(check.id, { checkedOn: this.checkedOn, evidence: this.evidence, reviewComment: this.reviewComment });
+      this.checkDrafts.set(check.id, {
+        checkedOn: this.checkedOn, evidence: this.evidence, reviewComment: this.reviewComment, qrTarget: this.qrTarget(check),
+      });
     }
+  }
+
+  private qrTarget(check: Check) {
+    return check.requirement.expectedAssetId ?? check.requirement.expectedQrCode?.trim().toLowerCase() ?? null;
+  }
+
+  private reconcileEvidence(check: Check, entries: EvidenceDraft[], previousQrTarget: string | null) {
+    const qrTarget = this.qrTarget(check);
+    return check.requirement.evidenceTypes.map(type => {
+      const entry = entries.find(item => item.type === type);
+      if (type === "QR" && qrTarget && qrTarget !== previousQrTarget && entry?.value
+        && entry.value.trim().toLowerCase() !== check.requirement.expectedQrCode?.trim().toLowerCase()) return { type };
+      return entry ?? { type };
+    });
+  }
+
+  captureKey(check: Check) {
+    return `${check.id}/${check.requirement.evidenceTypes.join(",")}/${this.qrTarget(check) ?? ""}`;
   }
 
   canSubmit(check: Check) {
@@ -569,8 +624,11 @@ export class ComplianceComponent {
     return check.requirement.evidenceTypes.some(type => type === "PHOTO" || type === "QR" || type === "FILE");
   }
 
-  updateCaptureItems(state: { checkId: string; items: CaptureItem[] }) {
-    if (this.selected()?.id === state.checkId) this.capturedEvidence.set(state);
+  updateCaptureItems(state: { checkId: string; items: CaptureItem[] }, captureKey: string) {
+    const check = this.selected();
+    if (check?.id === state.checkId && this.captureKey(check) === captureKey) {
+      this.capturedEvidence.set({ ...state, items: state.items.filter(item => check.requirement.evidenceTypes.includes(item.type)) });
+    }
   }
 
   captureItem(checkId: string, type: EvidenceType) {
@@ -598,7 +656,15 @@ export class ComplianceComponent {
         if (value?.trim()) return { type, value: value.trim() };
         return { type, captureEvidenceId: captured?.id };
       }));
-      await firstValueFrom(this.http.post(api + `/checks/${check.id}/submit`, { checkedOn, evidence }));
+      try {
+        await firstValueFrom(this.http.post(api + `/checks/${check.id}/submit`, { checkedOn, evidence }));
+      } catch (error) {
+        if (error instanceof HttpErrorResponse
+          && ["CHECK_EVIDENCE_CHANGED", "REQUIRED_EVIDENCE_MISSING", "QR_ASSET_MISMATCH"].includes(error.error?.error)) {
+          await this.reload();
+        }
+        throw error;
+      }
       this.checkDrafts.delete(check.id);
       if (this.selected()?.id === check.id) {
         this.capturedEvidence.set(null);
@@ -649,6 +715,11 @@ export class ComplianceComponent {
     const requirementIds = this.getDrafts(version.id).filter(item => !this.skippedDrafts[item.id]).map(item => item.id);
     if (!requirementIds.length) return;
     await this.perform(() => firstValueFrom(this.http.post(api + `/versions/${version.id}/activate`, { requirementIds })), "Версия и выбранные требования утверждены.");
+  }
+
+  openRequirements() {
+    this.tab = "requirements";
+    if (!this.busy() && !this.loading()) void this.reload();
   }
 
   editRequirement(requirement?: Requirement) {

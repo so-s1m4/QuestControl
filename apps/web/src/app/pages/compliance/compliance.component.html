@@ -38,7 +38,7 @@
     <nav aria-label="Разделы аудита" class="tabs">
       <button type="button" [class.active]="tab === 'checks'" (click)="tab = 'checks'">Проверки</button>
       <button type="button" [class.active]="tab === 'documents'" (click)="tab = 'documents'">Документы</button>
-      <button type="button" [class.active]="tab === 'requirements'" (click)="tab = 'requirements'">Требования</button>
+      <button type="button" [class.active]="tab === 'requirements'" (click)="openRequirements()">Требования</button>
       <button type="button" [class.active]="tab === 'settings'" (click)="openAiSettings()">Настройки ИИ</button>
     </nav>
   }
@@ -142,9 +142,12 @@
         <section class="panel details">
           <h2>{{ check.requirement.title }}</h2>
           <p class="meta">{{ zoneName(check.requirement) }} · {{ label(check.status) }} · срок {{ check.dueDate }} @if (assignedName(check.assigneeId); as name) { · {{ name }} }</p>
+          @if (check.status === 'REWORK' && check.submissions[0]?.reviewComment; as comment) {
+            <p class="feedback error" aria-live="polite">{{ comment }}</p>
+          }
           @if (latestPhotos().length) {
             <section class="photo-feedback" [class.needs-work]="latestPhotosNeedWork()" aria-live="polite">
-              <h3>Проверка фото</h3>
+              <h3>{{ check.status === 'REWORK' && check.submissions[0]?.reviewComment ? 'Фото предыдущей отправки' : 'Проверка фото' }}</h3>
               @for (photo of latestPhotos(); track photo.id) {
                 <p>
                   @if (latestPhotos().length > 1 && photo.filename) { <span>{{ photo.filename }} · </span> }
@@ -166,12 +169,14 @@
           <ul>@for (type of check.requirement.evidenceTypes; track type) { <li>{{ evidenceLabels[type] }}</li> }</ul>
           @if (canSubmit(check)) {
             @if (supportsPhoneCapture(check)) {
-              <app-audit-capture-panel [checkId]="check.id" [phoneLinked]="phoneLinked()" [locked]="busy()"
-                (itemsChanged)="updateCaptureItems($event)" />
+              @for (captureScope of [captureKey(check)]; track captureScope) {
+                <app-audit-capture-panel [checkId]="check.id" [phoneLinked]="phoneLinked()" [locked]="busy()"
+                  (itemsChanged)="updateCaptureItems($event, captureScope)" />
+              }
             }
             <form class="stack" (ngSubmit)="submitEvidence(check)">
               <label>Дата фактической проверки <input type="date" name="checkedOn" [(ngModel)]="checkedOn" required></label>
-              @for (entry of evidence; track selected()?.id + ':' + entry.type; let index = $index) {
+              @for (entry of evidence; track selected()?.id + ':' + entry.type) {
                 @let captured = captureItem(check.id, entry.type);
                 <label>{{ evidenceLabels[entry.type] }}
                   @if (captured && !entry.file && !entry.value) { <span class="meta">Получено с телефона</span> }
@@ -180,9 +185,9 @@
                     <input type="file" [attr.accept]="entry.type === 'PHOTO' ? 'image/jpeg,image/png,image/webp' : null"
                       [attr.capture]="entry.type === 'PHOTO' ? 'environment' : null" (change)="entry.file = file($event) || undefined" [required]="!captured && !entry.file">
                   } @else if (entry.type === 'QR') {
-                    <input [name]="'evidence-' + index" [ngModel]="entry.value || captured?.value || ''" placeholder="Отсканируйте QR-код" readonly [required]="!captured">
+                    <input [name]="'evidence-' + entry.type" [ngModel]="entry.value || captured?.value || ''" placeholder="Отсканируйте QR-код" readonly [required]="!captured">
                   } @else {
-                    <textarea [name]="'evidence-' + index" [(ngModel)]="entry.value" required rows="2"></textarea>
+                    <textarea [name]="'evidence-' + entry.type" [(ngModel)]="entry.value" required rows="2"></textarea>
                   }
                 </label>
                 @if (entry.type === 'QR') { <app-qr-scanner (scanned)="entry.value = $event" /> }
@@ -204,6 +209,7 @@
             @for (submission of check.submissions; track submission.id; let latest = $first) {
               <article class="history">
                 <strong>Проверено {{ submission.checkedOn }}</strong>
+                @if (submission.reviewComment && (!latest || check.status !== 'REWORK')) { <p>{{ submission.reviewComment }}</p> }
                 @for (item of submission.evidence; track item.id) {
                   <div>
                     <b>{{ evidenceLabels[item.type] }}</b>
@@ -307,7 +313,7 @@
         <h3>{{ group.name }}</h3>
         @for (requirement of group.items; track requirement.id) {
           <div class="requirement-row">
-            <button type="button" class="list-row" (click)="editRequirement(requirement)">
+            <button type="button" class="list-row" [disabled]="loading()" (click)="editRequirement(requirement)">
               <strong>{{ requirement.title }}</strong><span class="meta">{{ label(requirement.status) }} · {{ schedule(requirement) }}</span>
             </button>
             <button type="button" class="danger-outline" [disabled]="busy()" [attr.aria-label]="'Удалить требование «' + requirement.title + '»'"
@@ -330,6 +336,11 @@
           @if (error() && !deletionTarget()) { <p class="feedback error" role="alert">{{ error() }}</p> }
         </header>
         <div class="form-grid requirement-editor-fields">
+          @if (form.id && form.status === 'ACTIVE') {
+            <p class="meta wide requirement-update-note">
+              Изменения применятся к открытым проверкам. Завершённые проверки сохранят историю. Если изменятся критерии или обязательные доказательства, проверки у агента и на приёмке вернутся на доработку.
+            </p>
+          }
           <label>Название<input name="title" [(ngModel)]="form.title" required></label>
           <label>Зона требования<select name="requirementZone" aria-label="Зона требования" [ngModel]="form.zoneId ?? null" (ngModelChange)="form.zoneId = $event">
             <option [ngValue]="null">Вся локация</option>

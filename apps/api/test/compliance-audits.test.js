@@ -106,6 +106,73 @@ test("calendar addition clips month-end while a fixed anchor can retain its orig
   assert.equal(addAuditMonths("2028-01-31", 1), "2028-02-29");
 });
 
+test("editing an active requirement updates open proof rules and cannot accept a stale photo evaluation", async () => {
+  let releasePrevious;
+  const previousFinished = new Promise(resolve => { releasePrevious = resolve; });
+  let startPrevious;
+  const previousStarted = new Promise(resolve => { startPrevious = resolve; });
+  const h = await setup(async (operation, input) => {
+    assert.equal(operation, "evaluatePhoto");
+    if (input.criteria[0] === "Old criterion") {
+      startPrevious();
+      await previousFinished;
+      return { verdict: "ACCEPTED", explanation: "Accepted under the old criterion" };
+    }
+    return { verdict: "REWORK", explanation: "The new area is not visible" };
+  });
+  let running;
+  try {
+    const { body: rule } = await h.call("post", "/requirements", { body: {
+      locationId: location, title: "Original cleaning check", instructions: "Old instructions",
+      expectedResult: "Old result", evidenceTypes: ["PHOTO"], photoCriteria: ["Old criterion"],
+    } });
+    const month = h.today.slice(0, 7);
+    const previousMonth = addAuditMonths(month + "-01", -1);
+    await h.pg.query("UPDATE compliance_requirements SET activated_at=$2::date + time '12:00' WHERE id=$1", [rule.id, previousMonth]);
+    await scheduleComplianceChecks(h.db);
+    const { rows: [previous, current] } = await h.pg.query(
+      "SELECT id,snapshot FROM compliance_checks WHERE requirement_id=$1 ORDER BY due_date", [rule.id],
+    );
+    await h.pg.query("UPDATE compliance_checks SET status='COMPLETED',completed_at=now() WHERE id=$1", [previous.id]);
+    const submit = evidence => h.call("post", "/checks/:id/submit", {
+      params: { id: current.id }, body: { checkedOn: h.today, evidence },
+    });
+    assert.equal((await submit([photo])).body.status, "PENDING_AI");
+    running = h.worker.runOnce();
+    await Promise.race([previousStarted, running]);
+
+    const changed = await h.call("patch", "/requirements/:id", { params: { id: rule.id }, body: {
+      title: "Updated cleaning check", instructions: "New instructions", expectedResult: "Updated result",
+      evidenceTypes: ["PHOTO", "COMMENT"], photoCriteria: ["New criterion"],
+    } });
+    assert.equal(changed.statusCode, 200);
+    const readCheck = async () => (await h.call("get", "/checks")).body.checks.find(item => item.id === current.id);
+    const reopened = await readCheck();
+    assert.equal(reopened.status, "REWORK");
+    assert.deepEqual(reopened.requirement.photoCriteria, ["New criterion"]);
+    assert.deepEqual(reopened.requirement.evidenceTypes, ["PHOTO", "COMMENT"]);
+    assert.equal(reopened.requirement.instructions, "New instructions");
+    assert.ok(reopened.submissions[0].reviewComment);
+    assert.deepEqual((await h.pg.query("SELECT snapshot FROM compliance_checks WHERE id=$1", [previous.id])).rows[0].snapshot, previous.snapshot);
+    assert.equal((await submit([photo])).body.error, "REQUIRED_EVIDENCE_MISSING");
+    assert.equal((await submit([photo, { type: "COMMENT", value: "New check performed" }, { type: "READING", value: "42" }])).body.error, "CHECK_EVIDENCE_CHANGED");
+    assert.equal((await submit([photo, { type: "COMMENT", value: "New check performed" }])).body.status, "PENDING_AI");
+
+    releasePrevious();
+    await running;
+    assert.equal((await readCheck()).status, "PENDING_AI");
+    await h.worker.runOnce();
+    const result = await readCheck();
+    assert.equal(result.status, "REWORK");
+    assert.equal(result.submissions[0].evidence.find(item => item.type === "PHOTO").explanation, "The new area is not visible");
+    assert.equal(result.submissions[1].evidence[0].verdict, null);
+  } finally {
+    releasePrevious();
+    await running?.catch(() => {});
+    await h.pg.close();
+  }
+});
+
 test("a weekly audit starts in the first eligible local week and keeps one occurrence per week", async () => {
   const h = await setup(async () => ({}));
   try {
@@ -164,6 +231,99 @@ test("a weekly audit starts in the first eligible local week and keeps one occur
     assert.equal(converted.statusCode, 200);
     await scheduleComplianceChecks(h.db);
     assert.equal((await h.pg.query("SELECT id FROM compliance_checks WHERE requirement_id=$1 AND due_date<$2", [monthly.body.id, h.today])).rowCount, 0);
+  } finally { await h.pg.close(); }
+});
+
+test("editing calendar deadlines preserves completed history and applies to all open periods", async () => {
+  const h = await setup(async () => ({}));
+  try {
+    const { body: rule } = await h.call("post", "/requirements", { body: {
+      locationId: location, title: "Periodic inspection", instructions: "Inspect the entry", expectedResult: "Meets the check",
+      scheduleKind: "MONTHLY", monthlyDueDay: 28,
+    } });
+    const monthStart = h.today.slice(0, 7) + "-01";
+    await h.pg.query("UPDATE compliance_requirements SET activated_at=$2::date::timestamp AT TIME ZONE 'Europe/Vienna' WHERE id=$1",
+      [rule.id, addAuditMonths(monthStart, -2)]);
+    await scheduleComplianceChecks(h.db);
+    const read = () => h.pg.query(
+      "SELECT id,audit_id,occurrence_key,due_date::text,opens_on::text,status FROM compliance_checks WHERE requirement_id=$1 ORDER BY created_at,occurrence_key",
+      [rule.id],
+    );
+    const { rows: before } = await read();
+    assert.equal(before.length, 3);
+    await h.pg.query("UPDATE compliance_checks SET status='COMPLETED' WHERE id=$1", [before[0].id]);
+    const edit = body => h.call("patch", "/requirements/:id", { params: { id: rule.id }, body });
+    assert.equal((await edit({ monthlyDueDay: 3 })).statusCode, 200);
+    const { rows: after } = await read();
+    assert.deepEqual(after, before.map((check, index) => index
+      ? { ...check, due_date: check.due_date.slice(0, 8) + "03" } : { ...check, status: "COMPLETED" }));
+
+    assert.equal((await edit({ scheduleKind: "WEEKLY", weeklyDueDay: 6 })).statusCode, 200);
+    await scheduleComplianceChecks(h.db);
+    const { rows: switched } = await read();
+    const active = switched.filter(check => check.status === "OPEN");
+    const moved = switched.find(check => check.id === after[2].id);
+    assert.ok(active.some(check => check.id === moved.id));
+    assert.match(moved.occurrence_key, /^WEEKLY:/);
+    assert.equal(moved.audit_id, null);
+    assert.deepEqual(switched.find(check => check.id === after[0].id), after[0]);
+    assert.equal(switched.find(check => check.id === after[1].id).status, "SUPERSEDED");
+    const weekdays = (await h.pg.query(
+      "SELECT DISTINCT EXTRACT(ISODOW FROM due_date)::int AS day FROM compliance_checks WHERE requirement_id=$1 AND status='OPEN'", [rule.id],
+    )).rows;
+    assert.deepEqual(weekdays, [{ day: 6 }]);
+
+    assert.equal((await edit({ weeklyDueDay: 4 })).statusCode, 200);
+    const { rows: movedWeekdays } = await h.pg.query(
+      "SELECT DISTINCT EXTRACT(ISODOW FROM due_date)::int AS day FROM compliance_checks WHERE requirement_id=$1 AND status='OPEN'", [rule.id],
+    );
+    assert.deepEqual(movedWeekdays, [{ day: 4 }]);
+  } finally { await h.pg.close(); }
+});
+
+test("editing a baseline or fixed deadline moves the live standalone check instead of duplicating it", async () => {
+  const h = await setup(async () => ({}));
+  try {
+    const { body: rule } = await h.call("post", "/requirements", { body: {
+      locationId: location, title: "Interval inspection", instructions: "Inspect the entry", expectedResult: "Meets the check",
+      scheduleKind: "INTERVAL", intervalMonths: 2,
+    } });
+    const { rows: [{ id }] } = await h.pg.query(
+      `INSERT INTO compliance_checks(requirement_id,location_id,occurrence_key,snapshot,assignee_id,opens_on,due_date)
+       VALUES($1,$2,'INTERVAL:'||$4,$3,$5,$4::date,$4::date) RETURNING id`, [rule.id, location, rule, h.today, owner],
+    );
+    const edit = body => h.call("patch", "/requirements/:id", { params: { id: rule.id }, body });
+    const read = () => h.pg.query(
+      "SELECT id,occurrence_key,opens_on::text,due_date::text,status FROM compliance_checks WHERE requirement_id=$1",
+      [rule.id],
+    );
+    const lastCheckedOn = addAuditMonths(h.today, -1);
+    const due = addAuditMonths(lastCheckedOn, 2);
+    assert.equal((await edit({ lastCheckedOn, baselineEvidence: "Recorded date", reminderOffsetsDays: [] })).statusCode, 200);
+    const recalculated = { id, occurrence_key: "INTERVAL:" + due, opens_on: due, due_date: due, status: "OPEN" };
+    assert.deepEqual((await read()).rows, [recalculated]);
+
+    // Saving an unchanged rule repairs the stale live snapshot from an older deployment.
+    await h.pg.query(
+      "UPDATE compliance_checks SET opens_on=$2,due_date=$2,snapshot=snapshot-'lastCheckedOn' WHERE id=$1", [id, h.today],
+    );
+    assert.equal((await edit({ lastCheckedOn })).statusCode, 200);
+    assert.deepEqual((await read()).rows, [recalculated]);
+
+    const { rows: [{ id: completedId }] } = await h.pg.query(
+      `INSERT INTO compliance_checks(requirement_id,location_id,occurrence_key,snapshot,assignee_id,opens_on,due_date,status)
+       VALUES($1,$2,'FIXED:'||$4,$3,$5,$4::date,$4::date,'COMPLETED') RETURNING id`, [rule.id, location, rule, h.today, owner],
+    );
+    const fixedDate = addAuditMonths(h.today, 2);
+    assert.equal((await edit({ scheduleKind: "FIXED", fixedDate, fixedWindowStart: h.today, intervalMonths: null })).statusCode, 200);
+    await scheduleComplianceChecks(h.db);
+    const { rows: fixedChecks } = await read();
+    assert.deepEqual(fixedChecks.find(check => check.id === completedId), {
+      id: completedId, occurrence_key: "FIXED:" + h.today, opens_on: h.today, due_date: h.today, status: "COMPLETED",
+    });
+    assert.deepEqual(fixedChecks.filter(check => check.id !== completedId), [
+      { id, occurrence_key: "FIXED:" + fixedDate, opens_on: h.today, due_date: fixedDate, status: "OPEN" },
+    ]);
   } finally { await h.pg.close(); }
 });
 
