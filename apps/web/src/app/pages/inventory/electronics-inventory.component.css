@@ -65,6 +65,8 @@
 .capture-photo input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
 .capture-photo:focus-within { outline:2px solid var(--ink); outline-offset:3px; }
 .capture-photo:has(input:disabled) { opacity:.55; cursor:default; }
+.scan-feedback { display:grid; gap:5px; list-style:none; margin:0; padding:0; }
+.scan-feedback:empty { display:none; }
 .evidence { display:block; max-width:min(100%,480px); max-height:45vh; object-fit:contain; }
 .muted { font-size:13px; color:var(--muted); }
 .history { margin:5px 0 0; }

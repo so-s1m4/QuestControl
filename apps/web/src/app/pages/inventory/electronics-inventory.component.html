@@ -46,11 +46,35 @@
           [ignoredCameraCode]="lastRegistrationCode()" (scanned)="scanForRegistration($event, registrationScanner.active())" />
       }
     </section>
+  } @else if (countScanOpen() && detail(); as current) {
+    <section class="inventory-card" aria-labelledby="count-scan-title">
+      <div class="detail-heading">
+        <div>
+          <h3 id="count-scan-title">Инвентаризация по QR</h3>
+          <p>{{ periodLabel(current.count.period) }} · {{ progress() }} из {{ current.entries.length }} учтены</p>
+        </div>
+        <button type="button" class="secondary" (click)="closeCountScanner()" [disabled]="pending()">К списку предметов</button>
+      </div>
+      @if (current.count.completed_at) {
+        <p>Инвентаризация уже завершена.</p>
+      } @else {
+        <p>Сканируйте наклейки одну за другой.</p>
+        <app-qr-scanner [continuous]="true" [autoStart]="true" (scanned)="scanCount($event)" />
+      }
+      @if (countScanWaiting()) {
+        <p class="muted">Сохраняем QR: {{ countScanWaiting() }}</p>
+      }
+      <ul class="scan-feedback" aria-live="polite">
+        @for (result of countScanFeedback(); track result.code) {
+          <li class="message" [class.alert]="result.failed">{{ result.message }}</li>
+        }
+      </ul>
+    </section>
   } @else if (inventory(); as data) {
     @if (data.canManageAssets) {
       <div class="inline-actions">
         <button type="button" (click)="toggleRegistration()" [disabled]="pending() || loading() || !data.assets.length">
-          Сканировать QR подряд
+          Поставить на учёт по QR
         </button>
       </div>
     }
@@ -105,7 +129,9 @@
           <button type="button" class="secondary" (click)="detail.set(null)" [disabled]="pending()">Свернуть</button>
         </div>
         @if (!current.count.completed_at) {
-          <app-qr-scanner [continuous]="true" (scanned)="scanCount(current.count, $event)" />
+          <div class="inline-actions">
+            <button type="button" (click)="openCountScanner(current.count)" [disabled]="pending()">Сканировать для инвентаризации</button>
+          </div>
         }
         @for (zone of groups(); track zone.id) {
           <div class="zone-group">

@@ -33,6 +33,8 @@ type Inventory = {
 };
 type Check = { id: string; submitted_at: string; verdict: Verdict | null; explanation: string | null };
 type CountDetail = { count: Count; entries: Entry[] };
+type CountScanSession = { countId: string; queue: Set<string>; saved: Set<string> };
+type CountScanFeedback = { code: string; message: string; failed: boolean };
 
 const api = "/api/inventory/electronics";
 const dayLimit = 31;
@@ -118,6 +120,10 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   private readonly registrationAssetId = signal("");
   readonly registrationAsset = computed(() => this.inventory()?.assets.find(asset => asset.id === this.registrationAssetId()));
   readonly detail = signal<CountDetail | null>(null);
+  private readonly countScanSession = signal<CountScanSession | null>(null);
+  readonly countScanOpen = computed(() => this.countScanSession() !== null);
+  readonly countScanWaiting = signal(0);
+  readonly countScanFeedback = signal<CountScanFeedback[]>([]);
   readonly groups = computed(() => groupByZoneAndStorage(
     (this.detail()?.entries || []).filter(entry => this.inSelectedZone(entry.expected_zone_id)),
     entry => entry.expected_zone_id ? { id: entry.expected_zone_id, name: entry.expected_zone_name || "Зона" } : null,
@@ -230,6 +236,8 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     if (id !== this.locationId()) this.categoryFilter.set("");
     this.registrationOpen.set(false);
     this.registrationAssetId.set("");
+    this.countScanSession.set(null);
+    this.countScanWaiting.set(0);
     this.locationId.set(id);
     this.zones.set([]);
     this.zonesError.set("");
@@ -586,15 +594,66 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     }
   }
 
-  scanCount(count: Count, code: string) {
-    void this.request(async () => {
-      const result = await firstValueFrom(this.http.post<{ assetId: string; itemName: string; alreadyCounted: boolean }>(`${api}/counts/${count.id}/scan`, { code }));
-      await this.fetchCount(count.id);
-      await this.load(this.locationId());
-      const entry = this.detail()?.entries.find(item => item.asset_id === result.assetId);
-      const expected = entry && !this.inSelectedZone(entry.expected_zone_id) ? ` · По плану: ${entry.expected_zone_name || "Без зоны"}` : "";
-      this.notice.set(`${result.itemName} · ${result.alreadyCounted ? "Уже учтён" : "Отмечен как найденный"}${expected}`);
-    }, "Не удалось учесть предмет.");
+  openCountScanner(count: Count) {
+    this.countScanFeedback.set([]);
+    this.countScanSession.set({ countId: count.id, queue: new Set(), saved: new Set() });
+    this.error.set("");
+    this.notice.set("");
+  }
+
+  closeCountScanner() {
+    this.countScanSession.set(null);
+    this.error.set("");
+    void this.load(this.locationId());
+  }
+
+  scanCount(value: string) {
+    const session = this.countScanSession();
+    const count = this.detail()?.count;
+    if (!session || count?.id !== session.countId || count.completed_at) return;
+    const code = value.trim().toLowerCase();
+    if (!equipmentCode.test(code)) {
+      this.recordCountScan(code, "Это не QR оборудования QuestControl.", true);
+      return;
+    }
+    if (session.saved.has(code) || session.queue.has(code)) return;
+    session.queue.add(code);
+    this.countScanWaiting.set(session.queue.size);
+    const location = this.locationId();
+    void this.request(() => this.saveCountScans(session, location), "Не удалось сохранить сканирования.");
+  }
+
+  private async saveCountScans(session: CountScanSession, location: string) {
+    const scanUrl = `${api}/counts/${session.countId}/scan`;
+    while (this.active && this.countScanSession() === session) {
+      const code = session.queue.values().next().value;
+      if (code === undefined) break;
+      try {
+        const result = await firstValueFrom(this.http.post<{ assetId: string; itemName: string; alreadyCounted: boolean }>(scanUrl, { code }));
+        if (!this.active || this.countScanSession() !== session) return;
+        session.saved.add(code);
+        const entry = this.detail()?.entries.find(item => item.asset_id === result.assetId);
+        const expected = entry && !this.inSelectedZone(entry.expected_zone_id) ? ` · По плану: ${entry.expected_zone_name || "Без зоны"}` : "";
+        this.recordCountScan(code, `${result.itemName} · ${result.alreadyCounted ? "Уже учтён" : "Найден"}${expected}`);
+      } catch (error) {
+        if (!this.active || this.countScanSession() !== session) return;
+        const reason = error instanceof HttpErrorResponse ? error.error?.error : "";
+        const scanErrors: Record<string, string> = {
+          QR_NOT_IN_COUNT: "Этого предмета нет в текущей инвентаризации.",
+          COUNT_ALREADY_CLOSED: "Инвентаризация уже завершена.",
+          COUNT_ASSIGNMENT_REQUIRED: "Инвентаризация назначена другому сотруднику.",
+          LOCATION_FORBIDDEN: "Эта локация вам недоступна.",
+        };
+        this.recordCountScan(code, scanErrors[reason] || "Не удалось учесть предмет. Отсканируйте его ещё раз.", true);
+      }
+      session.queue.delete(code);
+      this.countScanWaiting.set(session.queue.size);
+      if (!session.queue.size) await this.refreshOpenCount(location);
+    }
+  }
+
+  private recordCountScan(code: string, message: string, failed = false) {
+    this.countScanFeedback.update(items => [{ code, message, failed }, ...items.filter(item => item.code !== code)].slice(0, 6));
   }
 
   openEntry(entry: Entry) {
