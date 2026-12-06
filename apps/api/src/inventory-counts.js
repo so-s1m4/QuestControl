@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
+import { inventoryReportAdmin, inventoryReportPayload } from "./inventory-count-report.js";
 
 const qrPattern = /^qc-inventory:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i;
 export function parseInventoryQr(value) {
@@ -68,6 +69,16 @@ async function recordCountQr(client, countId, qr, userId) {
     assetId: entry.asset_id, itemName: entry.item_name, alreadyCounted: ["FOUND", "MOVED"].includes(entry.status),
     status: entry.status === "MOVED" ? "MOVED" : "FOUND",
   };
+}
+
+async function recordMissing(client, countId, assetId, userId) {
+  const { rows: [entry] } = await client.query(`SELECT asset_id,status FROM inventory_count_entries
+    WHERE count_id=$1 AND asset_id=$2`, [countId, assetId]);
+  if (!entry) fail(404, "COUNT_ENTRY_NOT_FOUND");
+  if (entry.status === "MISSING") return;
+  if (entry.status !== "UNACCOUNTED") fail(409, "COUNT_ENTRY_ALREADY_FOUND");
+  await client.query(`UPDATE inventory_count_entries SET status='MISSING',method='MANUAL',checked_by=$3,checked_at=now()
+    WHERE count_id=$1 AND asset_id=$2`, [countId, assetId, userId]);
 }
 
 function readPhoto({ mimeType, base64 }) {
@@ -167,7 +178,7 @@ async function scopedAsset(client, req, access, assetId, lock = false) {
 
 async function scopedCount(client, req, access, countId, lock = false) {
   const { rows } = await client.query(
-    `SELECT id,location_id,assignee_id,period::text,timezone,starts_at,due_at,reminder_hour,completed_at,completed_by
+    `SELECT id,location_id,assignee_id,period::text,timezone,starts_at,due_at,reminder_hour,completed_at,completed_by,report_admin_id
      FROM inventory_counts WHERE id=$1 ${lock ? "FOR UPDATE" : ""}`, [countId],
   );
   const count = rows[0];
@@ -262,7 +273,7 @@ async function sendCountReminders(db, sendTelegram) {
   }
 }
 
-export function registerInventoryCounts(app, { db, auth, locationAllowed, audit, runAi, telegramEnabled, sendTelegram }) {
+export function registerInventoryCounts(app, { db, auth, locationAllowed, audit, runAi, telegramEnabled, sendTelegram, renderReport }) {
   const use = handler => (req, res, next) => Promise.resolve().then(() => {
     if (!inventoryRoles.includes(req.user?.role)) fail(403, "FORBIDDEN");
     res.set("Cache-Control", "no-store");
@@ -506,7 +517,47 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       count.completed_at ? { rows: [] } : db.query(`SELECT ${phoneLinkFields} FROM inventory_count_phone_links
         WHERE count_id=$1 AND user_id=$2 AND expires_at>now()`, [count.id, req.user.sub]),
     ]);
-    res.json({ count, entries, phoneLink: phoneLink || null });
+    const canSignReport = Boolean(count.completed_at && managers.includes(req.user.role) && !await inventoryReportAdmin(db, count));
+    res.json({ count, entries, phoneLink: phoneLink || null, canSignReport });
+  }));
+
+  app.get("/inventory/electronics/counts/:countId/report", auth, use(async (req, res) => {
+    const count = await scopedCount(db, req, locationAllowed, id.parse(req.params.countId));
+    if (!count.completed_at) fail(409, "INVENTORY_REPORT_COUNT_OPEN");
+    const payload = await inventoryReportPayload(db, count);
+    let pdf;
+    try { pdf = await renderReport(payload); }
+    catch { fail(503, "INVENTORY_REPORT_UNAVAILABLE"); }
+    res.type("application/pdf").attachment(`questcontrol-inventory-${payload.period}-${count.id.slice(0, 8)}.pdf`).send(pdf);
+  }));
+
+  app.post("/inventory/electronics/counts/:countId/report-signature", auth, use(async (req, res) => {
+    if (!managers.includes(req.user.role)) fail(403, "FORBIDDEN");
+    const count = await scopedCount(db, req, locationAllowed, id.parse(req.params.countId));
+    if (!count.completed_at) fail(409, "INVENTORY_REPORT_COUNT_OPEN");
+    const signer = await inventoryReportAdmin(db, count);
+    if (signer === req.user.sub) return res.status(204).end();
+    if (signer) fail(409, "INVENTORY_REPORT_ALREADY_SIGNED");
+    const { rows: [signed] } = await db.query(`UPDATE inventory_counts SET report_admin_id=$2
+      WHERE id=$1 AND report_admin_id IS NULL
+        AND EXISTS(SELECT 1 FROM user_signatures WHERE user_id=$2) RETURNING id`, [count.id, req.user.sub]);
+    if (!signed) {
+      const current = await scopedCount(db, req, locationAllowed, count.id);
+      if (current.report_admin_id === req.user.sub) return res.status(204).end();
+      if (current.report_admin_id) fail(409, "INVENTORY_REPORT_ALREADY_SIGNED");
+      fail(409, "INVENTORY_REPORT_SIGNATURE_REQUIRED");
+    }
+    await audit(req, "inventory.count.report.sign", "inventory_count", count.id, null, null);
+    res.status(204).end();
+  }));
+
+  app.post("/inventory/electronics/counts/:countId/missing/:assetId", auth, use(async (req, res) => {
+    const assetId = id.parse(req.params.assetId);
+    await inTransaction(db, async client => {
+      const count = await scopedCount(client, req, locationAllowed, id.parse(req.params.countId), true);
+      await recordMissing(client, count.id, assetId, req.user.sub);
+    });
+    res.status(204).end();
   }));
 
   app.post("/inventory/electronics/counts/:countId/scan", auth, use(async (req, res) => {
@@ -577,6 +628,11 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
     recordCountQr(client, count.id, countQr(req.body), user.sub),
   ));
 
+  app.post("/inventory/electronics/phone/missing/:assetId", usePhone(async (client, count, user, req) => {
+    await recordMissing(client, count.id, id.parse(req.params.assetId), user.sub);
+    return { status: "MISSING" };
+  }));
+
   app.patch("/inventory/electronics/counts/:countId/entries/:assetId", auth, use(async (req, res) => {
     const countId = id.parse(req.params.countId);
     const assetId = id.parse(req.params.assetId);
@@ -604,7 +660,8 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       const count = await scopedCount(client, req, locationAllowed, countId, true);
       const { rows } = await client.query("SELECT 1 FROM inventory_count_entries WHERE count_id=$1 AND status='UNACCOUNTED' LIMIT 1", [count.id]);
       if (rows.length) fail(409, "UNACCOUNTED_ITEMS");
-      await client.query("UPDATE inventory_counts SET completed_at=now(),completed_by=$2 WHERE id=$1", [count.id, req.user.sub]);
+      await client.query("UPDATE inventory_counts SET completed_at=now(),completed_by=$2,report_admin_id=$3 WHERE id=$1",
+        [count.id, req.user.sub, managers.includes(req.user.role) ? req.user.sub : null]);
     });
     await audit(req, "inventory.count.close", "inventory_count", countId, null, null);
     res.status(204).end();

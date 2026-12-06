@@ -64,7 +64,8 @@
             <app-inventory-count-scanner [endpoint]="countScanEndpoint(current.count)" [entries]="current.entries" [zoneId]="zoneId()"
               (busy)="countScanBusy.set($event)" (saved)="markCountScanned($event)" (drained)="syncScanResults()" />
           </div>
-          <app-inventory-count-remaining [entries]="current.entries" />
+          <app-inventory-count-remaining [entries]="current.entries" [canMarkMissing]="true"
+            [busy]="pending() || countScanBusy()" (markMissing)="markCountMissing(current.count, $event)" />
         </div>
       }
     </section>
@@ -132,7 +133,15 @@
           </div>
           <app-inventory-count-phone-link [countId]="current.count.id" [link]="current.phoneLink"
             (linkChanged)="updateCountPhoneLink(current.count.id, $event)" />
-          <app-inventory-count-remaining [entries]="current.entries" />
+          <app-inventory-count-remaining [entries]="current.entries" [canMarkMissing]="true"
+            [busy]="pending()" (markMissing)="markCountMissing(current.count, $event)" />
+        } @else {
+          <div class="inline-actions">
+            <button type="button" (click)="downloadCountReport(current.count)" [disabled]="pending()">Скачать PDF</button>
+            @if (current.canSignReport) {
+              <button type="button" class="secondary" (click)="downloadCountReport(current.count, true)" [disabled]="pending()">Подписать как администратор и скачать PDF</button>
+            }
+          </div>
         }
         @for (zone of groups(); track zone.id) {
           <div class="zone-group">

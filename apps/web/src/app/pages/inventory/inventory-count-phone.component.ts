@@ -40,7 +40,8 @@ const connectionErrors: Record<string, string> = {
             <app-inventory-count-scanner [endpoint]="endpoint + '/scan'" [phoneToken]="token()"
               (saved)="markScanned($event)" (drained)="refresh()" (connectionEnded)="end($event)" />
           </section>
-          <app-inventory-count-remaining [entries]="current.remaining" />
+          <app-inventory-count-remaining [entries]="current.remaining" [canMarkMissing]="true"
+            [busy]="markingMissing()" (markMissing)="markMissing($event)" />
         } @else if (!error()) {
           <p role="status">Подключаем телефон…</p>
         }
@@ -69,6 +70,7 @@ export class InventoryCountPhoneComponent {
   readonly state = signal<PhoneCount | null>(null);
   readonly error = signal("");
   readonly ended = signal(false);
+  readonly markingMissing = signal(false);
   private reading = "";
   private revision = 0;
 
@@ -78,6 +80,7 @@ export class InventoryCountPhoneComponent {
       this.token.set(value || "");
       this.state.set(null);
       this.ended.set(false);
+      this.markingMissing.set(false);
       this.error.set("");
       if (!/^[A-Za-z0-9_-]{43}$/.test(this.token())) this.end("PHONE_LINK_EXPIRED");
       else void this.refresh();
@@ -125,6 +128,34 @@ export class InventoryCountPhoneComponent {
         remaining: current.remaining.filter(entry => entry.asset_id !== result.assetId),
       };
     });
+  }
+
+  async markMissing(assetId: string) {
+    if (this.markingMissing() || this.ended()) return;
+    const token = this.token();
+    this.markingMissing.set(true);
+    try {
+      await firstValueFrom(this.http.post(this.endpoint + "/missing/" + encodeURIComponent(assetId), {}, {
+        headers: { "X-Inventory-Phone-Token": token },
+      }).pipe(timeout(12_000)));
+      if (!this.current(token)) return;
+      this.revision++;
+      this.state.update(current => {
+        if (!current?.remaining.some(entry => entry.asset_id === assetId && entry.status === "UNACCOUNTED")) return current;
+        return {
+          ...current, checkedCount: current.checkedCount + 1,
+          remaining: current.remaining.map(entry => entry.asset_id === assetId ? { ...entry, status: "MISSING" } : entry),
+        };
+      });
+    } catch (error) {
+      if (!this.current(token)) return;
+      const reason = error instanceof HttpErrorResponse ? error.error?.error : "";
+      if (connectionErrors[reason]) this.end(reason);
+      else this.error.set(reason === "COUNT_ENTRY_ALREADY_FOUND"
+        ? "Этот предмет уже отмечен как найденный." : "Не удалось отметить предмет как отсутствующий.");
+    } finally {
+      if (this.current(token)) this.markingMissing.set(false);
+    }
   }
 
   end(reason: string) {

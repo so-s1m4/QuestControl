@@ -31,6 +31,8 @@ async function createDatabase(t, { standalone = true } = {}) {
     await db.exec(await migration(standaloneMigration));
     await db.exec(await migration(categoryMigration));
     await db.exec(await migration("055-inventory-count-phone-links"));
+    await db.exec(await migration("056-inventory-report-signatures"));
+    await db.exec(await migration("030-documents"));
   }
   await db.exec(`
     INSERT INTO roles(name) VALUES ('TECHNICIAN'), ('OWNER');
@@ -239,6 +241,7 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   const app = express();
   const photos = [];
   const reminders = [];
+  const reportPayloads = [];
   app.use(express.json());
   const { runOnce } = registerInventoryCounts(app, {
     db: pool,
@@ -258,6 +261,10 @@ test("inventory routes require scan before photo and support scoped, idempotent 
     },
     telegramEnabled: () => true,
     sendTelegram: async (recipient, message) => reminders.push({ recipient, message }),
+    renderReport: async payload => {
+      reportPayloads.push(payload);
+      return Buffer.from("%PDF-test");
+    },
   });
   app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
   const server = app.listen(0, "127.0.0.1");
@@ -271,7 +278,8 @@ test("inventory routes require scan before photo and support scoped, idempotent 
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    const result = status === 204 ? null : await response.json();
+    const result = status === 204 ? null : response.headers.get("content-type")?.startsWith("application/pdf")
+      ? Buffer.from(await response.arrayBuffer()) : await response.json();
     assert.equal(response.status, status, JSON.stringify(result));
     return result;
   }
@@ -329,6 +337,7 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   assert.equal((await call(`?locationId=${location}`, 200)).assets.find(asset => asset.id === first.id).item_name, "Renamed headset");
   const countUrl = `/counts/${board.counts[0].id}`;
   await call(countUrl + "/close", 409, { method: "POST" });
+  assert.equal((await call(countUrl + "/report", 409)).error, "INVENTORY_REPORT_COUNT_OPEN");
   assert.equal((await call("/phone", 410)).error, "PHONE_LINK_EXPIRED");
   const linkPath = countUrl + "/phone-link";
   const original = await call(linkPath, 201, { method: "POST" });
@@ -353,6 +362,8 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   const scan = { method: "POST", body: { code: first.qr_code } };
   assert.equal((await call("/phone/scan", 200, { ...scan, phoneToken: phone.token })).alreadyCounted, false);
   assert.equal((await call(countUrl + "/scan", 200, scan)).alreadyCounted, true);
+  assert.equal((await call(countUrl + "/missing/" + first.id, 409, { method: "POST" })).error, "COUNT_ENTRY_ALREADY_FOUND");
+  assert.equal((await call("/phone/missing/" + second.id, 200, { method: "POST", phoneToken: phone.token })).status, "MISSING");
   await call(countUrl + `/entries/${second.id}`, 400, { method: "PATCH", body: { status: "FOUND" } });
   assert.equal((await call("/phone/scan", 200, {
     method: "POST", phoneToken: phone.token, body: { code: second.qr_code },
@@ -388,6 +399,20 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   assert.deepEqual(report.entries.map(entry => [entry.status, entry.actual_storage, entry.method]), [
     ["MOVED", "Shelf 5", "QR"], ["MISSING", null, "MANUAL"],
   ]);
+  assert.equal((await call(countUrl, 200, { role: "OWNER" })).canSignReport, true);
+  assert.equal((await call(countUrl + "/report", 200)).toString(), "%PDF-test");
+  assert.equal(reportPayloads.at(-1).administrator, null);
+  assert.equal(reportPayloads.at(-1).entries.find(entry => entry.status === "MISSING").note, "Searched storage");
+  assert.equal((await call(countUrl + "/report-signature", 409, { method: "POST", role: "OWNER" })).error,
+    "INVENTORY_REPORT_SIGNATURE_REQUIRED");
+  assert.equal((await call(countUrl + "/report-signature", 403, { method: "POST" })).error, "FORBIDDEN");
+  await db.query("INSERT INTO user_signatures(user_id,content_type,image_data) VALUES($1,'image/jpeg',$3),($2,'image/jpeg',$3)",
+    [technician, owner, Buffer.from(photo, "base64")]);
+  await call(countUrl + "/report-signature", 204, { method: "POST", role: "OWNER" });
+  await call(countUrl + "/report", 200);
+  assert.deepEqual(reportPayloads.at(-1).technician, { name: "Team TECHNICIAN", mimeType: "image/jpeg", photoBase64: photo });
+  assert.deepEqual(reportPayloads.at(-1).administrator, { name: "Team OWNER", mimeType: "image/jpeg", photoBase64: photo });
+  assert.equal((await call(countUrl, 200, { role: "OWNER" })).canSignReport, false);
   await call(`/assets/${second.id}`, 204, { method: "DELETE", role: "OWNER" });
   assert.deepEqual((await call(countUrl, 200)).entries, report.entries);
   await call(countUrl + "/scan", 409, scan);

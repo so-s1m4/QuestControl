@@ -33,7 +33,7 @@ type Inventory = {
   canManageSchedule: boolean; canManageAssets: boolean;
 };
 type Check = { id: string; submitted_at: string; verdict: Verdict | null; explanation: string | null };
-type CountDetail = { count: Count; entries: Entry[]; phoneLink: CountPhoneLink | null };
+type CountDetail = { count: Count; entries: Entry[]; phoneLink: CountPhoneLink | null; canSignReport: boolean };
 
 const api = "/api/inventory/electronics";
 const dayLimit = 31;
@@ -225,6 +225,9 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
         MANUAL_REASON_REQUIRED: "Укажите причину ручной отметки.",
         ACTUAL_STORAGE_REQUIRED: "Укажите фактическое место хранения.",
         COUNT_ALREADY_CLOSED: "Инвентаризация уже завершена.",
+        COUNT_ENTRY_ALREADY_FOUND: "Этот предмет уже отмечен как найденный.",
+        INVENTORY_REPORT_ALREADY_SIGNED: "Отчёт уже подписал другой администратор.",
+        INVENTORY_REPORT_SIGNATURE_REQUIRED: "Добавьте свою подпись в разделе «Документы → Моя подпись».",
       };
       const code = error instanceof HttpErrorResponse ? error.error?.error : undefined;
       this.error.set(errors[code] || fallback);
@@ -666,8 +669,32 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
       await firstValueFrom(this.http.post(`${api}/counts/${count.id}/close`, {}));
       await this.fetchCount(count.id);
       await this.load(this.locationId());
-      this.notice.set("Инвентаризация завершена. Итог доступен в истории.");
+      this.notice.set("Инвентаризация завершена. Итоговый PDF доступен в проверке.");
     }, "Не удалось завершить инвентаризацию.");
+  }
+
+  markCountMissing(count: Count, assetId: string) {
+    void this.request(async () => {
+      await firstValueFrom(this.http.post(`${api}/counts/${count.id}/missing/${assetId}`, {}));
+      await this.fetchCount(count.id, true);
+    }, "Не удалось отметить предмет как отсутствующий.");
+  }
+
+  downloadCountReport(count: Count, sign = false) {
+    void this.request(async () => {
+      const reportApi = `${api}/counts/${count.id}`;
+      if (sign) {
+        await firstValueFrom(this.http.post(reportApi + "/report-signature", {}));
+        await this.fetchCount(count.id, true);
+      }
+      const blob = await firstValueFrom(this.http.get(reportApi + "/report", { responseType: "blob" }));
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `questcontrol-inventory-${count.period.slice(0, 7)}-${count.id.slice(0, 8)}.pdf`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, "Не удалось сформировать PDF. Попробуйте ещё раз.");
   }
 
   periodLabel(value: string) {

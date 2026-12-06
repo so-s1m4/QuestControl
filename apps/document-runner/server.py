@@ -19,6 +19,7 @@ from docx.shared import Inches
 from docx.table import Table
 
 from audit_report import AuditReportError, AuditReportTooLarge, prepare_audit_photos, read_audit_report, render_audit_report
+from inventory_report import render_inventory_report
 
 MAX_BODY = 20_000_000
 MAX_SCRIPT = 300_000
@@ -305,7 +306,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path == "/audit-report":
-            return self.send_audit_report()
+            return self.send_pdf_report(render_audit_report, "AUDIT_REPORT")
+        if self.path == "/inventory-report":
+            return self.send_pdf_report(render_inventory_report, "INVENTORY_REPORT")
         if self.path == "/prepare-audit-photos":
             if not DOCUMENT_PROCESSING_SLOT.acquire(blocking=False):
                 return self.send_json(503, {"error": "PHOTO_PREPARATION_BUSY"})
@@ -362,20 +365,20 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.send_json(500, {"error": "DOCUMENT_GENERATION_FAILED", "message": "Unable to generate document"})
 
-    def send_audit_report(self):
+    def send_pdf_report(self, render, error_prefix):
         if not DOCUMENT_PROCESSING_SLOT.acquire(blocking=False):
-            return self.send_json(503, {"error": "AUDIT_REPORT_BUSY"})
+            return self.send_json(503, {"error": f"{error_prefix}_BUSY"})
         try:
             try:
                 size = int(self.headers.get("Content-Length", "0"))
                 self.connection.settimeout(30)
-                data = render_audit_report(read_audit_report(self.rfile, size))
+                data = render(read_audit_report(self.rfile, size))
             except AuditReportTooLarge:
-                return self.send_json(413, {"error": "AUDIT_REPORT_TOO_LARGE"})
+                return self.send_json(413, {"error": f"{error_prefix}_TOO_LARGE"})
             except (ValueError, TimeoutError):
-                return self.send_json(422, {"error": "AUDIT_REPORT_INVALID"})
+                return self.send_json(422, {"error": f"{error_prefix}_INVALID"})
             except Exception:
-                return self.send_json(500, {"error": "AUDIT_REPORT_FAILED"})
+                return self.send_json(500, {"error": f"{error_prefix}_FAILED"})
             self.send_response(200)
             self.send_header("Content-Type", "application/pdf")
             self.send_header("Content-Length", str(len(data)))

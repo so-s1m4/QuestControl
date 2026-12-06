@@ -361,19 +361,19 @@ def _overview(story, payload, checks, styles, zone):
     story.extend([summary, Spacer(1, 6)])
 
 
-def _page(canvas, doc):
+def _page(canvas, doc, heading="ОТЧЁТ АУДИТА", footer="QuestControl · Закрытый аудит"):
     canvas.saveState()
     canvas.setFillColor(TEAL)
     canvas.setFont(LOCAL_BOLD, 12)
     canvas.drawString(MARGIN, HEIGHT - 43, "QuestControl")
     canvas.setFillColor(MUTED)
     canvas.setFont(LOCAL_FONT, 9)
-    canvas.drawRightString(WIDTH - MARGIN, HEIGHT - 43, "ОТЧЁТ АУДИТА")
+    canvas.drawRightString(WIDTH - MARGIN, HEIGHT - 43, heading)
     canvas.setStrokeColor(LINE)
     canvas.setLineWidth(0.6)
     canvas.line(MARGIN, HEIGHT - 54, WIDTH - MARGIN, HEIGHT - 54)
     canvas.line(MARGIN, 48, WIDTH - MARGIN, 48)
-    canvas.drawString(MARGIN, 33, "QuestControl · Закрытый аудит")
+    canvas.drawString(MARGIN, 33, footer)
     canvas.drawRightString(WIDTH - MARGIN, 33, f"Страница {doc.page}")
     canvas.restoreState()
 

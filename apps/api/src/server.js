@@ -26,6 +26,7 @@ import { documentWorkTime } from "./document-work-time.js";
 import { createQuestControlAi, getQuestControlAiModels, questControlAiSelection } from "./ai-router-client.js";
 import { registerComplianceAudits } from "./compliance-audits.js";
 import { createAuditReportRenderer } from "./compliance-audit-reports.js";
+import { createInventoryReportRenderer } from "./inventory-count-report.js";
 import { registerInventoryCounts } from "./inventory-counts.js";
 import { recordSessionWorkTime } from "./session-work-time.js";
 import { CheckinOutbox, matchesSubmittedParticipant } from "./checkin-outbox.js";
@@ -3441,6 +3442,7 @@ const inventoryItemInput = z.object({
 
 const inventoryCounts = registerInventoryCounts(app, {
   db, auth, locationAllowed, audit, runAi: runQuestControlAi,
+  renderReport: createInventoryReportRenderer(env.DOCUMENT_RUNNER_URL),
   telegramEnabled: () => Boolean(telegramBot?.enabled),
   sendTelegram: (chatId, message) => telegramBot.sendMessage(chatId, message),
 });

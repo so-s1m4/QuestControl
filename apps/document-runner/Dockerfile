@@ -7,7 +7,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/* \
   && pip install --no-cache-dir -r requirements.txt
 COPY server.py ./
-COPY audit_report.py /usr/local/lib/python3.12/site-packages/
+COPY audit_report.py inventory_report.py /usr/local/lib/python3.12/site-packages/
 USER 65534:65534
 EXPOSE 8080
 CMD ["python", "-I", "server.py"]
