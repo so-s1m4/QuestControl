@@ -691,7 +691,7 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `questcontrol-inventory-${count.period.slice(0, 7)}-${count.id.slice(0, 8)}.pdf`;
+      link.download = `Escapers_Pruefprotokoll_Inventur_${count.period.slice(0, 7)}_${count.id.slice(0, 8)}.pdf`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }, "Не удалось сформировать PDF. Попробуйте ещё раз.");

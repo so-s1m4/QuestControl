@@ -528,7 +528,7 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
     let pdf;
     try { pdf = await renderReport(payload); }
     catch { fail(503, "INVENTORY_REPORT_UNAVAILABLE"); }
-    res.type("application/pdf").attachment(`questcontrol-inventory-${payload.period}-${count.id.slice(0, 8)}.pdf`).send(pdf);
+    res.type("application/pdf").attachment(`Escapers_Pruefprotokoll_Inventur_${payload.period}_${count.id.slice(0, 8)}.pdf`).send(pdf);
   }));
 
   app.post("/inventory/electronics/counts/:countId/report-signature", auth, use(async (req, res) => {
