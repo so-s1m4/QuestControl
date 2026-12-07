@@ -2,11 +2,13 @@ import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { Component, OnChanges, OnDestroy, OnInit, SimpleChanges, computed, inject, input, output, signal } from "@angular/core";
 import { FormsModule } from "@angular/forms";
 import { firstValueFrom } from "rxjs";
-import { QrScannerComponent, decodeImageQr } from "../../shared/qr-scanner.component";
 import { buildElectronicsLabelsPdf, downloadElectronicsPdf } from "./electronics-labels-pdf";
-import { InventoryCountPhoneLinkComponent } from "./inventory-count-phone-link.component";
-import { InventoryCountRemainingComponent } from "./inventory-count-remaining.component";
-import { CountPhoneLink, CountScanEntry, CountScanResult, InventoryCountScannerComponent, equipmentCode } from "./inventory-count-scanner.component";
+import { InventoryCountWorkspaceComponent } from "./inventory-count-workspace.component";
+import { InventoryDialogComponent } from "./inventory-dialog.component";
+import { RouterLink } from "@angular/router";
+import QRCode from "qrcode";
+import { inventoryIdentity } from "./inventory-display";
+import { CountPhoneLink, CountScanEntry, CountScanResult } from "./inventory-count-scanner.component";
 
 type Location = { id: string; name: string };
 type Zone = { id: string; name: string };
@@ -16,7 +18,7 @@ type Asset = {
   id: string; item_name: string; expected_storage: string; qr_code?: string;
   zone_id: string | null; zone_name: string | null;
   category_id: string | null; category_name: string | null;
-  label_scanned_at: string | null; check_id: string | null; verdict: Verdict | null; explanation: string | null;
+  count_photo_required?: boolean; registration_photo_required?: boolean; label_scanned_at: string | null; check_id: string | null; verdict: Verdict | null; explanation: string | null;
 };
 type Count = {
   id: string; period: string; due_at: string; timezone: string; completed_at: string | null;
@@ -24,6 +26,7 @@ type Count = {
 };
 type EntryStatus = CountScanEntry["status"];
 type Entry = CountScanEntry & {
+  count_photo_required?: boolean; has_photo?: boolean;
   actual_storage: string | null; method: "QR" | "MANUAL" | null; note: string | null; checked_by_name: string | null;
 };
 type Schedule = { assignee_id: string | null; start_day: number; due_day: number; reminder_hour: number; enabled: boolean };
@@ -36,67 +39,37 @@ type Check = { id: string; submitted_at: string; verdict: Verdict | null; explan
 type CountDetail = { count: Count; entries: Entry[]; phoneLink: CountPhoneLink | null; canSignReport: boolean };
 
 const api = "/api/inventory/electronics";
-const dayLimit = 31;
-const maxPhotoSize = 5 * 1024 * 1024;
-const allowedPhotos = ["image/jpeg", "image/png", "image/webp"];
 const noZone = "unassigned";
 const noCategory = "uncategorized";
-
-function groupByZoneAndStorage<T extends { expected_storage: string }>(items: T[], zoneFor: (item: T) => Zone | null) {
-  const zones = new Map<string, { name: string; places: Map<string, T[]> }>();
-  for (const item of items) {
-    const zone = zoneFor(item);
-    const key = zone?.id || noZone;
-    let group = zones.get(key);
-    if (!group) {
-      group = { name: zone?.name || "Без зоны", places: new Map() };
-      zones.set(key, group);
-    }
-    const list = group.places.get(item.expected_storage) || [];
-    list.push(item);
-    group.places.set(item.expected_storage, list);
-  }
-  return Array.from(zones, ([id, zone]) => ({
-    id, name: zone.name, places: Array.from(zone.places, ([name, items]) => ({ name, items })),
-  }));
-}
-
-function toBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
-async function normalizePhoto(file: File): Promise<Blob> {
-  if (allowedPhotos.includes(file.type) && file.size <= maxPhotoSize) return file;
-  const image = await createImageBitmap(file);
-  try {
-    const canvas = document.createElement("canvas");
-    const scale = Math.min(1, 1900 / Math.max(image.width, image.height));
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Image canvas unavailable");
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const output = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.85));
-    if (!output || output.size > maxPhotoSize) throw new Error("Image upload too large");
-    return output;
-  } finally {
-    image.close();
-  }
-}
 
 @Component({
   selector: "app-electronics-inventory",
   standalone: true,
-  imports: [FormsModule, QrScannerComponent, InventoryCountScannerComponent, InventoryCountRemainingComponent, InventoryCountPhoneLinkComponent],
+  imports: [FormsModule, RouterLink, InventoryDialogComponent, InventoryCountWorkspaceComponent],
   templateUrl: "./electronics-inventory.component.html",
-  styleUrl: "./electronics-inventory.component.css",
+  styleUrls: ["./inventory-workspace.css", "./electronics-inventory.component.css"],
 })
 export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestroy {
+  readonly view = input<"registry" | "counts">("registry");
+  readonly dialog = signal<"" | "add" | "edit" | "retire" | "categories">("");
+  readonly labelsOpen = signal(false);
+  readonly selectedLabels = signal<Set<string>>(new Set());
+  readonly labelImages = signal<Record<string,string>>({});
+  readonly search = signal("");
+  private readonly codeOrder = new Intl.Collator("en", {numeric:true,sensitivity:"base"});
+  readonly visibleAssets = computed(() => {
+    const query = this.search().trim().toLocaleLowerCase();
+    return (this.inventory()?.assets || []).filter(a => this.inSelectedZone(a.zone_id) && this.inSelectedCategory(a.category_id)
+      && (!query || a.item_name.toLocaleLowerCase().includes(query) || a.id.toLowerCase().startsWith(query))).sort((a,b) => this.codeOrder.compare(inventoryIdentity(a.id,a.item_name).code, inventoryIdentity(b.id,b.item_name).code));
+  });
+  readonly selectedAssetChecks = computed(() => this.selectedChecks() || []);
+  readonly identity = inventoryIdentity;
+  assetCode = "";
+  countPhotoRequired = false;
+  editedCode = "";
+  editedCountPhotoRequired = false;
+  retireReason = "";
+  private labelVersion = 0;
   readonly locations = input.required<Location[]>();
   readonly requestedLocationId = input("");
   readonly requestedZoneId = input("");
@@ -109,25 +82,10 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   readonly inventory = signal<Inventory | null>(null);
   readonly categories = computed(() => this.inventory()?.categories ?? []);
   readonly categoryFilter = signal("");
-  readonly categoryEditorOpen = signal(false);
   readonly assetId = signal("");
   readonly asset = computed(() => this.inventory()?.assets.find(entry => entry.id === this.assetId()));
-  readonly registrationOpen = signal(false);
-  readonly registrationCamera = signal(false);
-  readonly lastRegistrationCode = signal("");
-  private readonly registrationAssetId = signal("");
-  readonly registrationAsset = computed(() => this.inventory()?.assets.find(asset => asset.id === this.registrationAssetId()));
   readonly detail = signal<CountDetail | null>(null);
-  readonly countScanOpen = signal(false);
   readonly countScanBusy = signal(false);
-  readonly groups = computed(() => groupByZoneAndStorage(
-    (this.detail()?.entries || []).filter(entry => this.inSelectedZone(entry.expected_zone_id)),
-    entry => entry.expected_zone_id ? { id: entry.expected_zone_id, name: entry.expected_zone_name || "Зона" } : null,
-  ));
-  readonly assetGroups = computed(() => groupByZoneAndStorage(
-    (this.inventory()?.assets || []).filter(asset => this.inSelectedZone(asset.zone_id) && this.inSelectedCategory(asset.category_id)),
-    asset => asset.zone_id ? { id: asset.zone_id, name: asset.zone_name || "Зона" } : null,
-  ));
   readonly progress = computed(() => this.detail()?.entries.filter(entry => entry.status !== "UNACCOUNTED").length || 0);
   readonly counts = computed(() => this.inventory()?.counts.filter(count => !count.completed_at) || []);
   readonly history = computed(() => this.inventory()?.counts.filter(count => count.completed_at) || []);
@@ -137,7 +95,6 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   readonly loading = signal(false);
   readonly notice = signal("");
   readonly error = signal("");
-  readonly dayLimit = dayLimit;
   readonly noZone = noZone;
   readonly noCategory = noCategory;
   categoryName = "";
@@ -145,19 +102,17 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   expectedStorage = "";
   assetZoneId = "";
   assetCategoryId = "";
+  registrationPhotoRequired = false;
   editedName = "";
   editedStorage = "";
   editedZoneId = "";
   editedCategoryId = "";
+  editedRegistrationPhotoRequired = true;
   assigneeId = "";
   startDay = 1;
   dueDay = 7;
   reminderHour = 9;
   enabled = true;
-  editEntry: Entry | null = null;
-  editStatus: Exclude<EntryStatus, "UNACCOUNTED"> = "FOUND";
-  actualStorage = "";
-  reason = "";
   private timer: ReturnType<typeof setInterval> | null = null;
   private countTimer: ReturnType<typeof setInterval> | null = null;
   private countDetailVersion = 0;
@@ -210,6 +165,7 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
         LOCATION_FORBIDDEN: "Эта локация вам недоступна.",
         LOCATION_NOT_FOUND: "Локация больше недоступна. Выберите другую.",
         ZONE_NOT_IN_LOCATION: "Эта зона больше не относится к выбранной локации.",
+        INVENTORY_ID_ALREADY_EXISTS: "Этот инвентарный ID уже используется в выбранной локации.",
         CATEGORY_ALREADY_EXISTS: "Такая категория уже есть в этой локации.",
         CATEGORY_NOT_IN_LOCATION: "Эта категория недоступна в выбранной локации.",
         LABEL_MISMATCH: "Этот QR принадлежит другой этикетке. Отсканируйте код выбранного предмета.",
@@ -238,20 +194,23 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
 
   async changeLocation(id: string, zoneId = "") {
     if (id !== this.locationId()) this.categoryFilter.set("");
-    this.registrationOpen.set(false);
-    this.registrationAssetId.set("");
-    this.countScanOpen.set(false);
+    this.dialog.set("");
+    this.labelsOpen.set(false);
+    this.labelVersion++;
+    this.search.set("");
     this.countScanBusy.set(false);
     this.locationId.set(id);
     this.zones.set([]);
     this.zonesError.set("");
     this.changeZone(zoneId);
     this.inventory.set(null);
-    this.categoryEditorOpen.set(false);
     this.categoryName = "";
     this.assetName = "";
+    this.assetCode = "";
+    this.countPhotoRequired = false;
     this.expectedStorage = "";
     this.assetCategoryId = "";
+    this.registrationPhotoRequired = false;
     this.assigneeId = "";
     this.startDay = 1;
     this.dueDay = 7;
@@ -267,7 +226,6 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   changeZone(id: string) {
     this.zoneId.set(id);
     this.assetZoneId = id === noZone ? "" : id;
-    this.editEntry = null;
     const selected = this.asset();
     if (selected && !this.inSelectedZone(selected.zone_id)) this.selectAsset("");
   }
@@ -348,92 +306,129 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
       });
       this.assetCategoryId = category.id;
       this.categoryName = "";
-      this.categoryEditorOpen.set(false);
+      this.dialog.set("");
       this.notice.set("Категория добавлена.");
     }, "Не удалось добавить категорию.");
   }
 
   createAsset() {
     const location = this.locationId();
-    const name = this.assetName.trim();
+    const name = this.combinedName(this.assetCode, this.assetName);
     const expectedStorage = this.expectedStorage.trim();
     if (!location || !name || !expectedStorage) return;
     const zoneId = this.zonesError() ? null : this.assetZoneId || null;
     const categoryId = this.assetCategoryId || null;
     void this.request(async () => {
       const asset = await firstValueFrom(this.http.post<{ id: string }>(`${api}/assets`, {
-        locationId: location, name, expectedStorage, zoneId, ...(categoryId ? { categoryId } : {}),
+        locationId: location, name, expectedStorage, zoneId, countPhotoRequired: this.countPhotoRequired, registrationPhotoRequired: this.registrationPhotoRequired, ...(categoryId ? { categoryId } : {}),
       }));
       await Promise.all([this.load(location), this.refreshOpenCount(location)]);
       if (!this.active || this.locationId() !== location) return;
       this.revealAssetInFilters(zoneId, categoryId);
       this.assetName = "";
       this.expectedStorage = "";
+      this.registrationPhotoRequired = false;
+      this.countPhotoRequired = false;
+      this.assetCode = "";
+      this.dialog.set("");
       this.selectAsset(asset.id);
+      if (this.asset()) await this.openLabels(asset.id);
       this.notice.set(this.asset() ? "Этикетка готова к печати." : "Предмет сохранён. Обновите список оборудования, чтобы открыть этикетку.");
     }, "Не удалось зарегистрировать предмет.");
   }
 
   selectAsset(id: string) {
     this.assetId.set(id);
-    this.editedName = this.asset()?.item_name || "";
-    this.editedStorage = this.asset()?.expected_storage || "";
-    this.editedZoneId = this.asset()?.zone_id || "";
-    this.editedCategoryId = this.asset()?.category_id || "";
     this.selectedChecks.set(null);
     this.revokeEvidence();
   }
 
+  startEdit(asset: Asset) {
+    const parts = inventoryIdentity(asset.id, asset.item_name);
+    this.editedCode = parts.name === asset.item_name ? "" : parts.code;
+    this.editedName = parts.name;
+    this.editedZoneId = asset.zone_id || "";
+    this.editedCategoryId = asset.category_id || "";
+    this.editedStorage = asset.expected_storage;
+    this.editedRegistrationPhotoRequired = asset.registration_photo_required ?? true;
+    this.editedCountPhotoRequired = !!asset.count_photo_required;
+    this.error.set("");
+    this.dialog.set("edit");
+  }
+
   saveAssetDetails(asset: Asset) {
     const location = this.locationId();
-    const name = this.editedName.trim();
+    const name = this.combinedName(this.editedCode, this.editedName);
     const expectedStorage = this.editedStorage.trim();
     if (!name || !expectedStorage) return;
     void this.request(async () => {
       const zoneId = this.editedZoneId || null;
       const categoryId = this.editedCategoryId || null;
       await firstValueFrom(this.http.patch(`${api}/assets/${asset.id}`, {
-        name, expectedStorage, zoneId, ...(categoryId !== (asset.category_id ?? null) ? { categoryId } : {}),
+        name, expectedStorage, zoneId, countPhotoRequired: this.editedCountPhotoRequired,
+        ...(this.editedRegistrationPhotoRequired !== (asset.registration_photo_required ?? true) ? { registrationPhotoRequired: this.editedRegistrationPhotoRequired } : {}),
+        ...(categoryId !== (asset.category_id ?? null) ? { categoryId } : {}),
       }));
       await this.load(location);
       if (!this.active || this.locationId() !== location) return;
       this.revealAssetInFilters(zoneId, categoryId);
+      this.dialog.set("");
       this.notice.set("Данные техники обновлены.");
     }, "Не удалось сохранить данные техники.");
   }
 
-  printLabel(asset: Asset) {
-    if (!asset.qr_code) return;
-    const code = asset.qr_code;
-    void this.request(async () => {
-      await downloadElectronicsPdf({
-        pageSize: { width: 200, height: 136 },
-        pageMargins: [10, 10, 10, 10],
-        content: [
-          { qr: code, fit: 78, alignment: "center" },
-          { text: asset.item_name.slice(0, 55), alignment: "center", fontSize: 10, bold: true, margin: [0, 4, 0, 0] },
-          { text: "QuestControl · " + asset.id.slice(0, 8), alignment: "center", fontSize: 8 },
-        ],
-      }, `questcontrol-label-${asset.id.slice(0, 8)}.pdf`);
-    }, "Не удалось создать этикетку.");
+  categorySize(id: string) { return this.inventory()?.assets.filter(a => a.category_id === id).length || 0; }
+  dateLabel(value: string) { return new Date(value).toLocaleDateString("ru-RU"); }
+
+  combinedName(code: string, name: string) {
+    return code.trim() ? code.trim().toUpperCase() + " · " + name.trim() : name.trim();
   }
 
-  printAllLabels() {
+  openAsset(asset: Asset) {
+    this.selectAsset(asset.id);
+    void this.request(async () => {
+      const checks = await firstValueFrom(this.http.get<Check[]>(`${api}/assets/${asset.id}/checks`));
+      if (!this.active || this.assetId() !== asset.id) return;
+      this.selectedChecks.set(checks);
+      if (checks.length) {
+        const blob = await firstValueFrom(this.http.get(`${api}/assets/${asset.id}/checks/${checks[0].id}/photo`, { responseType: "blob" }));
+        if (this.active && this.assetId() === asset.id) {
+          this.revokeEvidence();
+          this.evidenceUrl.set(URL.createObjectURL(blob));
+        }
+      }
+    }, "Не удалось загрузить фотографии предмета.");
+  }
+
+  async openLabels(onlyId?: string) {
+    const assets = (this.inventory()?.assets || []).filter(a => a.qr_code);
+    this.selectedLabels.set(new Set(assets.filter(a => !onlyId || a.id === onlyId).map(a => a.id)));
+    this.labelsOpen.set(true);
+    this.labelImages.set({});
+    const version = ++this.labelVersion;
+    try {
+      const images = await Promise.all(assets.map(async asset => [asset.id, await QRCode.toDataURL(asset.qr_code!, {width:120,margin:4})]));
+      if (this.active && this.labelVersion === version) this.labelImages.set(Object.fromEntries(images));
+    } catch { if (this.active && this.labelVersion === version) this.error.set("Не удалось загрузить предпросмотр наклеек."); }
+  }
+
+  toggleLabel(id: string) {
+    this.selectedLabels.update(previous => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  downloadLabels() {
     const location = this.locations().find(item => item.id === this.locationId());
     if (!location || !this.inventory()?.canManageAssets) return;
-    void this.request(async () => {
-      const inventory = await firstValueFrom(this.http.get<Inventory>(api, { params: { locationId: location.id } }));
-      if (!this.active || this.locationId() !== location.id) return;
-      const labels = inventory.assets.flatMap(asset => asset.qr_code ? [{
-        id: asset.id, item_name: asset.item_name, qr_code: asset.qr_code,
-      }] : []);
-      if (!labels.length) {
-        this.error.set("В этой локации нет активных QR-этикеток.");
-        return;
-      }
-      const filename = location.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
-      await downloadElectronicsPdf(buildElectronicsLabelsPdf(labels, location.name), `questcontrol-qr-${filename || location.id.slice(0, 8)}.pdf`);
-    }, "Не удалось скачать QR-этикетки.");
+    const labels = (this.inventory()?.assets || []).flatMap(a => a.qr_code && this.selectedLabels().has(a.id)
+      ? [{ id: a.id, item_name: a.item_name, qr_code: a.qr_code }] : []);
+    if (!labels.length) return;
+    const filename = location.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
+    return this.request(() => downloadElectronicsPdf(buildElectronicsLabelsPdf(labels, location.name), `questcontrol-qr-${filename}.pdf`), "Не удалось скачать QR-этикетки.");
   }
 
   reissue(asset: Asset) {
@@ -446,102 +441,17 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   }
 
   retire(asset: Asset) {
-    if (!confirm("Снять предмет с учёта? Уже записанные результаты останутся в истории.")) return;
+    if (this.dialog() !== "retire") return;
     const location = this.locationId();
     void this.request(async () => {
-      await firstValueFrom(this.http.delete(`${api}/assets/${asset.id}`));
+      await firstValueFrom(this.http.delete(`${api}/assets/${asset.id}`, { body: { reason: this.retireReason.trim() } }));
       if (!this.active || this.locationId() !== location) return;
       this.selectAsset("");
       await Promise.all([this.load(location), this.refreshOpenCount(location)]);
+      this.dialog.set("");
+      this.retireReason = "";
       this.notice.set("Предмет снят с учёта.");
     }, "Не удалось снять предмет с учёта.");
-  }
-
-  scanLabel(asset: Asset, code: string) {
-    void this.request(async () => {
-      await firstValueFrom(this.http.post(`${api}/assets/${asset.id}/scan`, { code }));
-      await this.load(this.locationId());
-      this.notice.set("Этикетка подтверждена. Сфотографируйте предмет с этикеткой.");
-    }, "Не удалось подтвердить этикетку.");
-  }
-
-  toggleRegistration() {
-    this.registrationOpen.update(open => !open);
-    this.registrationAssetId.set("");
-    this.registrationCamera.set(this.registrationOpen());
-    this.lastRegistrationCode.set("");
-    this.error.set("");
-    this.notice.set("");
-  }
-
-  scanForRegistration(value: string, cameraActive: boolean) {
-    const location = this.locationId();
-    if (!location || !this.registrationOpen() || this.registrationAssetId() || this.pending()) return;
-    const code = value.trim().toLowerCase();
-    void this.request(async () => {
-      if (!equipmentCode.test(code)) {
-        this.error.set("Это не QR оборудования QuestControl.");
-        return;
-      }
-
-      let asset = this.inventory()?.assets.find(item => item.qr_code === code);
-      if (!asset) {
-        await this.load(location);
-        if (!this.active || !this.registrationOpen() || this.locationId() !== location) return;
-        asset = this.inventory()?.assets.find(item => item.qr_code === code);
-      }
-      if (!asset) {
-        this.error.set("Этикетка не найдена в выбранной локации.");
-        return;
-      }
-
-      await firstValueFrom(this.http.post(`${api}/assets/${asset.id}/scan`, { code }));
-      if (!this.active || !this.registrationOpen() || this.locationId() !== location) return;
-      this.lastRegistrationCode.set(code);
-      this.registrationCamera.set(cameraActive);
-      this.registrationAssetId.set(asset.id);
-    }, "Не удалось подтвердить этикетку.");
-  }
-
-  nextRegistrationAsset() {
-    this.registrationAssetId.set("");
-    this.error.set("");
-  }
-
-  uploadPhoto(asset: Asset, event: Event) {
-    const input = event.target as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = "";
-    if (!file) return;
-    const location = this.locationId();
-    const registering = this.registrationAssetId() === asset.id;
-    void this.request(async () => {
-      const photo = await normalizePhoto(file);
-      const photoCode = await decodeImageQr(photo).catch(() => null);
-      await firstValueFrom(this.http.post(`${api}/assets/${asset.id}/photo`, {
-        mimeType: photo.type, base64: await toBase64(photo), ...(photoCode ? { photoCode } : {}),
-      }));
-      await this.load(location);
-      if (!this.active || this.locationId() !== location) return;
-      if (registering && this.registrationAssetId() === asset.id) {
-        this.nextRegistrationAsset();
-        this.notice.set(`${asset.item_name} · Фото отправлено на проверку.`);
-      } else if (!registering) {
-        this.notice.set("Фото отправлено на проверку. Статус обновится автоматически.");
-      }
-    }, "Не удалось отправить фото. Попробуйте выбрать JPEG, PNG или WebP.");
-  }
-
-  loadChecks(asset: Asset) {
-    if (this.selectedChecks()) {
-      this.selectedChecks.set(null);
-      this.revokeEvidence();
-      return;
-    }
-    void this.request(async () => {
-      const checks = await firstValueFrom(this.http.get<Check[]>(`${api}/assets/${asset.id}/checks`));
-      if (this.assetId() === asset.id) this.selectedChecks.set(checks);
-    }, "Не удалось загрузить историю фото.");
   }
 
   viewEvidence(asset: Asset, check: Check) {
@@ -562,7 +472,7 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
   saveSchedule() {
     const location = this.locationId();
     if (!location || !this.assigneeId || this.dueDay < this.startDay) return;
-    void this.request(async () => {
+    return this.request(async () => {
       await firstValueFrom(this.http.put(`${api}/schedule/${location}`, {
         assigneeId: this.assigneeId, startDay: this.startDay, dueDay: this.dueDay,
         reminderHour: this.reminderHour, enabled: this.enabled,
@@ -574,8 +484,7 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
 
   showCount(count: Count) {
     this.selectAsset("");
-    this.editEntry = null;
-    void this.request(() => this.fetchCount(count.id), "Не удалось загрузить инвентаризацию.");
+    return this.request(() => this.fetchCount(count.id), "Не удалось загрузить инвентаризацию.");
   }
 
   private async fetchCount(countId: string, onlyIfSelected = false) {
@@ -608,18 +517,6 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     finally { this.pollingCount = false; }
   }
 
-  openCountScanner() {
-    this.countScanOpen.set(true);
-    this.error.set("");
-    this.notice.set("");
-  }
-
-  closeCountScanner() {
-    this.countScanOpen.set(false);
-    this.error.set("");
-    void this.load(this.locationId());
-  }
-
   countScanEndpoint(count: Count) {
     return `${api}/counts/${count.id}/scan`;
   }
@@ -642,42 +539,13 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
     void this.refreshOpenCount(this.locationId());
   }
 
-  openEntry(entry: Entry) {
-    this.editEntry = entry;
-    this.editStatus = entry.status === "UNACCOUNTED" ? "MISSING" : entry.status;
-    this.actualStorage = entry.actual_storage === entry.expected_storage ? "" : entry.actual_storage || "";
-    this.reason = entry.note || "";
-  }
-
-  saveEntry(count: Count) {
-    const entry = this.editEntry;
-    if (!entry) return;
-    void this.request(async () => {
-      await firstValueFrom(this.http.patch(`${api}/counts/${count.id}/entries/${entry.asset_id}`, {
-        status: this.editStatus,
-        ...(this.actualStorage.trim() ? { actualStorage: this.actualStorage.trim() } : {}),
-        ...(this.reason.trim() ? { note: this.reason.trim() } : {}),
-      }));
-      this.editEntry = null;
-      await this.fetchCount(count.id);
-      await this.load(this.locationId());
-    }, "Не удалось сохранить результат.");
-  }
-
   closeCount(count: Count) {
-    void this.request(async () => {
+    return this.request(async () => {
       await firstValueFrom(this.http.post(`${api}/counts/${count.id}/close`, {}));
       await this.fetchCount(count.id);
       await this.load(this.locationId());
       this.notice.set("Инвентаризация завершена. Итоговый PDF доступен в проверке.");
     }, "Не удалось завершить инвентаризацию.");
-  }
-
-  markCountMissing(count: Count, assetId: string) {
-    void this.request(async () => {
-      await firstValueFrom(this.http.post(`${api}/counts/${count.id}/missing/${assetId}`, {}));
-      await this.fetchCount(count.id, true);
-    }, "Не удалось отметить предмет как отсутствующий.");
   }
 
   downloadCountReport(count: Count, sign = false) {
@@ -709,6 +577,12 @@ export class ElectronicsInventoryComponent implements OnChanges, OnInit, OnDestr
 
   isOverdue(count: Count) {
     return !count.completed_at && Date.parse(count.due_at) <= Date.now();
+  }
+
+  registrationStatus(asset: Asset) {
+    if (!asset.label_scanned_at) return "Ожидает QR";
+    if (asset.registration_photo_required === false) return "На учёте";
+    return asset.check_id ? this.verdictLabel(asset.verdict) : "Ожидает фото";
   }
 
   verdictLabel(value: Verdict | null) {

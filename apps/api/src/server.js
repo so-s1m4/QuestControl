@@ -3436,6 +3436,8 @@ const inventoryItemInput = z.object({
   unit: z.string().trim().min(1).max(30),
   quantity: z.coerce.number().finite().min(0).max(1_000_000),
   minimumQuantity: z.coerce.number().finite().min(0).max(1_000_000),
+  zoneId: z.string().uuid().nullable().default(null),
+  storage: z.string().trim().max(250).default(""),
   notes: z.string().trim().max(500).default(""),
   gameId:z.preprocess(value=>value===""?null:value,z.string().uuid().nullable()).default(null),
 });
@@ -3451,10 +3453,11 @@ app.get("/inventory", auth, async (req,res) => {
   const input=z.object({locationId:z.string().uuid().optional()}).parse(req.query);
   if(input.locationId&&!(await locationAllowed(req,input.locationId))) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
   const {rows}=await db.query(`
-    SELECT i.*,l.name AS location_name,
+    SELECT i.*,l.name AS location_name,z.name AS zone_name,
            (i.quantity<=i.minimum_quantity) AS low_stock
     FROM inventory_items i
     JOIN locations l ON l.id=i.location_id
+    LEFT JOIN rooms z ON z.id=i.zone_id AND z.location_id=i.location_id
     WHERE i.is_active=true
       AND ($1::uuid IS NULL OR i.location_id=$1)
       AND ($2::boolean OR EXISTS(
@@ -3470,14 +3473,16 @@ app.get("/inventory-export", auth, async (req,res) => {
     locationId:z.string().uuid().optional(),
     category:z.string().trim().min(1).max(80).optional(),
     search:z.string().trim().min(1).max(120).optional(),
+    zoneId:z.string().uuid().optional(),
   }).parse(req.query);
   if(input.locationId&&!(await locationAllowed(req,input.locationId))) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
   const {rows:items}=await db.query(`
-    SELECT i.*,l.name AS location_name,
+    SELECT i.*,l.name AS location_name,z.name AS zone_name,
            i.quantity-COALESCE((SELECT sum(m.delta) FROM inventory_movements m WHERE m.item_id=i.id),0) AS initial_quantity,
            (i.quantity<=i.minimum_quantity) AS low_stock
     FROM inventory_items i
     JOIN locations l ON l.id=i.location_id
+    LEFT JOIN rooms z ON z.id=i.zone_id AND z.location_id=i.location_id
     WHERE i.is_active=true
       AND ($1::uuid IS NULL OR i.location_id=$1)
       AND ($2::boolean OR EXISTS(
@@ -3485,8 +3490,9 @@ app.get("/inventory-export", auth, async (req,res) => {
       ))
       AND ($4::text IS NULL OR lower(i.category)=lower($4))
       AND ($5::text IS NULL OR lower(i.name) LIKE '%'||lower($5)||'%')
+      AND ($6::uuid IS NULL OR i.zone_id=$6)
     ORDER BY l.name,lower(i.category),lower(i.name)
-  `,[input.locationId||null,isOwner(req),req.user.sub,input.category||null,input.search||null]);
+  `,[input.locationId||null,isOwner(req),req.user.sub,input.category||null,input.search||null,input.zoneId||null]);
   const itemIds=items.map(item=>item.id);
   const {rows:movements}=itemIds.length ? await db.query(`
     SELECT m.id,m.item_id,m.delta,m.quantity_after,m.reason,m.operation_count,m.created_at,m.last_event_at,
@@ -3511,11 +3517,14 @@ app.get("/inventory-export", auth, async (req,res) => {
 app.post("/inventory", auth, async (req,res) => {
   const input=inventoryItemInput.parse(req.body);
   if(!(await locationAllowed(req,input.locationId))) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
+  if (input.zoneId && !(await db.query("SELECT 1 FROM rooms WHERE id=$1 AND location_id=$2", [input.zoneId, input.locationId])).rowCount) {
+    return res.status(400).json({error:"ZONE_NOT_IN_LOCATION"});
+  }
   const {rows}=await db.query(`
-    INSERT INTO inventory_items(location_id,name,category,unit,quantity,minimum_quantity,notes,updated_by,game_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    INSERT INTO inventory_items(location_id,name,category,unit,quantity,minimum_quantity,notes,updated_by,game_id,zone_id,storage)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
     RETURNING *
-  `,[input.locationId,input.name,input.category,input.unit,input.quantity,input.minimumQuantity,input.notes||null,req.user.sub,input.gameId]);
+  `,[input.locationId,input.name,input.category,input.unit,input.quantity,input.minimumQuantity,input.notes||null,req.user.sub,input.gameId,input.zoneId,input.storage]);
   await audit(req,"inventory.item.create","inventory_item",rows[0].id,null,rows[0]);
   res.status(201).json(rows[0]);
 });

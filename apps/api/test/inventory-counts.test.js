@@ -32,6 +32,8 @@ async function createDatabase(t, { standalone = true } = {}) {
     await db.exec(await migration(categoryMigration));
     await db.exec(await migration("055-inventory-count-phone-links"));
     await db.exec(await migration("056-inventory-report-signatures"));
+    await db.exec(await migration("057-inventory-registration-photo"));
+    await db.exec(await migration("058-inventory-count-evidence"));
     await db.exec(await migration("030-documents"));
   }
   await db.exec(`
@@ -295,7 +297,20 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   const first = await call("/assets", 201, { method: "POST", body: {
     locationId: location, name: "Standalone headset", expectedStorage: "Shelf 1", zoneId: zone,
   } });
-  const second = await call("/assets", 201, { method: "POST", body: { itemId: item, expectedStorage: "Shelf 2" } });
+  assert.equal(first.registration_photo_required, true);
+  const second = await call("/assets", 201, { method: "POST", body: { itemId: item, expectedStorage: "Shelf 2", registrationPhotoRequired: false } });
+  assert.equal(second.registration_photo_required, false);
+  const optionalScan = await call(`/assets/${second.id}/scan`, 200, { method: "POST", body: { code: second.qr_code } });
+  assert.ok(optionalScan.label_scanned_at);
+  assert.equal(optionalScan.registration_photo_required, false);
+  const optionalAsset = async () => (await call(`?locationId=${location}`, 200)).assets.find(asset => asset.id === second.id);
+  assert.equal((await optionalAsset()).registration_photo_required, false);
+  assert.equal((await optionalAsset()).check_id, null);
+  await call(`/assets/${second.id}`, 204, { method: "PATCH", body: { registrationPhotoRequired: true } });
+  await call(`/assets/${second.id}`, 204, { method: "PATCH", body: { expectedStorage: "Shelf 2" } });
+  assert.equal((await optionalAsset()).registration_photo_required, true);
+  await call(`/assets/${second.id}`, 204, { method: "PATCH", body: { registrationPhotoRequired: false } });
+  assert.equal((await optionalAsset()).registration_photo_required, false);
   assert.deepEqual((await db.query("SELECT item_id FROM inventory_assets WHERE id=$1", [second.id])).rows, [{ item_id: null }]);
   await db.query("DELETE FROM inventory_items WHERE id=$1", [item]);
   assert.equal((await call(`/assets/${first.id}`, 400, { method: "PATCH", body: { zoneId: foreignZone } })).error, "ZONE_NOT_IN_LOCATION");
@@ -345,6 +360,9 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   assert.notEqual(phone.id, original.id);
   assert.equal((await call("/phone", 410, { phoneToken: original.token })).error, "PHONE_LINK_EXPIRED");
   await call(linkPath + "/" + original.id, 204, { method: "DELETE" });
+  const preview = await call("/phone?preview=1", 200, { phoneToken: phone.token });
+  assert.equal(preview.entries.length,2);
+  assert.equal((await call(countUrl, 200)).phoneLink.connected, false);
   const { remaining, locationName } = await call("/phone", 200, { phoneToken: phone.token });
   assert.equal(locationName, "Club Wien");
   assert.deepEqual(remaining.map(entry => [entry.item_name, entry.expected_zone_name, entry.expected_storage]), [
@@ -359,8 +377,19 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   assert.equal((await call("/phone/scan", 404, {
     method: "POST", phoneToken: phone.token, body: { code: foreignAsset.qr_code },
   })).error, "QR_NOT_IN_COUNT");
+  await call(`/assets/${first.id}`, 204, { method: "PATCH", body: { countPhotoRequired: true } });
   const scan = { method: "POST", body: { code: first.qr_code } };
-  assert.equal((await call("/phone/scan", 200, { ...scan, phoneToken: phone.token })).alreadyCounted, false);
+  const requirePhoto = await call("/phone/scan", 200, { ...scan, phoneToken: phone.token });
+  assert.equal(requirePhoto.requiresPhoto, true);
+  assert.equal((await call("/phone", 200, { phoneToken: phone.token })).checkedCount, 0);
+  assert.equal((await call(`/phone/entry/${first.id}`, 409, { method: "POST", phoneToken: phone.token,
+    body: { status:"FOUND", note:"Read ID manually" } })).error,"COUNT_PHOTO_REQUIRED");
+  assert.equal((await call("/phone/scan", 400, { ...scan, phoneToken: phone.token,
+    body:{...scan.body, mimeType:"image/jpeg",base64:"AAAA"} })).error,"INVALID_PHOTO");
+  const withEvidence = { ...scan, body:{...scan.body,mimeType:"image/jpeg",base64:photo} };
+  assert.equal((await call("/phone/scan", 200, { ...withEvidence, phoneToken: phone.token })).alreadyCounted, false);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM inventory_count_photos WHERE asset_id=$1", [first.id])).rows[0].n,1);
+  assert.equal((await call(countUrl,200)).entries.find(e=>e.asset_id===first.id).has_photo,true);
   assert.equal((await call(countUrl + "/scan", 200, scan)).alreadyCounted, true);
   assert.equal((await call(countUrl + "/missing/" + first.id, 409, { method: "POST" })).error, "COUNT_ENTRY_ALREADY_FOUND");
   assert.equal((await call("/phone/missing/" + second.id, 200, { method: "POST", phoneToken: phone.token })).status, "MISSING");
@@ -386,6 +415,9 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   assert.equal((await call(countUrl, 200)).entries.find(entry => entry.asset_id === uncounted.id)?.status, "UNACCOUNTED");
   await call(`/assets/${uncounted.id}`, 204, { method: "DELETE", role: "OWNER" });
   await call(`/assets/${first.id}`, 204, { method: "DELETE", role: "OWNER" });
+  const prospectiveSigners = await call(countUrl + "/report-signers", 200, { role: "OWNER" });
+  assert.deepEqual(prospectiveSigners.technician, {name:"Team TECHNICIAN",uploaded:false});
+  assert.deepEqual(prospectiveSigners.administrator, {name:"Team OWNER",uploaded:false});
   await call(countUrl + "/close", 204, { method: "POST" });
   const report = await call(countUrl, 200);
   assert.equal(report.phoneLink, null);
@@ -402,6 +434,7 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   assert.equal((await call(countUrl, 200, { role: "OWNER" })).canSignReport, true);
   assert.equal((await call(countUrl + "/report", 200)).toString(), "%PDF-test");
   assert.equal(reportPayloads.at(-1).administrator, null);
+  assert.ok(reportPayloads.at(-1).entries.every(entry=>entry.id));
   assert.equal(reportPayloads.at(-1).entries.find(entry => entry.status === "MISSING").note, "Searched storage");
   assert.equal((await call(countUrl + "/report-signature", 409, { method: "POST", role: "OWNER" })).error,
     "INVENTORY_REPORT_SIGNATURE_REQUIRED");
@@ -412,6 +445,7 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   await call(countUrl + "/report", 200);
   assert.deepEqual(reportPayloads.at(-1).technician, { name: "Team TECHNICIAN", mimeType: "image/jpeg", photoBase64: photo });
   assert.deepEqual(reportPayloads.at(-1).administrator, { name: "Team OWNER", mimeType: "image/jpeg", photoBase64: photo });
+  assert.equal((await call(countUrl + "/report-signers", 200)).administrator.uploaded, true);
   assert.equal((await call(countUrl, 200, { role: "OWNER" })).canSignReport, false);
   await call(`/assets/${second.id}`, 204, { method: "DELETE", role: "OWNER" });
   assert.deepEqual((await call(countUrl, 200)).entries, report.entries);

@@ -1,0 +1,55 @@
+<main><section class="workspace">
+  <nav class="inventory-tabs" aria-label="Разделы инвентаря">
+    @for (t of tabs;track t.key){<button [class.active]="section()===t.key" [attr.aria-current]="section()===t.key?'page':null" (click)="setSection(t.key)">{{t.name}}</button>}
+  </nav>
+  @if(section()!=='stock'){
+    <app-electronics-inventory [view]="section()==='counts'?'counts':'registry'" [locations]="locations()" [requestedLocationId]="locationId()" [requestedZoneId]="requestedZoneId()" (locationSelected)="changeLocation($event)" />
+  }@else{
+    <div class="reg">
+      @if(error() && !formOpen() && !movement()){<p role="alert" class="error">{{error()}}</p>}
+      @if(selectedStock();as item){
+        <div class="v-head"><h1>{{item.name}}</h1><div class="tools"><button (click)="closeItemMenu()">Назад</button><button (click)="startMovement('out')">Расход</button><button class="primary" (click)="startMovement('in')">Приход</button></div></div>
+        <div class="twocol"><div class="pane"><h3>Остаток</h3><div class="bigqty">{{displayNumber(item.quantity)}} <small>{{item.unit}}</small></div>
+          <div class="kv"><span>Категория</span><strong>{{item.category}}</strong></div><div class="kv"><span>Место</span><strong>{{item.zone_name ? item.zone_name+' · ' : ''}}{{item.storage || item.location_name}}</strong></div>
+          <div class="kv"><span>Минимальный остаток</span><strong>{{displayNumber(item.minimum_quantity)}} {{item.unit}}</strong></div>
+          @if(item.notes){<p class="hint">{{item.notes}}</p>}<div class="actions"><button (click)="stockSettings.set(true)">Настройки позиции</button></div></div>
+          <div class="pane"><h3>Последние движения</h3>@if(historyLoading()){<p class="hint">Загружаем историю…</p>}@if(historyError()){<p role="alert" class="error">{{historyError()}}</p>}
+            @for(m of historyMovements();track m.id){<div class="kv"><span>{{formatDateTime(m.last_event_at)}} · {{number(m.delta)>0?'Приход':'Расход'}}<small>{{m.reason}} · {{m.created_by_name}}</small></span><b>{{number(m.delta)>0?'+':''}}{{displayNumber(m.delta)}} {{item.unit}}</b></div>}
+            @if(historyItem();as origin){<div class="kv"><span>{{formatDate(origin.created_at)}} · Начальный остаток</span><b>{{displayNumber(origin.initial_quantity)}} {{item.unit}}</b></div>}
+          </div></div>
+        @if(movement();as kind){<app-inventory-dialog [heading]="(kind==='in'?'Приход':'Расход')+' · '+item.name" [busy]="!!busyId()" (dismissed)="movement.set(null)">
+          <form #moveForm="ngForm" (ngSubmit)="changeAmount(item)"><div class="stack"><div class="kv"><span>Сейчас на складе</span><b>{{displayNumber(item.quantity)}} {{item.unit}}</b></div>
+          <label>Количество, {{item.unit}}<input type="number" name="amount" [(ngModel)]="amount" min="0.01" [max]="kind==='out'?number(item.quantity):1000000" step="0.01" required></label>
+          <label>Комментарий<input name="reason" [(ngModel)]="movementReason" minlength="2" maxlength="240" required></label>
+          <div class="kv"><span>Остаток после записи</span><b>{{displayNumber(number(item.quantity)+(kind==='out'?-1:1)*(amount||0))}} {{item.unit}}</b></div></div>
+          @if(error()){<p role="alert" class="error">{{error()}}</p>}<div class="actions"><button type="button" (click)="movement.set(null)">Отмена</button><button class="primary" [disabled]="busyId() || !moveForm.valid">Записать {{kind==='in'?'приход':'расход'}}</button></div></form></app-inventory-dialog>}
+        @if(stockSettings()){<app-inventory-dialog heading="Настройки позиции" [busy]="!!busyId()" (dismissed)="stockSettings.set(false)">
+          <form (ngSubmit)="saveItemSettings(item)"><div class="stack"><label>Минимальный остаток<input name="minimum" type="number" min="0" step="0.01" [(ngModel)]="menuMinimum" required></label>
+            @if(item.category==='Магниты'){<label>Для игры<select name="game" [(ngModel)]="menuGameId"><option value="">Универсальный магнит</option>@for(g of gamesForLocation(item.location_id);track g.id){<option [value]="g.id">{{g.name}}</option>}</select></label>}</div>
+          @if(historyError()){<p role="alert" class="error">{{historyError()}}</p>}<div class="actions"><button type="button" (click)="removeItem(item)">Удалить позицию</button><button type="button" (click)="stockSettings.set(false)">Отмена</button><button class="primary" [disabled]="busyId()">Сохранить</button></div></form></app-inventory-dialog>}
+      }@else{
+        <div class="v-head"><h1>Остатки</h1><button class="primary" (click)="showCreate()">Добавить позицию</button></div>
+        <div class="toolbar"><input type="search" aria-label="Поиск по названию запаса" placeholder="Поиск по названию запаса" [ngModel]="search()" (ngModelChange)="search.set($event)"/>
+        <select aria-label="Фильтр по категории" [ngModel]="categoryFilter()" (ngModelChange)="categoryFilter.set($event)"><option value="">Все категории</option>@for(c of categoryOptions();track c){<option [value]="c">{{c}}</option>}</select>
+        <select aria-label="Фильтр по зоне" [ngModel]="stockZone()" (ngModelChange)="stockZone.set($event)"><option value="">Все зоны</option>@for(z of stockZoneOptions();track z.id){<option [value]="z.id">{{z.name}}</option>}</select></div>
+        <div class="surface"><div class="cap"><h3>Запасы по месту хранения</h3><small>{{filteredItems().length}} поз.</small></div><div class="scroller"><table><thead><tr><th>Название</th><th>Категория</th><th>Где хранится</th><th>Остаток</th></tr></thead><tbody>
+          @for(item of filteredItems();track item.id){<tr tabindex="0" (click)="openItemMenu(item)" (keydown.enter)="openItemMenu(item)" (keydown.space)="$event.preventDefault();openItemMenu(item)"><td><b>{{item.name}}</b></td><td>{{item.category}}</td><td>{{item.zone_name?item.zone_name+' · ':''}}{{item.storage || item.location_name}}@if(!locationId() && item.storage){<small>{{item.location_name}}</small>}</td><td><strong>{{displayNumber(item.quantity)}}</strong> {{item.unit}}@if(item.low_stock){<small>Мало на складе</small>}</td></tr>}
+        </tbody></table></div>@if(!filteredItems().length){<p class="empty muted">{{loading()?'Загружаем остатки…':'По выбранным условиям позиций нет.'}}</p>}</div>
+        <div class="actions"><button (click)="load()" [disabled]="loading()">Обновить</button><button (click)="exportPdf()" [disabled]="exportingPdf() || loading() || !filteredItems().length">Экспорт PDF</button></div>
+      }
+      @if(formOpen()){
+      <app-inventory-dialog heading="Новая позиция запасов" [busy]="saving()" (dismissed)="formOpen.set(false)">
+        <form #newStock="ngForm" (ngSubmit)="create()"><div class="formgrid"><label>Название<input name="name" [(ngModel)]="draft.name" minlength="2" maxlength="120" required></label>
+          <label>Категория<input list="stock-categories" name="category" [(ngModel)]="draft.category" minlength="2" maxlength="80" required/><datalist id="stock-categories">@for(c of categories;track c){<option [value]="c"></option>}@for(c of categoryOptions();track c){<option [value]="c"></option>}</datalist></label>
+          @if(!locationId()){<label>Локация<select name="location" [ngModel]="draft.locationId" (ngModelChange)="draft.locationId=$event;draft.zoneId='';loadZones($event)" required><option value="">Выберите локацию</option>@for(l of locations();track l.id){<option [value]="l.id">{{l.name}}</option>}</select></label>}
+          <label>Зона<select name="zone" [(ngModel)]="draft.zoneId"><option value="">Без зоны</option>@for(z of stockZones();track z.id){<option [value]="z.id">{{z.name}}</option>}</select></label>
+          <label>Место<input name="storage" maxlength="250" [(ngModel)]="draft.storage" placeholder="Шкаф А, полка 2"></label>
+          <label>Единица<select name="unit" [(ngModel)]="draft.unit">@for(u of units;track u){<option [value]="u">{{u}}</option>}</select></label>
+          <label>Начальный остаток<input type="number" name="quantity" min="0" max="1000000" step=".01" [(ngModel)]="draft.quantity" required></label>
+        </div><details class="extra"><summary>Дополнительные настройки</summary><div class="formgrid"><label>Минимальный остаток<input name="min" type="number" min="0" step=".01" [(ngModel)]="draft.minimumQuantity"></label>
+        @if(draft.category==='Магниты'){<label>Игра<select name="game" [(ngModel)]="draft.gameId"><option value="">Универсальный магнит</option>@for(g of gamesForLocation(draft.locationId);track g.id){<option [value]="g.id">{{g.name}}</option>}</select></label>}<label>Комментарий<input name="notes" maxlength="500" [(ngModel)]="draft.notes"></label></div></details>
+        @if(error()){<p role="alert" class="error">{{error()}}</p>}<div class="actions"><button type="button" (click)="formOpen.set(false)">Отмена</button><button class="primary" [disabled]="saving() || !newStock.valid || !draft.locationId">Создать позицию</button></div></form>
+      </app-inventory-dialog>}
+    </div>
+  }
+</section></main>

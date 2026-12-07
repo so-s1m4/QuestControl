@@ -1,0 +1,87 @@
+<app-inventory-mobile-frame [locationName]="state()?.locationName || ''">
+  @if(error()) { <div class="mnotice warn" role="alert"><div><b>{{error()}}</b>
+    @if(!ended()) { <button class="mlight" (click)="error.set('');refresh()">Обновить</button> }</div></div> }
+  @if(!ended()) {
+    @if(state();as s) {
+      <div class="mhead"><div class="meyebrow">Инвентаризация @if(stage()==='scan'){ · {{period()}} }</div>
+        @switch(stage()){
+          @case('scan'){<div class="mbrow"><h1>Обход</h1><span class="mchip">{{s.checkedCount}} из {{s.totalCount}} учтено</span></div>}
+          @case('pair'){<h1>Подключить телефон</h1><p>Вы открыли приглашение с компьютера.</p>}
+          @case('remaining'){<h1>Осталось найти</h1><p>{{period()}} · Учтено {{s.checkedCount}} из {{s.totalCount}}</p>}
+          @case('manual'){<h1>Найти по ID</h1><p>Введите номер с наклейки или карточки предмета.</p>}
+          @case('missing'){<h1>Предмет не найден</h1><p>Проверьте указанное место перед отметкой.</p>}
+          @case('place'){<h1>Фактическое место</h1><p>Где вы нашли предмет во время обхода?</p>}
+          @case('required'){<h1>Фото для проверки</h1><p>{{selected()?.item_name}}</p>}
+          @case('done'){<h1>Все предметы учтены</h1><p>{{s.locationName}} · {{period()}}</p>}
+        }
+      </div>
+      @switch(stage()){
+        @case('pair'){
+          <section class="mcard"><div class="mempty"><div class="mheroicon"><i class="mi phone"></i></div><h2>Обход · {{period()}}</h2><p>Сканируйте технику телефоном. Результаты появятся на компьютере.</p></div>
+          <div class="mrule"></div><div class="mkv"><span>Локация</span><b>{{s.locationName}}</b></div><div class="mkv"><span>Проверено</span><b>{{s.checkedCount}} из {{s.totalCount}}</b></div><div class="mkv"><span>Осталось найти</span><b>{{remaining().length}}</b></div></section>
+          <button class="mbtn bright" [disabled]="busy()" (click)="connect()"><i class="mi scan"></i>Подключиться и открыть камеру</button>
+        }
+        @case('scan'){
+          <app-qr-scanner [inventoryMode]="true" [continuous]="true" [autoStart]="true" (scanned)="scan($event)" />
+          @if(feedback();as f){ <div class="mnotice" [class.ok]="!f.duplicate" role="status"><i class="mi" [class.check]="!f.duplicate" [class.refresh]="f.duplicate"></i><div><b>{{f.title}}</b><p>{{f.body}}</p></div></div> }
+          @if(selected();as e){@if(e.status==='FOUND' || e.status==='MOVED'){
+            <button class="mlight" (click)="select(e,'place')" [disabled]="busy()"><i class="mi pin"></i>Указать фактическое место</button>}}
+          <button class="mlight" (click)="navigate('manual')" [disabled]="busy()"><i class="mi keys"></i>Ввести ID вручную</button>
+          <section class="mcard"><button class="mbrow rowlink" (click)="navigate('remaining')" [disabled]="busy()"><h2>Осталось найти</h2><span class="mchip">{{remaining().length}}</span></button>
+            @if(remaining()[0];as e){<div class="mrule"></div><button class="mbrow rowlink" (click)="navigate('remaining')" [disabled]="busy()"><div><small class="mono">{{identity(e).code}}</small><h3>{{identity(e).name}}</h3><p>{{e.expected_zone_name || 'Без зоны'}} → {{e.expected_storage}}</p></div><i class="mi right"></i></button>}
+            @else{<p>Все предметы получили отметку.</p><button class="mbtn bright" (click)="navigate('done')" [disabled]="busy()">Итоги обхода</button>}
+          </section>
+        }
+        @case('remaining'){
+          @for(group of groups();track group.zone){
+            <section class="mcard"><div class="mbrow"><h2>{{group.zone}}</h2><span class="mchip">{{group.size}}</span></div>
+              @for(place of group.places;track place.name){<div class="mrule"></div><div class="mdim">{{place.name}}</div>
+                @for(e of place.items;track e.asset_id){
+                  <button class="mrow rowlink" (click)="select(e,'missing')"><span class="micon"><i class="mi layers"></i></span><span><small class="mono">{{identity(e).code}}</small><h3>{{identity(e).name}}</h3></span><i class="mi right"></i></button>
+                }}
+            </section>
+          } @empty {<div class="mcard">Все предметы получили отметку.</div>}
+          <button class="mbtn bright" (click)="backToScan()"><i class="mi scan"></i>Продолжить сканирование</button>
+        }
+        @case('manual'){
+          <section class="mcard"><label class="mlabel" for="manual-id">Инвентарный ID</label><input id="manual-id" class="minput" [value]="filter()" (input)="filter.set($any($event.target).value)" autocomplete="off" />
+          @for(e of matches();track e.asset_id){<div class="mrule"></div><div class="mrow"><span class="micon"><i class="mi layers"></i></span><div><small class="mono">{{identity(e).code}}</small><h3>{{identity(e).name}}</h3></div></div><div class="mkv"><span>Ожидаемое место</span><b>{{e.expected_zone_name}} · {{e.expected_storage}}</b></div>
+            <button class="mbtn bright" (click)="manual(e)" [disabled]="busy()"><i class="mi check"></i>Отметить найденным</button>}
+          @if(filter().trim() && !matches().length){<p>Предмет с таким ID не найден.</p>}</section>
+          <button class="mbtn" (click)="backToScan()" [disabled]="busy()"><i class="mi scan"></i>Вернуться к сканеру</button>
+        }
+        @case('missing'){
+          @if(selected();as e){
+            <section class="mcard"><div class="mrow"><span class="micon"><i class="mi layers"></i></span><div><small class="mono">{{identity(e).code}}</small><h3>{{identity(e).name}}</h3></div></div>
+            <div class="mkv"><span>Зона</span><b>{{e.expected_zone_name || 'Без зоны'}}</b></div><div class="mkv"><span>Место</span><b>{{e.expected_storage}}</b></div></section>
+            <div class="mnotice warn"><i class="mi alert"></i><div><b>Отметка попадёт в протокол</b><p>{{identity(e).code}} будет перечислен среди отсутствующих предметов.</p></div></div>
+            <button class="mbtn bright" (click)="missing()" [disabled]="busy() || e.status!=='UNACCOUNTED'"><i class="mi check"></i>Отметить отсутствующим</button>
+          }
+          <button class="mbtn" (click)="backToScan()" [disabled]="busy()"><i class="mi scan"></i>Продолжить поиск</button>
+        }
+        @case('place'){
+          @if(selected();as e){
+            <section class="mcard"><div class="mrow"><span class="micon"><i class="mi layers"></i></span><div><small class="mono">{{identity(e).code}}</small><h3>{{identity(e).name}}</h3></div></div>
+              <div class="mkv"><span>По карточке</span><b>{{e.expected_zone_name}} · {{e.expected_storage}}</b></div>
+              <label class="mlabel" for="actual-zone">Фактическая зона</label><select class="minput" id="actual-zone" [value]="zone()" (change)="zone.set($any($event.target).value)"><option value="">Без зоны</option>@for(z of s.zones;track z.id){<option [value]="z.name">{{z.name}}</option>}</select>
+              <label class="mlabel" for="actual-storage">Место</label><input id="actual-storage" class="minput" [value]="place()" (input)="place.set($any($event.target).value)" maxlength="250" />
+            </section>
+            <button class="mbtn bright" (click)="moved()" [disabled]="busy()||!place().trim()"><i class="mi check"></i>Сохранить в обходе</button>
+          }
+          <button class="mbtn" (click)="backToScan()" [disabled]="busy()"><i class="mi scan"></i>Вернуться к сканеру</button>
+        }
+        @case('required'){
+          <app-qr-scanner [inventoryMode]="true" [autoStart]="true" [photoMode]="true" captureLabel="Снять и учесть предмет" [disabled]="busy()" (captured)="upload($event)" />
+          <div class="mnotice"><i class="mi camera"></i><div><b>Для этого предмета требуется фото</b><p>Отметка появится после сохранения снимка.</p></div></div>
+          <button class="mlight" (click)="backToScan()" [disabled]="busy()">Вернуться к сканеру</button>
+        }
+        @case('done'){
+          <section class="mcard"><div class="mempty"><div class="mheroicon"><i class="mi check"></i></div><h2>{{s.checkedCount}} из {{s.totalCount}}</h2><p>Результаты переданы на компьютер.</p></div>
+            <div class="mrule"></div><div class="mkv"><span>Найдено</span><b>{{s.foundCount}}</b></div><div class="mkv"><span>Отсутствует</span><b>{{s.missingCount}}</b></div><div class="mkv"><span>Без отметки</span><b>{{remaining().length}}</b></div></section>
+          <div class="mnotice"><i class="mi screen"></i><div><b>Дальше — на компьютере</b><p>Администратор сверит результаты и сформирует протокол.</p></div></div>
+          <button class="mlight" (click)="backToScan()">Вернуться к сканеру</button>
+        }
+      }
+    } @else if(!error()) { <p role="status">Подключаем телефон…</p> }
+  }
+</app-inventory-mobile-frame>

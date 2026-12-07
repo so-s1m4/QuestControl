@@ -34,6 +34,29 @@ export async function decodeImageQr(file: Blob): Promise<string | null> {
   selector: "app-qr-scanner",
   standalone: true,
   template: `
+    @if (inventoryMode()) {
+      <div class="cam-frame"><div class="mcam">
+        <video #view playsinline muted></video>
+        <div class="camtop"><span class="camlabel"><i class="mi" [class.scan]="!photoMode()" [class.camera]="photoMode()"></i>{{ photoMode() ? 'Камера' : 'QR-сканер' }}</span>
+          @if (canTorch()) { <button type="button" class="mic" aria-label="Фонарик" [attr.aria-pressed]="torch()" (click)="toggleTorch()"><i class="mi flash"></i></button> }
+        </div>
+        @if (!active()) {
+          <div class="camfallback">
+            @if (starting()) { <p role="status">Открываем камеру…</p> }
+            @else {
+              @if (error()) { <p role="alert">{{ error() }}</p> }
+              <button type="button" class="mbtn" (click)="start()">Открыть камеру</button>
+              @if (!photoMode()) { <button type="button" class="mbtn" (click)="file.click()">Считать QR с фото</button> }
+            }
+          </div>
+        } @else if (!photoMode()) { <div class="mguide"></div> }
+        <div class="mcap">{{ photoMode() ? 'Предмет и наклейка должны быть видны' : 'Поместите наклейку в рамку' }}</div>
+      </div>
+      <input #file class="filehide" type="file" accept="image/*" capture="environment" (change)="photoMode() ? readPhotoFile($event) : readImage($event)" />
+      @if (photoMode()) { <button class="mbtn bright" type="button" [disabled]="disabled() || capturing()" (click)="active() ? capture() : file.click()"><i class="mi camera"></i>{{ disabled() ? 'Сохраняем…' : captureLabel() }}</button> }
+      @if (error() && active()) { <p class="err" role="alert">{{ error() }}</p> }
+      </div>
+    } @else {
     <div class="scanner">
       <video #view [hidden]="!active() && !starting()" playsinline muted></video>
       <div class="scan-controls">
@@ -46,6 +69,7 @@ export async function decodeImageQr(file: Blob): Promise<string | null> {
       </div>
       @if (error()) { <p role="alert">{{ error() }}</p> }
     </div>
+    }
   `,
   styles: `
     .scanner{display:grid;gap:8px}.scan-controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
@@ -56,6 +80,14 @@ export async function decodeImageQr(file: Blob): Promise<string | null> {
   `,
 })
 export class QrScannerComponent implements OnDestroy {
+  readonly inventoryMode = input(false);
+  readonly photoMode = input(false);
+  readonly disabled = input(false);
+  readonly captureLabel = input("Сфотографировать");
+  readonly captured = output<Blob>();
+  readonly canTorch = signal(false);
+  readonly torch = signal(false);
+  readonly capturing = signal(false);
   readonly continuous = input(false);
   readonly autoStart = input(false);
   readonly ignoredCameraCode = input("");
@@ -63,7 +95,7 @@ export class QrScannerComponent implements OnDestroy {
   readonly active = signal(false);
   readonly starting = signal(false);
   readonly error = signal("");
-  @ViewChild("view", { static: true }) private view!: ElementRef<HTMLVideoElement>;
+  @ViewChild("view") private view!: ElementRef<HTMLVideoElement>;
   private readonly canvas = document.createElement("canvas");
   private stream: MediaStream | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -100,7 +132,8 @@ export class QrScannerComponent implements OnDestroy {
       await video.play();
       if (generation !== this.generation) return;
       this.active.set(true);
-      this.readFrame();
+      this.canTorch.set(Boolean((stream.getVideoTracks()[0]?.getCapabilities?.() as (MediaTrackCapabilities & {torch?: boolean}) | undefined)?.torch));
+      if (!this.photoMode()) this.readFrame();
     } catch {
       if (generation !== this.generation) return;
       this.stop();
@@ -116,6 +149,7 @@ export class QrScannerComponent implements OnDestroy {
     if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
       const code = readCanvasQr(video, video.videoWidth, video.videoHeight, this.canvas);
       if (code) this.publish(code);
+      else if (this.inventoryMode() && Date.now() - this.previousAt > 700) this.previous = "";
     }
     if (this.active()) this.timer = setTimeout(() => this.readFrame(), 190);
   }
@@ -138,11 +172,49 @@ export class QrScannerComponent implements OnDestroy {
   private publish(code: string, force = false) {
     if (!force && code.trim().toLowerCase() === this.ignoredCameraCode()) return;
     const now = Date.now();
-    if (!force && code === this.previous && now - this.previousAt < 2500) return;
+    if (!force && code === this.previous && (this.inventoryMode() || now - this.previousAt < 2500)) {
+      if (this.inventoryMode()) this.previousAt = now;
+      return;
+    }
     this.previous = code;
     this.previousAt = now;
     if (!this.continuous()) this.stop();
     this.scanned.emit(code);
+  }
+
+  async toggleTorch() {
+    const track = this.stream?.getVideoTracks()[0];
+    if (!track || !this.canTorch()) return;
+    const enabled = !this.torch();
+    try {
+      await track.applyConstraints({ advanced: [{ torch: enabled } as MediaTrackConstraintSet] });
+      this.torch.set(enabled);
+    } catch { this.error.set("Не удалось переключить фонарик."); }
+  }
+
+  async capture() {
+    const video = this.view?.nativeElement;
+    if (this.disabled() || this.capturing() || !video?.videoWidth) return;
+    this.capturing.set(true);
+    try {
+      const canvas = document.createElement("canvas");
+      const scale = Math.min(1, 1900 / Math.max(video.videoWidth, video.videoHeight));
+      canvas.width = Math.round(video.videoWidth * scale);
+      canvas.height = Math.round(video.videoHeight * scale);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error();
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const photo = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", .85));
+      if (!photo) throw new Error();
+      this.captured.emit(photo);
+    } catch { this.error.set("Не удалось сделать снимок. Попробуйте ещё раз."); }
+    finally { this.capturing.set(false); }
+  }
+
+  readPhotoFile(event: Event) {
+    const field = event.target as HTMLInputElement;
+    if (field.files?.[0] && !this.disabled()) this.captured.emit(field.files[0]);
+    field.value = "";
   }
 
   stop() {
@@ -153,6 +225,8 @@ export class QrScannerComponent implements OnDestroy {
     this.stream = null;
     if (this.view) this.view.nativeElement.srcObject = null;
     this.previous = "";
+    this.canTorch.set(false);
+    this.torch.set(false);
     this.active.set(false);
     this.starting.set(false);
   }

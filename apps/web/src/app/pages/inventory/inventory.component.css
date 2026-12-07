@@ -1,0 +1,7 @@
+.inventory-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid var(--inv-line);margin:0 0 25px;padding-bottom:12px}
+.inventory-tabs button{font:600 14px Manrope,Arial,sans-serif;padding:8px 14px;color:var(--inv-muted);background:transparent;box-shadow:none;border:1px solid transparent;border-radius:9px}
+.inventory-tabs button.active{background:var(--inv-active);color:var(--inv-text);border-color:var(--inv-line)}
+.kv small{display:block;color:var(--inv-muted);font-weight:400}.extra{margin:16px 0}.extra summary{cursor:pointer;color:var(--inv-muted)}
+@media(min-width:761px){main:not(.checkin-page)>.workspace{padding:28px 34px 40px}}@media(max-width:760px){.inventory-tabs{gap:2px}.inventory-tabs button{padding:8px 10px}}
+:host-context(html.dark-theme) main>.workspace .inventory-tabs button:not(.active){border-color:transparent!important;background:transparent!important;box-shadow:none!important;color:#aaa9a5!important}
+:host-context(html.dark-theme) main>.workspace .inventory-tabs button.active{border-color:#3a3a39!important;background:#292929!important;color:#f3f3ef!important}

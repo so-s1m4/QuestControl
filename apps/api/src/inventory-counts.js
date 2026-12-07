@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { inventoryReportAdmin, inventoryReportPayload } from "./inventory-count-report.js";
+import { inventoryReportAdmin, inventoryReportPayload, inventoryReportSigners } from "./inventory-count-report.js";
 
 const qrPattern = /^qc-inventory:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i;
 export function parseInventoryQr(value) {
@@ -13,7 +13,10 @@ const assetName = z.string().trim().min(1).max(120).refine(value => !value.inclu
 const categoryInput = z.object({ locationId: id, name: z.string().trim().min(1).max(80).refine(value => !value.includes("\0")) });
 const imageLimit = 5 * 1024 * 1024;
 const verdicts = ["ACCEPTED", "REWORK", "NONCOMPLIANT"];
-const assetStorageFields = { expectedStorage: storage, zoneId: id.nullable().optional(), categoryId: id.nullable().optional() };
+const assetStorageFields = {
+  expectedStorage: storage, zoneId: id.nullable().optional(), categoryId: id.nullable().optional(),
+  registrationPhotoRequired: z.boolean().optional(), countPhotoRequired: z.boolean().optional(),
+};
 const assetInput = z.union([
   z.object({ locationId: id, name: assetName, ...assetStorageFields }),
   z.object({ itemId: id, ...assetStorageFields }),
@@ -53,11 +56,27 @@ function countQr(body) {
   return qr;
 }
 
-async function recordCountQr(client, countId, qr, userId) {
-  const { rows: [entry] } = await client.query(`SELECT e.asset_id,e.status,e.item_name
+const hasPhotoSql = "EXISTS (SELECT 1 FROM inventory_count_photos p WHERE p.count_id=e.count_id AND p.asset_id=e.asset_id)";
+
+async function saveCountPhoto(client, countId, entry, userId, body) {
+  if (body.base64 === undefined && body.mimeType === undefined) return entry.has_photo;
+  const input = photoInput.parse(body);
+  await client.query(`INSERT INTO inventory_count_photos(count_id,asset_id,mime_type,photo,submitted_by)
+    VALUES($1,$2,$3,$4,$5) ON CONFLICT(count_id,asset_id) DO NOTHING`,
+  [countId, entry.asset_id, input.mimeType, readPhoto(input), userId]);
+  return true;
+}
+
+async function recordCountQr(client, countId, body, userId) {
+  const qr = countQr(body);
+  const { rows: [entry] } = await client.query(`SELECT e.asset_id,e.status,e.item_name,e.count_photo_required,${hasPhotoSql} AS has_photo
     FROM inventory_count_entries e JOIN inventory_assets a ON a.id=e.asset_id
-    WHERE e.count_id=$1 AND a.qr_token=$2 AND a.retired_at IS NULL`, [countId, qr]);
+    WHERE e.count_id=$1 AND a.qr_token=$2 AND a.retired_at IS NULL FOR UPDATE OF e`, [countId, qr]);
   if (!entry) fail(404, "QR_NOT_IN_COUNT");
+  const hasPhoto = await saveCountPhoto(client, countId, entry, userId, body);
+  if (entry.count_photo_required && !hasPhoto) {
+    return { requiresPhoto: true, assetId: entry.asset_id, itemName: entry.item_name, alreadyCounted: false, status: entry.status };
+  }
   if (entry.status !== "MOVED") {
     await client.query(`UPDATE inventory_count_entries SET status='FOUND',method='QR',
       actual_storage=CASE WHEN status='FOUND' THEN actual_storage ELSE expected_storage END,
@@ -69,6 +88,27 @@ async function recordCountQr(client, countId, qr, userId) {
     assetId: entry.asset_id, itemName: entry.item_name, alreadyCounted: ["FOUND", "MOVED"].includes(entry.status),
     status: entry.status === "MOVED" ? "MOVED" : "FOUND",
   };
+}
+
+async function updateCountEntry(client, countId, assetId, body, userId) {
+  const input = entryInput.parse(body);
+  if (input.status === "MOVED" && !input.actualStorage) fail(400, "ACTUAL_STORAGE_REQUIRED");
+  const { rows: [entry] } = await client.query(`SELECT asset_id,status,method,expected_storage,count_photo_required,
+      ${hasPhotoSql} AS has_photo FROM inventory_count_entries e
+    WHERE count_id=$1 AND asset_id=$2 FOR UPDATE OF e`,
+    [countId, assetId]);
+  if (!entry) fail(404, "COUNT_ENTRY_NOT_FOUND");
+  const recordedByQr = entry.method === "QR" && input.status !== "MISSING";
+  if (!recordedByQr && input.status !== "MISSING" && !input.note) fail(400, "MANUAL_REASON_REQUIRED");
+  if (input.status !== "MISSING") {
+    const hasPhoto = await saveCountPhoto(client, countId, entry, userId, body);
+    if (entry.count_photo_required && !hasPhoto) fail(409, "COUNT_PHOTO_REQUIRED");
+  }
+  await client.query(`UPDATE inventory_count_entries SET status=$3,method=$4,actual_storage=$5,note=$6,
+      checked_by=$7,checked_at=now() WHERE count_id=$1 AND asset_id=$2`,
+  [countId, assetId, input.status, recordedByQr ? "QR" : "MANUAL",
+    input.status === "FOUND" ? entry.expected_storage : input.status === "MOVED" ? input.actualStorage : null,
+    input.note || null, userId]);
 }
 
 async function recordMissing(client, countId, assetId, userId) {
@@ -133,8 +173,8 @@ export async function createDueInventoryCounts(db, now = new Date()) {
       ON CONFLICT(location_id,period) DO NOTHING
       RETURNING id,location_id,period,timezone
     )
-    INSERT INTO inventory_count_entries(count_id,asset_id,item_name,expected_storage,expected_zone_id,expected_zone_name)
-    SELECT c.id,a.id,a.name,a.expected_storage,z.id,z.name
+    INSERT INTO inventory_count_entries(count_id,asset_id,item_name,expected_storage,expected_zone_id,expected_zone_name,count_photo_required)
+    SELECT c.id,a.id,a.name,a.expected_storage,z.id,z.name,a.count_photo_required
     FROM created c JOIN inventory_assets a ON a.location_id=c.location_id AND a.retired_at IS NULL
     LEFT JOIN rooms z ON z.id=a.zone_id AND z.location_id=a.location_id
     WHERE a.created_at < (c.period + interval '1 month') AT TIME ZONE c.timezone`,
@@ -148,6 +188,17 @@ async function checkInventoryZone(client, locationId, zoneId) {
   const { rows: [zone] } = await client.query("SELECT name FROM rooms WHERE id=$1 AND location_id=$2 FOR SHARE", [zoneId, locationId]);
   if (!zone) fail(400, "ZONE_NOT_IN_LOCATION");
   return zone.name;
+}
+
+// Printed inventory IDs live at the start of legacy item names as well as new ones.
+async function checkLabelId(client, locationId, name, except = null) {
+  const match = name?.match(/^([a-z]{1,6}\d{1,8})\s+·\s+/i);
+  if (!match) return;
+  const { rowCount } = await client.query(`SELECT 1 FROM inventory_assets WHERE location_id=$1
+    AND retired_at IS NULL AND id IS DISTINCT FROM $3::uuid
+    AND upper(substring(name from '^([A-Za-z]{1,6}[0-9]{1,8})[[:space:]]+·[[:space:]]+'))=$2 LIMIT 1`,
+    [locationId, match[1].toUpperCase(), except]);
+  if (rowCount) fail(409, "INVENTORY_ID_ALREADY_EXISTS");
 }
 
 async function requireAssetLocation(client, req, access, locationId) {
@@ -262,7 +313,7 @@ async function sendCountReminders(db, sendTelegram) {
     try {
       const title = count.overdue ? "Инвентаризация электроники просрочена" : "Проведите инвентаризацию электроники";
       const location = count.location_name.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-      await sendTelegram(count.chat_id, `<b>${title}</b>\n${location} · ${count.period.slice(0, 7)}\nСрок: ${count.due_day}\nОткройте раздел «Электроника» в инвентаре QuestControl.`);
+      await sendTelegram(count.chat_id, `<b>${title}</b>\n${location} · ${count.period.slice(0, 7)}\nСрок: ${count.due_day}\nОткройте «Инвентарь → Инвентаризации» в QuestControl.`);
       await db.query(
         "UPDATE inventory_count_reminders SET sent_at=now(),claim_token=NULL,claim_until=NULL WHERE count_id=$1 AND recipient_id=$2 AND local_day=$3 AND claim_token=$4",
         [count.id, count.assignee_id, count.local_day, claim.claim_token],
@@ -294,7 +345,7 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
     if (!await locationAllowed(req, locationId)) fail(403, "LOCATION_FORBIDDEN");
     const management = managers.includes(req.user.role);
     const [assets, categories, counts, schedules, assignees] = await Promise.all([
-      db.query(`SELECT a.id,a.item_id,a.name AS item_name,a.expected_storage,a.qr_token,a.label_scanned_at,
+      db.query(`SELECT a.id,a.item_id,a.name AS item_name,a.expected_storage,a.qr_token,a.label_scanned_at,a.registration_photo_required,a.count_photo_required,
         z.id AS zone_id,z.name AS zone_name,ca.id AS category_id,ca.name AS category_name,
         ch.id AS check_id,ch.verdict,ch.explanation,ch.submitted_at,ch.evaluated_at
         FROM inventory_assets a
@@ -354,55 +405,64 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       )).rows[0] : input;
       if (!identity) fail(404, "ITEM_NOT_FOUND");
       await requireAssetLocation(client, req, locationAllowed, identity.locationId);
+      await checkLabelId(client, identity.locationId, identity.name);
       const zoneName = await checkInventoryZone(client, identity.locationId, input.zoneId);
       await checkInventoryCategory(client, identity.locationId, input.categoryId);
       const { rows: [row] } = await client.query(
-        `INSERT INTO inventory_assets(location_id,name,expected_storage,created_by,zone_id,category_id)
-         VALUES($1,$2,$3,$4,$5,$6) RETURNING id,location_id,name,expected_storage,qr_token,zone_id,category_id`,
-        [identity.locationId, identity.name, input.expectedStorage, req.user.sub, input.zoneId ?? null, input.categoryId ?? null],
+        `INSERT INTO inventory_assets(location_id,name,expected_storage,created_by,zone_id,category_id,registration_photo_required,count_photo_required)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,location_id,name,expected_storage,qr_token,zone_id,category_id,registration_photo_required,count_photo_required`,
+        [identity.locationId, identity.name, input.expectedStorage, req.user.sub, input.zoneId ?? null, input.categoryId ?? null, input.registrationPhotoRequired ?? true, input.countPhotoRequired ?? false],
       );
       await client.query(
         `WITH latest_open AS (
            SELECT id FROM inventory_counts WHERE location_id=$1 AND completed_at IS NULL
            ORDER BY period DESC LIMIT 1 FOR UPDATE
          )
-         INSERT INTO inventory_count_entries(count_id,asset_id,item_name,expected_storage,expected_zone_id,expected_zone_name)
-         SELECT id,$2,$3,$4,$5,$6 FROM latest_open`,
-        [row.location_id, row.id, row.name, row.expected_storage, row.zone_id, zoneName],
+         INSERT INTO inventory_count_entries(count_id,asset_id,item_name,expected_storage,expected_zone_id,expected_zone_name,count_photo_required)
+         SELECT id,$2,$3,$4,$5,$6,$7 FROM latest_open`,
+        [row.location_id, row.id, row.name, row.expected_storage, row.zone_id, zoneName, input.countPhotoRequired ?? false],
       );
       return row;
     });
     await audit(req, "inventory.asset.create", "inventory_asset", asset.id, null,
-      { locationId: asset.location_id, name: asset.name, expectedStorage: asset.expected_storage, zoneId: asset.zone_id, categoryId: asset.category_id });
-    res.status(201).json({ id: asset.id, qr_code: `qc-inventory:${asset.qr_token}` });
+      { locationId: asset.location_id, name: asset.name, expectedStorage: asset.expected_storage, zoneId: asset.zone_id, categoryId: asset.category_id, registrationPhotoRequired: asset.registration_photo_required, countPhotoRequired: asset.count_photo_required });
+    res.status(201).json({ id: asset.id, qr_code: `qc-inventory:${asset.qr_token}`, registration_photo_required: asset.registration_photo_required, count_photo_required: asset.count_photo_required });
   }));
 
   app.patch("/inventory/electronics/assets/:assetId", auth, use(async (req, res) => {
     if (!manageAssets(req.user.role)) fail(403, "FORBIDDEN");
     const asset = await scopedAsset(db, req, locationAllowed, id.parse(req.params.assetId));
-    const { name, expectedStorage, zoneId, categoryId } = editAssetInput.parse(req.body);
+    const { name, expectedStorage, zoneId, categoryId, registrationPhotoRequired, countPhotoRequired } = editAssetInput.parse(req.body);
     const updated = await inTransaction(db, async client => {
+      await lockCountCreation(client);
+      if (name && name !== asset.name) await checkLabelId(client, asset.location_id, name, asset.id);
       await checkInventoryZone(client, asset.location_id, zoneId);
       await checkInventoryCategory(client, asset.location_id, categoryId);
       const { rows: [row] } = await client.query(
         `UPDATE inventory_assets SET name=COALESCE($2,name),expected_storage=COALESCE($3,expected_storage),
            zone_id=CASE WHEN $4::boolean THEN $5::uuid ELSE zone_id END,
-           category_id=CASE WHEN $6::boolean THEN $7::uuid ELSE category_id END
-         WHERE id=$1 AND retired_at IS NULL RETURNING name,expected_storage,zone_id,category_id`,
-        [asset.id, name, expectedStorage, zoneId !== undefined, zoneId ?? null, categoryId !== undefined, categoryId ?? null],
+           category_id=CASE WHEN $6::boolean THEN $7::uuid ELSE category_id END,
+           registration_photo_required=COALESCE($8,registration_photo_required),count_photo_required=COALESCE($9,count_photo_required)
+         WHERE id=$1 AND retired_at IS NULL RETURNING name,expected_storage,zone_id,category_id,registration_photo_required,count_photo_required`,
+        [asset.id, name, expectedStorage, zoneId !== undefined, zoneId ?? null, categoryId !== undefined, categoryId ?? null, registrationPhotoRequired ?? null,countPhotoRequired ?? null],
       );
       if (!row) fail(404, "ASSET_NOT_FOUND");
+      if (countPhotoRequired !== undefined) {
+        await client.query(`UPDATE inventory_count_entries e SET count_photo_required=$2 FROM inventory_counts c
+          WHERE e.count_id=c.id AND e.asset_id=$1 AND c.completed_at IS NULL AND e.status='UNACCOUNTED'`, [asset.id, countPhotoRequired]);
+      }
       return row;
     });
     await audit(req, "inventory.asset.storage", "inventory_asset", asset.id,
-      { name: asset.name, expectedStorage: asset.expected_storage, zoneId: asset.zone_id, categoryId: asset.category_id },
-      { name: updated.name, expectedStorage: updated.expected_storage, zoneId: updated.zone_id, categoryId: updated.category_id });
+      { name: asset.name, expectedStorage: asset.expected_storage, zoneId: asset.zone_id, categoryId: asset.category_id, registrationPhotoRequired: asset.registration_photo_required, countPhotoRequired: asset.count_photo_required },
+      { name: updated.name, expectedStorage: updated.expected_storage, zoneId: updated.zone_id, categoryId: updated.category_id, registrationPhotoRequired: updated.registration_photo_required, countPhotoRequired: updated.count_photo_required });
     res.status(204).end();
   }));
 
   app.delete("/inventory/electronics/assets/:assetId", auth, use(async (req, res) => {
     if (!managers.includes(req.user.role)) fail(403, "FORBIDDEN");
     const assetId = id.parse(req.params.assetId);
+    const reason = z.string().trim().max(500).optional().parse(req.body?.reason);
     const { rows: removed } = await inTransaction(db, async client => {
       await lockCountCreation(client);
       const asset = await scopedAsset(client, req, locationAllowed, assetId, true);
@@ -419,7 +479,7 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       );
     });
     await audit(req, "inventory.asset.retire", "inventory_asset", assetId, null,
-      { removedFromOpenCounts: removed.map(row => row.count_id) });
+      { reason, removedFromOpenCounts: removed.map(row => row.count_id) });
     res.status(204).end();
   }));
 
@@ -438,7 +498,7 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
     const asset = await scopedAsset(db, req, locationAllowed, id.parse(req.params.assetId));
     if (parseInventoryQr(scanInput.parse(req.body).code) !== asset.qr_token) fail(409, "LABEL_MISMATCH");
     const { rows: [row] } = await db.query(`UPDATE inventory_assets SET label_scanned_at=COALESCE(label_scanned_at,now())
-      WHERE id=$1 AND qr_token=$2 RETURNING label_scanned_at`, [asset.id, asset.qr_token]);
+      WHERE id=$1 AND retired_at IS NULL AND qr_token=$2 RETURNING label_scanned_at,registration_photo_required`, [asset.id, asset.qr_token]);
     if (!row) fail(409, "LABEL_CHANGED");
     res.json(row);
   }));
@@ -510,7 +570,7 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
   app.get("/inventory/electronics/counts/:countId", auth, use(async (req, res) => {
     const count = await scopedCount(db, req, locationAllowed, id.parse(req.params.countId));
     const [{ rows: entries }, { rows: [phoneLink] }] = await Promise.all([
-      db.query(`SELECT e.*,u.display_name AS checked_by_name
+      db.query(`SELECT e.*,${hasPhotoSql} AS has_photo,u.display_name AS checked_by_name
         FROM inventory_count_entries e LEFT JOIN users u ON u.id=e.checked_by
         WHERE e.count_id=$1
         ORDER BY lower(e.expected_zone_name) NULLS LAST,lower(e.expected_storage),lower(e.item_name),e.asset_id`, [count.id]),
@@ -519,6 +579,15 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
     ]);
     const canSignReport = Boolean(count.completed_at && managers.includes(req.user.role) && !await inventoryReportAdmin(db, count));
     res.json({ count, entries, phoneLink: phoneLink || null, canSignReport });
+  }));
+
+  app.get("/inventory/electronics/counts/:countId/report-signers", auth, use(async (req, res) => {
+    const count = await scopedCount(db, req, locationAllowed, id.parse(req.params.countId));
+    const prospective = count.completed_at ? count : {
+      ...count, completed_by: req.user.sub, report_admin_id: managers.includes(req.user.role) ? req.user.sub : null,
+    };
+    res.set("Cache-Control", "private, no-store");
+    res.json(await inventoryReportSigners(db, prospective, { includeImages: Boolean(count.completed_at) }));
   }));
 
   app.get("/inventory/electronics/counts/:countId/report", auth, use(async (req, res) => {
@@ -562,10 +631,9 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
 
   app.post("/inventory/electronics/counts/:countId/scan", auth, use(async (req, res) => {
     const countId = id.parse(req.params.countId);
-    const qr = countQr(req.body);
     res.json(await inTransaction(db, async client => {
       await scopedCount(client, req, locationAllowed, countId, true);
-      return recordCountQr(client, countId, qr, req.user.sub);
+      return recordCountQr(client, countId, req.body, req.user.sub);
     }));
   }));
 
@@ -591,7 +659,7 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
     res.status(204).end();
   }));
 
-  const usePhone = handler => (req, res, next) => Promise.resolve().then(async () => {
+  const usePhone = (handler, allowPreview = false) => (req, res, next) => Promise.resolve().then(async () => {
     res.set("Cache-Control", "private, no-store");
     const token = req.get("X-Inventory-Phone-Token");
     if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) fail(410, "PHONE_LINK_EXPIRED");
@@ -607,7 +675,9 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       const { rows: [activeLink] } = await client.query(`SELECT id FROM inventory_count_phone_links
         WHERE id=$1 AND token_hash=$2 AND expires_at>clock_timestamp() FOR UPDATE`, [link.id, hash]);
       if (!activeLink) fail(410, "PHONE_LINK_EXPIRED");
-      await client.query("UPDATE inventory_count_phone_links SET connected_at=now() WHERE id=$1 AND connected_at IS NULL", [link.id]);
+      if (!allowPreview || req.query.preview !== "1") {
+        await client.query("UPDATE inventory_count_phone_links SET connected_at=now() WHERE id=$1 AND connected_at IS NULL", [link.id]);
+      }
       return handler(client, count, user, req);
     });
     res.json(result);
@@ -615,17 +685,21 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
 
   app.get("/inventory/electronics/phone", usePhone(async (client, count) => {
     const { rows: [location] } = await client.query("SELECT name FROM locations WHERE id=$1", [count.location_id]);
-    const { rows: entries } = await client.query(`SELECT asset_id,item_name,expected_zone_id,expected_zone_name,expected_storage,status
-      FROM inventory_count_entries WHERE count_id=$1
+    const { rows: zones } = await client.query("SELECT id,name FROM rooms WHERE location_id=$1 ORDER BY name,id", [count.location_id]);
+    const { rows: entries } = await client.query(`SELECT asset_id,item_name,expected_zone_id,expected_zone_name,expected_storage,status,actual_storage,count_photo_required,${hasPhotoSql} AS has_photo
+      FROM inventory_count_entries e WHERE count_id=$1
       ORDER BY lower(expected_zone_name) NULLS LAST,lower(expected_storage),lower(item_name),asset_id`, [count.id]);
     return {
-      locationName: location.name, checkedCount: entries.filter(entry => entry.status !== "UNACCOUNTED").length,
+      locationName: location.name, period: count.period, zones, entries,
+      foundCount: entries.filter(entry => ["FOUND","MOVED"].includes(entry.status)).length,
+      missingCount: entries.filter(entry => entry.status === "MISSING").length,
+      checkedCount: entries.filter(entry => entry.status !== "UNACCOUNTED").length,
       totalCount: entries.length, remaining: entries.filter(entry => ["UNACCOUNTED", "MISSING"].includes(entry.status)),
     };
-  }));
+  }, true));
 
   app.post("/inventory/electronics/phone/scan", usePhone((client, count, user, req) =>
-    recordCountQr(client, count.id, countQr(req.body), user.sub),
+    recordCountQr(client, count.id, req.body, user.sub),
   ));
 
   app.post("/inventory/electronics/phone/missing/:assetId", usePhone(async (client, count, user, req) => {
@@ -633,23 +707,27 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
     return { status: "MISSING" };
   }));
 
+  app.post("/inventory/electronics/phone/entry/:assetId", usePhone(async (client, count, user, req) => {
+    const assetId = id.parse(req.params.assetId);
+    z.enum(["FOUND", "MOVED"]).parse(req.body.status);
+    await updateCountEntry(client, count.id, assetId, req.body, user.sub);
+    return { assetId, status: req.body.status };
+  }));
+
+  app.get("/inventory/electronics/counts/:countId/entries/:assetId/photo", auth, use(async (req, res) => {
+    const count = await scopedCount(db, req, locationAllowed, id.parse(req.params.countId));
+    const { rows: [row] } = await db.query("SELECT mime_type,photo FROM inventory_count_photos WHERE count_id=$1 AND asset_id=$2",
+      [count.id, id.parse(req.params.assetId)]);
+    if (!row) fail(404, "PHOTO_NOT_FOUND");
+    res.type(row.mime_type).send(Buffer.from(row.photo));
+  }));
+
   app.patch("/inventory/electronics/counts/:countId/entries/:assetId", auth, use(async (req, res) => {
     const countId = id.parse(req.params.countId);
     const assetId = id.parse(req.params.assetId);
-    const input = entryInput.parse(req.body);
-    if (input.status === "MOVED" && !input.actualStorage) fail(400, "ACTUAL_STORAGE_REQUIRED");
     await inTransaction(db, async client => {
-      const count = await scopedCount(client, req, locationAllowed, countId, true);
-      const { rows: [entry] } = await client.query("SELECT status,method,expected_storage FROM inventory_count_entries WHERE count_id=$1 AND asset_id=$2",
-        [count.id, assetId]);
-      if (!entry) fail(404, "COUNT_ENTRY_NOT_FOUND");
-      const recordedByQr = entry.method === "QR" && input.status !== "MISSING";
-      if (!recordedByQr && input.status !== "MISSING" && !input.note) fail(400, "MANUAL_REASON_REQUIRED");
-      await client.query(`UPDATE inventory_count_entries SET status=$3,method=$4,actual_storage=$5,note=$6,
-          checked_by=$7,checked_at=now() WHERE count_id=$1 AND asset_id=$2`,
-      [count.id, assetId, input.status, recordedByQr ? "QR" : "MANUAL",
-        input.status === "FOUND" ? entry.expected_storage : input.status === "MOVED" ? input.actualStorage : null,
-        input.note || null, req.user.sub]);
+      await scopedCount(client, req, locationAllowed, countId, true);
+      await updateCountEntry(client, countId, assetId, req.body, req.user.sub);
     });
     res.status(204).end();
   }));

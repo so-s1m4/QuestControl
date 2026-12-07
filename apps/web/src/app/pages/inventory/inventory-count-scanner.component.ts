@@ -10,6 +10,7 @@ export type CountScanEntry = {
 };
 export type CountScanResult = { assetId: string; itemName: string; alreadyCounted: boolean; status: "FOUND" | "MOVED" };
 export type CountPhoneLink = { id: string; expiresAt: string; connected: boolean };
+export type CountPhotoRequest = { requiresPhoto: true; assetId: string; itemName: string };
 type ScanFeedback = { code: string; message: string; failed: boolean };
 
 export const equipmentCode = /^qc-inventory:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -52,6 +53,7 @@ export class InventoryCountScannerComponent {
   readonly zoneId = input("");
   readonly entries = input<CountScanEntry[]>([]);
   readonly saved = output<CountScanResult>();
+  readonly photoRequired = output<{ assetId: string; itemName: string; code: string }>();
   readonly busy = output<boolean>();
   readonly drained = output<void>();
   readonly connectionEnded = output<string>();
@@ -84,8 +86,14 @@ export class InventoryCountScannerComponent {
         const code = this.queue.values().next().value;
         if (code === undefined) break;
         try {
-          const result = await firstValueFrom(this.http.post<CountScanResult>(endpoint, { code }, { headers }).pipe(timeout(15_000)));
+          const result = await firstValueFrom(this.http.post<CountScanResult | CountPhotoRequest>(endpoint, { code }, { headers }).pipe(timeout(15_000)));
           if (this.destroy.destroyed) return;
+          if ("requiresPhoto" in result) {
+            this.photoRequired.emit({ assetId: result.assetId, itemName: result.itemName, code });
+            this.queue.delete(code);
+            this.waiting.set(this.queue.size);
+            continue;
+          }
           this.savedCodes.add(code);
           const entry = this.entries().find(item => item.asset_id === result.assetId);
           const expected = this.zoneId() && entry && (entry.expected_zone_id || "unassigned") !== this.zoneId()

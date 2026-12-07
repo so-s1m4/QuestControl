@@ -310,7 +310,7 @@ export class AppComponent {
 
   private managementRoute(url: string) {
     const path = url.split(/[?#]/, 1)[0];
-    return path !== "/login" && path !== "/compliance/capture" && path !== "/inventory/phone"
+    return path !== "/login" && path !== "/compliance/capture" && path !== "/inventory/phone" && path !== "/inventory/register"
       && !path.startsWith("/reception/checkin") && !path.startsWith("/watch/");
   }
 

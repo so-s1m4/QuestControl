@@ -1,0 +1,499 @@
+@let h = host();
+<div class="ct-ui">
+  @if (message()) {
+    <p role="alert" class="ct-alert">{{ message() }}</p>
+  }
+  @if (screen() === "schedule") {
+    <header class="ct-head">
+      <div>
+        <h1>Расписание обходов</h1>
+        <p>{{ location() }} · Электроника</p>
+      </div>
+    </header>
+    <section class="ct-card">
+      <h2>Ежемесячная инвентаризация</h2>
+      <form class="ct-sp" #schedule="ngForm" (ngSubmit)="saveSchedule()">
+        <div class="ct-grid">
+          <label class="ct-field"
+            >Периодичность<select name="enabled" [(ngModel)]="h.enabled">
+              <option [ngValue]="true">Каждый месяц</option>
+              <option [ngValue]="false">Приостановлено</option>
+            </select></label
+          >
+          <label class="ct-field"
+            >Исполнитель<select name="assignee" [(ngModel)]="h.assigneeId" required>
+              <option value="">Выберите сотрудника</option>
+              @for (a of h.inventory()?.assignees; track a.id) {
+                <option [value]="a.id">{{ a.display_name }}</option>
+              }
+            </select></label
+          >
+          <label class="ct-field"
+            >Начать<select name="start" [(ngModel)]="h.startDay">
+              @for (day of days; track day) {
+                <option [ngValue]="day">{{ day }}-го числа</option>
+              }
+            </select></label
+          >
+          <label class="ct-field"
+            >Срок выполнения<select name="due" [(ngModel)]="h.dueDay">
+              @for (day of days; track day) {
+                <option [ngValue]="day" [disabled]="day < h.startDay">
+                  {{ day === 31 ? "Последний день месяца" : day + "-го числа" }}
+                </option>
+              }
+            </select></label
+          >
+        </div>
+        <details class="ct-sp">
+          <summary>Время напоминания · {{ h.reminderHour }}:00</summary>
+          <label class="ct-field"
+            >По времени локации<select name="hour" [(ngModel)]="h.reminderHour">
+              @for (hour of hours; track hour) {
+                <option [ngValue]="hour">{{ hour }}:00</option>
+              }
+            </select></label
+          >
+        </details>
+        <p class="ct-sp">После срока обход доступен в списке просроченных.</p>
+        <div class="ct-actions ct-sp">
+          <button class="ct-primary" [disabled]="locked() || !schedule.valid || h.dueDay < h.startDay">Сохранить</button
+          ><button type="button" (click)="go('list')" [disabled]="locked()">Отмена</button>
+        </div>
+      </form>
+    </section>
+  } @else if (screen() === "list" || !current()) {
+    <header class="ct-head">
+      <div>
+        <h1>Инвентаризации</h1>
+        <p>{{ location() }} · Электроника</p>
+      </div>
+      @if (h.inventory()?.canManageSchedule) {
+        <button (click)="openSchedule()" [disabled]="locked()">Расписание</button>
+      }
+    </header>
+    @for (c of currentCounts(); track c.id) {
+      <section class="ct-card ct-feature">
+        <h2>{{ title(c.period) }}</h2>
+        <div class="ct-line ct-sp">
+          <span
+            >{{ month(c.period) }}　·　<b>{{ c.checked_count }} из {{ c.item_count }} учтено</b></span
+          ><button class="ct-primary" (click)="open(c)" [disabled]="locked()">Продолжить обход →</button>
+        </div>
+      </section>
+    } @empty {
+      <section class="ct-card">
+        <h2>Текущих обходов нет</h2>
+        <p class="ct-sp">Новый обход появится в день выдачи по расписанию.</p>
+      </section>
+    }
+    <h2 class="ct-section">История</h2>
+    <section class="ct-card">
+      @for (c of h.history(); track c.id) {
+        <div class="ct-row">
+          <span
+            ><strong>{{ month(c.period) }}</strong
+            ><small>{{ date(c.completed_at!, c.timezone) }} · Завершено</small></span
+          ><button (click)="open(c)" [disabled]="locked()">Открыть протокол</button>
+        </div>
+      } @empty {
+        <p>Завершённых инвентаризаций пока нет.</p>
+      }
+    </section>
+    <details class="ct-mutedrow">
+      <summary>Просроченные обходы · {{ overdue().length }}</summary>
+      @for (c of overdue(); track c.id) {
+        <div class="ct-row">
+          <span
+            ><b>{{ month(c.period) }}</b
+            ><small>До {{ h.dueLabel(c) }} · {{ c.checked_count }} из {{ c.item_count }} учтено</small></span
+          ><button (click)="open(c)" [disabled]="locked()">Продолжить обход</button>
+        </div>
+      } @empty {
+        <p>Просроченных обходов нет.</p>
+      }
+    </details>
+  } @else if (current(); as d) {
+    @let c = d.count;
+    @switch (screen()) {
+      @case ("active") {
+        <header class="ct-head">
+          <div>
+            <h1>{{ title(c.period) }}</h1>
+            <p>{{ location() }} · Электроника · {{ month(c.period) }}</p>
+          </div>
+          @if (d.phoneLink?.connected) {
+            <span class="ct-tag"><i class="ct-dot"></i>Телефон подключён</span>
+          } @else {
+            <button class="ct-primary" (click)="pair()" [disabled]="locked()">Подключить телефон</button>
+          }
+        </header>
+        <ng-container *ngTemplateOutlet="progress"></ng-container>
+        <section class="ct-card">
+          <h2>Осталось найти · {{ outstanding().length }}</h2>
+          @for (group of places(); track group.zone + " / " + group.place) {
+            <div class="ct-over ct-sp">{{ group.zone }}　/　{{ group.place }}</div>
+            @for (e of group.entries; track e.asset_id) {
+              <div class="ct-row">
+                <span
+                  ><strong
+                    ><span class="ct-id">{{ identity(e).code }}</span
+                    >{{ identity(e).name }}</strong
+                  ><small>Ожидаемое место · {{ e.expected_storage }}</small></span
+                ><button (click)="edit(e)" [disabled]="locked()">Открыть предмет</button>
+              </div>
+            }
+          } @empty {
+            <p class="ct-sp">Все предметы учтены.</p>
+          }
+        </section>
+        <section class="ct-card">
+          @for (label of ["Найдено", "Отсутствует"]; track label) {
+            @let entries = label === "Найдено" ? found() : missing();
+            <details class="ct-status-group">
+              <summary>
+                {{ label }} <span class="ct-tag">{{ entries.length }}</span>
+              </summary>
+              @for (e of entries; track e.asset_id) {
+                <div class="ct-row">
+                  <span
+                    ><strong
+                      ><span class="ct-id">{{ identity(e).code }}</span
+                      >{{ identity(e).name }}</strong
+                    ><small>{{
+                      e.status === "MOVED"
+                        ? "Фактическое место · " + e.actual_storage
+                        : (e.expected_zone_name ? e.expected_zone_name + " · " : "") + e.expected_storage
+                    }}</small>
+                    @if (e.note) {
+                      <small>{{ e.note }}</small>
+                    }</span
+                  ><button (click)="edit(e)" [disabled]="locked()">Уточнить</button>
+                </div>
+              } @empty {
+                <p>Нет предметов.</p>
+              }
+            </details>
+          }
+        </section>
+        <div class="ct-line">
+          <div>
+            @if (d.phoneLink?.connected) {
+              <span class="ct-sub">Изменения с телефона появляются здесь автоматически.</span>
+            }
+            <details class="ct-extra">
+              <summary>Действия обхода</summary>
+              <div class="ct-actions">
+                <button (click)="list()" [disabled]="locked()">К списку обходов</button
+                ><button (click)="go('scanner')">Сканировать на этом устройстве</button>
+                @if (d.phoneLink) {
+                  <button (click)="disconnect()" [disabled]="locked()">Отключить телефон</button>
+                }
+              </div>
+            </details>
+          </div>
+          <button (click)="go('review')" [disabled]="locked()">Завершить обход</button>
+        </div>
+      }
+      @case ("pair") {
+        <header class="ct-head">
+          <div>
+            <h1>Подключить телефон</h1>
+            <p>{{ title(c.period) }} · {{ location() }}</p>
+          </div>
+          <button (click)="go('active')">К обходу</button>
+        </header>
+        <section class="ct-card ct-pair">
+          @if (qr(); as code) {
+            @if (code.id === d.phoneLink?.id) {
+              <img [src]="code.image" alt="QR-код подключения телефона" width="160" height="160" />
+            }
+          }
+          <div>
+            <div class="ct-over">Телефон техника</div>
+            <h2>Отсканируйте QR-код</h2>
+            <p class="ct-sp">
+              Откройте камеру телефона и перейдите по ссылке. Подключение действует для всех предметов этого обхода.
+            </p>
+            <div class="ct-actions ct-sp">
+              @if (qr(); as code) {
+                @if (code.id === d.phoneLink?.id) {
+                  <span class="ct-tag">Ожидание подключения</span
+                  ><a [href]="code.url" target="_blank" rel="noopener noreferrer">Открыть ссылку</a>
+                }
+              }
+              @if (!qr() || qr()?.id !== d.phoneLink?.id) {
+                <button (click)="pair()" [disabled]="locked()">{{ busy() ? "Готовим QR…" : "Создать QR" }}</button>
+              }
+            </div>
+          </div>
+        </section>
+      }
+      @case ("scanner") {
+        <header class="ct-head">
+          <div>
+            <h1>Сканирование QR</h1>
+            <p>{{ title(c.period) }} · {{ location() }}</p>
+          </div>
+          <button (click)="go('active')" [disabled]="h.countScanBusy()">К обходу</button>
+        </header>
+        <section class="ct-card">
+          <app-inventory-count-scanner
+            [endpoint]="h.countScanEndpoint(c)"
+            [entries]="d.entries"
+            (busy)="h.countScanBusy.set($event)"
+            (saved)="onScan($event)"
+            (drained)="h.syncScanResults()"
+            (photoRequired)="openScanPhoto($event)"
+          />
+        </section>
+      }
+      @case ("editor") {
+        @if (entry(); as e) {
+          <header class="ct-head">
+            <div>
+              <h1>{{ identity(e).name }}</h1>
+              <p>{{ identity(e).code }} · {{ title(c.period) }}</p>
+            </div>
+            <button (click)="cancelEdit()" [disabled]="locked()">К обходу</button>
+          </header>
+          <section class="ct-card">
+            <h2>
+              {{
+                outcome() === "MISSING"
+                  ? "Отметить отсутствующим?"
+                  : outcome() === "MOVED"
+                    ? "Фактическое место"
+                    : "Найден на месте"
+              }}
+            </h2>
+            <div class="ct-row ct-sp">
+              <span
+                ><strong>Ожидаемое место</strong
+                ><small>{{ e.expected_zone_name || "Без зоны" }} · {{ e.expected_storage }}</small></span
+              ><span class="ct-tag">{{ e.method === "QR" || scanCode ? "QR распознан" : h.entryLabel(e.status) }}</span>
+            </div>
+            <form (ngSubmit)="saveEntry()" class="ct-field ct-sp">
+              <label class="ct-field"
+                >Результат<select
+                  [ngModel]="outcome()"
+                  (ngModelChange)="outcome.set($event)"
+                  name="outcome"
+                  aria-label="Результат"
+                >
+                  <option value="MISSING">Отсутствует</option>
+                  <option value="FOUND">Найден на месте</option>
+                  <option value="MOVED" [disabled]="!!scanCode">Найден в другом месте</option>
+                </select></label
+              >
+              @if (outcome() === "MOVED") {
+                <div class="ct-grid">
+                  <label class="ct-field"
+                    >Зона<select [(ngModel)]="zone" name="zone">
+                      <option value="">Без зоны</option>
+                      @for (z of h.zones(); track z.id) {
+                        <option [value]="z.name">{{ z.name }}</option>
+                      }
+                    </select></label
+                  ><label class="ct-field"
+                    >Место<input
+                      [(ngModel)]="storage"
+                      maxlength="225"
+                      name="place"
+                      required
+                      placeholder="Например, зарядная полка"
+                  /></label>
+                </div>
+              }
+              @if (!scanCode || outcome() === "MISSING") {
+                <label class="ct-field"
+                  >{{ needsNote(e) ? "Причина ручной отметки" : "Комментарий техника"
+                  }}<textarea
+                    [(ngModel)]="note"
+                    maxlength="500"
+                    name="note"
+                    rows="2"
+                    [required]="needsNote(e)"
+                  ></textarea>
+                </label>
+              }
+              @if (needsPhoto(e)) {
+                <label class="ct-field"
+                  >Обязательное фото<input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    (change)="choosePhoto($event)"
+                    required
+                /></label>
+              }
+              @if (e.has_photo) {
+                <div>
+                  <button type="button" (click)="viewPhoto(e)" [disabled]="locked()">
+                    {{ evidenceUrl() ? "Скрыть фотографию" : "Посмотреть фотографию" }}
+                  </button>
+                  @if (evidenceUrl(); as photo) {
+                    <img class="ct-evidence" [src]="photo" alt="Фото предмета из этого обхода" />
+                  }
+                </div>
+              }
+              <p>
+                {{
+                  outcome() === "MISSING"
+                    ? "Предмет попадёт в раздел «Fehlend» протокола."
+                    : outcome() === "MOVED"
+                      ? "В этот обход запишутся ожидаемое и фактическое места."
+                      : ""
+                }}
+              </p>
+              <div class="ct-actions ct-sp">
+                <button class="ct-primary" [disabled]="locked() || !valid(e)">
+                  {{ outcome() === "MISSING" ? "Отметить отсутствующим" : "Сохранить и отметить найденным" }}</button
+                ><button type="button" (click)="cancelEdit()" [disabled]="locked()">Отмена</button>
+              </div>
+            </form>
+          </section>
+        }
+      }
+      @case ("review") {
+        <header class="ct-head">
+          <div>
+            <h1>Завершение обхода</h1>
+            <p>{{ month(c.period) }} · {{ location() }}</p>
+          </div>
+        </header>
+        <ng-container *ngTemplateOutlet="progress"></ng-container>
+        @if (outstanding().length) {
+          <section class="ct-card">
+            <h2>Без отметки · {{ outstanding().length }}</h2>
+            @for (e of outstanding(); track e.asset_id) {
+              <div class="ct-row">
+                <span
+                  ><strong
+                    ><span class="ct-id">{{ identity(e).code }}</span
+                    >{{ identity(e).name }}</strong
+                  ><small>{{ e.expected_zone_name || "Без зоны" }} · {{ e.expected_storage }}</small></span
+                >
+                <div class="ct-actions">
+                  <button (click)="edit(e, 'FOUND')">Найден</button
+                  ><button (click)="edit(e, 'MISSING')">Отсутствует</button>
+                </div>
+              </div>
+            }
+          </section>
+        } @else {
+          <section class="ct-card">
+            <h2>Подписи в протоколе</h2>
+            @if (signers(); as s) {
+              @for (label of ["Техник", "Администратор"]; track label) {
+                @let signer = label === "Техник" ? s.technician : s.administrator;
+                <div class="ct-row">
+                  <span
+                    ><strong>{{ label }}</strong
+                    ><small>{{ signer?.name || "Можно подписать после завершения" }}</small></span
+                  ><span class="ct-tag">{{ signer?.uploaded ? "Загружена" : "Без подписи" }}</span>
+                </div>
+              }
+            } @else if (unavailable()) {
+              <p>Не удалось загрузить сведения о подписях.</p>
+              <button (click)="loadSigners(c.id)">Повторить</button>
+            } @else {
+              <p>Загружаем подписи…</p>
+            }
+          </section>
+        }
+        <div class="ct-line">
+          <span class="ct-sub">{{
+            outstanding().length
+              ? "Укажите результат для каждого предмета."
+              : "В PDF войдут перечни найденной и отсутствующей техники."
+          }}</span
+          ><button class="ct-primary" [disabled]="locked() || !!outstanding().length" (click)="close()">
+            {{ outstanding().length ? "Завершить обход" : "Завершить и открыть протокол" }}
+          </button>
+        </div>
+        <button class="ct-back" (click)="go('active')" [disabled]="locked()">К обходу</button>
+      }
+      @case ("report") {
+        <header class="ct-head">
+          <div>
+            <h1>Протокол инвентаризации</h1>
+            <p>{{ month(c.period) }} · {{ location() }} · Завершено</p>
+          </div>
+          <button class="ct-primary" (click)="h.downloadCountReport(c)" [disabled]="locked()">Скачать PDF</button>
+        </header>
+        <article class="ct-page" lang="de">
+          <div class="ct-line ct-logo">
+            <b>ESCAPERS</b><span>{{ location() }}</span>
+          </div>
+          <h2 class="ct-doc-title">Inventurprotokoll · Elektronik</h2>
+          <p>{{ date(c.completed_at!, c.timezone, "de-AT") }}　 |　 {{ d.entries.length }} Geräte geprüft</p>
+          @for (label of ["Vorhanden", "Fehlend"]; track label) {
+            @let rows = label === "Vorhanden" ? found() : missing();
+            <h3>{{ label }} · {{ rows.length }} Geräte</h3>
+            @if (rows.length) {
+              <table [attr.aria-label]="label">
+                <tbody>
+                  @for (e of rows; track e.asset_id) {
+                    <tr>
+                      <td>{{ identity(e).code }}</td>
+                      <td>{{ identity(e).name }}</td>
+                      <td>
+                        {{ e.expected_zone_name }} · {{ e.expected_storage }}
+                        @if (e.status === "MOVED") {
+                          <br />Gefunden: {{ e.actual_storage }}
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            } @else {
+              <p>Keine Geräte</p>
+            }
+          }
+          <div class="ct-sign">
+            @for (label of ["Technik", "Administration"]; track label) {
+              @let signer = label === "Technik" ? signers()?.technician : signers()?.administrator;
+              <div>
+                @if (signer?.photoBase64) {
+                  <img
+                    [src]="'data:' + signer!.mimeType + ';base64,' + signer!.photoBase64"
+                    [alt]="'Unterschrift ' + label"
+                  />
+                }
+                <b>{{ signer?.name }}</b
+                ><small>{{ label }}</small>
+              </div>
+            }
+          </div>
+        </article>
+        <div class="ct-actions ct-back">
+          <button (click)="list()" [disabled]="locked()">К истории</button>
+          @if (d.canSignReport) {
+            <button (click)="signAndDownload()" [disabled]="locked()">Подписать как администратор и скачать PDF</button>
+          }
+          @if (unavailable()) {
+            <button (click)="loadSigners(c.id)">Загрузить подписи повторно</button>
+          }
+        </div>
+      }
+    }
+    <ng-template #progress
+      ><section class="ct-card">
+        <div class="ct-line">
+          <h2>Ход проверки</h2>
+          <b class="ct-stat">{{ h.progress() }} / {{ d.entries.length }} учтено</b>
+        </div>
+        <div class="ct-progress-fill" aria-hidden="true">
+          @for (part of segments(); track $index) {
+            <i [class]="part.kind" [style.flex-grow]="part.count"></i>
+          }
+        </div>
+        <p>
+          Найдено {{ found().length }}　 ·　 Отсутствует {{ missing().length }}　 ·　 Осталось {{ outstanding().length }}
+        </p>
+      </section></ng-template
+    >
+  }
+</div>

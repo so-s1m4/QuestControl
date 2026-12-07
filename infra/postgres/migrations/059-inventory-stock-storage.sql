@@ -1,0 +1,3 @@
+ALTER TABLE inventory_items
+  ADD COLUMN IF NOT EXISTS zone_id uuid REFERENCES rooms(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS storage text NOT NULL DEFAULT '';

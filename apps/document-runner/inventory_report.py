@@ -1,6 +1,7 @@
 """Escapers' printable German protocol for a completed electronics inventory."""
 
 import io
+import re
 from collections import Counter
 from datetime import datetime
 from functools import partial
@@ -72,6 +73,11 @@ def _inventory_table(entries, styles):
     rows = [[_paragraph(title, styles["label"]) for title in ("Gerät", "Bereich / Lagerort", "Status", "Prüfung / Anmerkung")]]
     for entry in entries:
         name = _text(entry.get("name"))
+        code = re.match(r"^([A-Za-z]{1,6}\d{1,8})\s+·\s+(.+)$", name)
+        if code:
+            name = code[1] + "\n" + code[2]
+        elif entry.get("id"):
+            name = _text(entry["id"])[:8] + "\n" + name
         if name.endswith(" · резерв"):
             name = name.removesuffix(" · резерв") + " · Reserve"
         zone = _text(entry.get("zone"))

@@ -8,31 +8,45 @@ export async function inventoryReportAdmin(db, count) {
   return admin?.id ?? null;
 }
 
-export async function inventoryReportPayload(db, count) {
+// Before completion only availability is disclosed. A completed protocol may display
+// the same signer images as the downloadable document.
+export async function inventoryReportSigners(db, count, { includeImages = false } = {}) {
   const adminId = await inventoryReportAdmin(db, count);
-  const assigneeId = count.assignee_id === adminId && count.completed_by !== adminId
+  const technicianId = count.assignee_id === adminId && count.completed_by !== adminId
     ? count.completed_by : count.assignee_id;
-  const { rows: [summary] } = await db.query(`SELECT l.name AS location,closer.display_name AS "closedBy"
-      FROM locations l LEFT JOIN users closer ON closer.id=$2 WHERE l.id=$1`, [count.location_id, count.completed_by]);
-  const { rows: signers } = await db.query(`SELECT u.id,u.display_name AS name,s.content_type,s.image_data
+  const { rows } = await db.query(`SELECT u.id,u.display_name AS name,s.user_id IS NOT NULL AS uploaded
+      ${includeImages ? ",s.content_type,s.image_data" : ""}
       FROM users u LEFT JOIN user_signatures s ON s.user_id=u.id WHERE u.id=ANY($1::uuid[])`,
-  [[assigneeId, adminId].filter(Boolean)]);
-  const { rows: entries } = await db.query(`SELECT e.item_name AS name,e.expected_zone_name AS zone,e.expected_storage AS expected,
-      e.actual_storage AS actual,e.status,e.method,e.note,u.display_name AS "checkedBy"
-      FROM inventory_count_entries e LEFT JOIN users u ON u.id=e.checked_by WHERE e.count_id=$1
-      ORDER BY lower(e.expected_zone_name) NULLS LAST,lower(e.expected_storage),lower(e.item_name),e.asset_id`, [count.id]);
-  const signature = (userId, includeImage = true) => {
-    const user = signers.find(signer => signer.id === userId);
-    if (!user) return null;
+    [[technicianId, adminId].filter(Boolean)]);
+  const signer = (id, useImage = true) => {
+    const row = rows.find(user => user.id === id);
+    if (!row) return null;
     return {
-      name: user.name, ...(user.image_data && includeImage ? {
-        mimeType: user.content_type, photoBase64: Buffer.from(user.image_data).toString("base64"),
+      name: row.name, uploaded: useImage && row.uploaded,
+      ...(useImage && row.image_data ? {
+        mimeType: row.content_type, photoBase64: Buffer.from(row.image_data).toString("base64"),
       } : {}),
     };
   };
+  return { technician: signer(technicianId, technicianId !== adminId), administrator: signer(adminId) };
+}
+
+export async function inventoryReportPayload(db, count) {
+  const { technician, administrator } = await inventoryReportSigners(db, count, { includeImages: true });
+  const forDocument = signer => {
+    if (!signer) return null;
+    const { uploaded, ...signature } = signer;
+    return signature;
+  };
+  const { rows: [summary] } = await db.query(`SELECT l.name AS location,closer.display_name AS "closedBy"
+      FROM locations l LEFT JOIN users closer ON closer.id=$2 WHERE l.id=$1`, [count.location_id, count.completed_by]);
+  const { rows: entries } = await db.query(`SELECT e.asset_id AS id,e.item_name AS name,e.expected_zone_name AS zone,e.expected_storage AS expected,
+      e.actual_storage AS actual,e.status,e.method,e.note,u.display_name AS "checkedBy"
+      FROM inventory_count_entries e LEFT JOIN users u ON u.id=e.checked_by WHERE e.count_id=$1
+      ORDER BY lower(e.expected_zone_name) NULLS LAST,lower(e.expected_storage),lower(e.item_name),e.asset_id`, [count.id]);
   return {
     ...summary, completedAt: count.completed_at, period: count.period.slice(0, 7), timezone: count.timezone, entries,
-    technician: signature(assigneeId, assigneeId !== adminId), administrator: signature(adminId),
+    technician: forDocument(technician), administrator: forDocument(administrator),
   };
 }
 
