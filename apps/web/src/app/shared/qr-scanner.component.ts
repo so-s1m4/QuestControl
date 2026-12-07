@@ -3,16 +3,35 @@ import jsQR from "jsqr";
 
 const maxFrameSide = 1000;
 
-function readCanvasQr(source: CanvasImageSource, width: number, height: number, canvas: HTMLCanvasElement): string | null {
+function readCanvasQr(
+  source: CanvasImageSource, width: number, height: number, canvas: HTMLCanvasElement,
+  left = 0, top = 0,
+): string | null {
   if (!width || !height) return null;
   const scale = Math.min(1, maxFrameSide / Math.max(width, height));
-  canvas.width = Math.max(1, Math.round(width * scale));
-  canvas.height = Math.max(1, Math.round(height * scale));
+  const w = Math.max(1, Math.round(width * scale));
+  const h = Math.max(1, Math.round(height * scale));
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) return null;
-  context.drawImage(source, 0, 0, canvas.width, canvas.height);
-  const frame = context.getImageData(0, 0, canvas.width, canvas.height);
-  return jsQR(frame.data, frame.width, frame.height)?.data ?? null;
+  context.drawImage(source, left, top, width, height, 0, 0, w, h);
+  const frame = context.getImageData(0, 0, w, h);
+  return jsQR(frame.data, w, h)?.data ?? null;
+}
+
+function readCameraQr(video: HTMLVideoElement, canvas: HTMLCanvasElement, framed: boolean): string | null {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (framed && width && height && video.clientWidth && video.clientHeight) {
+    // The preview uses object-fit: cover. Prefer the visible guide so a neighbouring
+    // QR or a patterned shelf outside it cannot hide the label the technician aims at.
+    const magnification = Math.max(video.clientWidth / width, video.clientHeight / height);
+    const edge = Math.min(width, height, video.clientWidth * 0.68 / magnification);
+    const inGuide = readCanvasQr(video, edge, edge, canvas, (width - edge) / 2, (height - edge) / 2);
+    if (inGuide) return inGuide;
+  }
+  return readCanvasQr(video, width, height, canvas);
 }
 
 export async function decodeImageQr(file: Blob): Promise<string | null> {
@@ -147,7 +166,7 @@ export class QrScannerComponent implements OnDestroy {
     if (!this.active()) return;
     const video = this.view.nativeElement;
     if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-      const code = readCanvasQr(video, video.videoWidth, video.videoHeight, this.canvas);
+      const code = readCameraQr(video, this.canvas, this.inventoryMode());
       if (code) this.publish(code);
       else if (this.inventoryMode() && Date.now() - this.previousAt > 700) this.previous = "";
     }
