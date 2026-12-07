@@ -30,7 +30,7 @@
           @for(a of visibleAssets();track a.id){<tr tabindex="0" (click)="openAsset(a)" (keydown.enter)="openAsset(a)" (keydown.space)="$event.preventDefault();openAsset(a)" [class.selected]="assetId()===a.id"><td class="id">{{identity(a.id,a.item_name).code}}</td><td><strong>{{identity(a.id,a.item_name).name}}</strong></td>
           @if(!asset()){<td><span class="tag">{{a.category_name || 'Без категории'}}</span></td><td>{{a.zone_name || 'Без зоны'}}<small>{{a.expected_storage}}</small></td>}</tr>}
         </tbody></table></div>@if(!visibleAssets().length){<p class="empty muted">По выбранным условиям предметов нет.</p>}</div>
-        @if(asset();as a){<aside class="surface drawer"><div class="tools"><small class="id">{{identity(a.id,a.item_name).code}}</small><button aria-label="Закрыть карточку" class="x" (click)="selectAsset('')">×</button></div><h2>{{identity(a.id,a.item_name).name}}</h2>
+        @if(asset();as a){<aside class="surface drawer"><header class="asset-heading"><div class="tools"><small class="id">{{identity(a.id,a.item_name).code}}</small><button aria-label="Закрыть карточку" class="x" (click)="selectAsset('')">×</button></div><h2>{{identity(a.id,a.item_name).name}}</h2></header>
           @if(evidenceUrl();as photo){<img [src]="photo" alt="Фото предмета с наклейкой">}
           <div class="kv"><span>Категория</span><b>{{a.category_name || 'Без категории'}}</b></div><div class="kv"><span>Место</span><b>{{a.zone_name ? a.zone_name+' · ' : ''}}{{a.expected_storage}}</b></div>
           <div class="kv"><span>Постановка на учёт</span><b>{{registrationStatus(a)}}</b></div>
