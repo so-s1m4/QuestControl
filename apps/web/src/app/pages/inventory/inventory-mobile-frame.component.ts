@@ -5,10 +5,10 @@ import { Component, ViewEncapsulation, input } from "@angular/core";
   template: `
     <div class="mob-bg">
       <div class="mob">
-        <header class="mtop">
+        @if (showHeader()) {<header class="mtop">
           <div class="brand">QUEST<span>CONTROL</span></div>
           <div class="mloc"><i class="mi pin"></i>{{ locationName() }}</div>
-        </header>
+        </header>}
         <ng-content></ng-content>
       </div>
     </div>
@@ -17,5 +17,6 @@ import { Component, ViewEncapsulation, input } from "@angular/core";
   encapsulation: ViewEncapsulation.None,
 })
 export class InventoryMobileFrameComponent {
+  readonly showHeader = input(true);
   readonly locationName = input("");
 }

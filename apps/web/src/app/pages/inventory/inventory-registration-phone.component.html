@@ -1,22 +1,28 @@
-<app-inventory-mobile-frame [locationName]="locationName()">
-  <div class="mhead"><div class="meyebrow">{{ stage()==='scan' ? 'Электроника' : 'Постановка на учёт' }}</div>
+<app-inventory-mobile-frame [showHeader]="false">
+  <main class="registration-screen">
+  <div class="registration-bar">
+    <strong>Постановка на учёт</strong>
+    <a routerLink="/inventory" [queryParams]="{locationId: locationId}" aria-label="Закрыть сканер и вернуться к реестру">Закрыть</a>
+  </div>
+  @if(stage()!=='scan'){
+  <div class="mhead">
     @switch(stage()) {
-      @case('scan') { <h1>Постановка на учёт</h1><p>{{ success() ? 'Наведите камеру на следующую наклейку.' : 'Наклейте распечатанный QR на предмет и наведите камеру.' }}</p> }
-      @case('choice') { <h1>Предмет на учёте</h1><p>QR распознан. Регистрация завершена.</p> }
       @case('manual') { <h1>Найти по ID</h1><p>Введите номер с наклейки или карточки предмета.</p> }
       @case('verify') { <h1>Фото отправлено</h1><p>{{ asset()?.item_name }}</p> }
       @case('accepted') { <h1>Предмет на учёте</h1><p>Эталонное фото сохранено в карточке.</p> }
       @default { <h1>Эталонное фото</h1><p>{{ asset()?.item_name }}</p> }
     }
   </div>
+  }
   @if(error()) { <div class="mnotice warn" role="alert">{{ error() }}</div> }
   @if(!ready()) {
     @if (error() && locationId) { <button class="mbtn" (click)="load()">Повторить</button> }
     @else if(!error()) { <p role="status">Загружаем реестр…</p> }
   } @else if(stage()==='scan') {
-    <app-qr-scanner [inventoryMode]="true" [continuous]="true" [autoStart]="true" [ignoredCameraCode]="ignoredCode()" (scanned)="scan($event)" />
+    <app-qr-scanner [inventoryMode]="true" [continuous]="true" [disabled]="busy()" [autoStart]="true" [ignoredCameraCode]="ignoredCode()" (scanned)="scan($event)" />
     @if(busy()) { <p role="status">Проверяем наклейку…</p> }
     @if(success()) { <div class="mnotice ok" role="status"><i class="mi check"></i><b>{{ success() }}</b></div> }
+    @if(asset()){<button class="mlight" [disabled]="busy()" (click)="stage.set('photo')">Добавить фото предмета</button>}
     <button class="mlight" (click)="stage.set('manual')" [disabled]="busy()"><i class="mi keys"></i>Ввести ID вручную</button>
   } @else if(stage()==='manual') {
     <label class="mlabel" for="asset-id">Инвентарный ID</label><input id="asset-id" class="minput" [value]="filter()" (input)="filter.set($any($event.target).value)" autocomplete="off" />
@@ -35,20 +41,16 @@
     } @else if(stage()==='accepted'){
       <div class="mnotice ok" role="status"><i class="mi check"></i><div><b>Фото принято</b><p>{{a.explanation}}</p></div></div>
     }
-    @if(stage()==='choice' || stage()==='retake' || stage()==='accepted') {
+    @if(stage()==='retake' || stage()==='accepted') {
       <section class="mcard"><div class="mrow"><span class="micon"><i class="mi layers"></i></span><div><small class="mono">{{identity(a).code}}</small><h3>{{identity(a).name}}</h3></div></div>
         <div class="mkv"><span>Ожидаемое место</span><b>{{a.zone_name ? a.zone_name+' · ' : ''}}{{a.expected_storage}}</b></div></section>
     }
-    @if(stage()==='choice'){
-      <div class="mnotice"><i class="mi camera"></i><div><b>Фото необязательно</b><p>При желании добавьте снимок предмета с наклейкой.</p></div></div>
-      <button class="mbtn bright" (click)="next()"><i class="mi scan"></i>Продолжить без фото</button>
-      <button class="mbtn" (click)="stage.set('photo')"><i class="mi camera"></i>Добавить фото</button>
-    } @else if(stage()==='verify' || stage()==='accepted'){
+    @if(stage()==='verify' || stage()==='accepted'){
       <button class="mbtn bright" (click)="next()"><i class="mi scan"></i>Сканировать следующий QR</button>
     } @else {
       @if(stage()==='retake'){<button class="mbtn bright" (click)="stage.set('photo')"><i class="mi camera"></i>Переснять наклейку</button>}
       @if(!a.registration_photo_required){<button class="mbtn" [disabled]="busy()" (click)="next()">Продолжить без фото</button>}
     }
   }
-  <a class="mlight" routerLink="/inventory" [queryParams]="{locationId: locationId}">Вернуться к реестру</a>
+  </main>
 </app-inventory-mobile-frame>

@@ -189,6 +189,7 @@ export class QrScannerComponent implements OnDestroy {
   }
 
   private publish(code: string, force = false) {
+    if (this.disabled()) return;
     if (!force && code.trim().toLowerCase() === this.ignoredCameraCode()) return;
     const now = Date.now();
     if (!force && code === this.previous && (this.inventoryMode() || now - this.previousAt < 2500)) {

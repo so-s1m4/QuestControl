@@ -20,7 +20,7 @@ type Asset = {
   explanation: string | null;
 };
 type Inventory = { canManageAssets: boolean; assets: Asset[] };
-type Stage = "scan" | "manual" | "choice" | "photo" | "verify" | "accepted" | "retake";
+type Stage = "scan" | "manual" | "photo" | "verify" | "accepted" | "retake";
 const api = "/api/inventory/electronics";
 
 @Component({
@@ -33,7 +33,7 @@ export class InventoryRegistrationPhoneComponent {
   private readonly http = inject(HttpClient);
   private readonly destroy = inject(DestroyRef);
   readonly locationId = this.route.snapshot.queryParamMap.get("locationId") || "";
-  readonly locationName = signal("");
+
   readonly assets = signal<Asset[]>([]);
   readonly asset = signal<Asset | null>(null);
   readonly stage = signal<Stage>("scan");
@@ -79,17 +79,13 @@ export class InventoryRegistrationPhoneComponent {
     }
     this.error.set("");
     try {
-      const [data, locations] = await Promise.all([
-        this.readInventory(),
-        firstValueFrom(this.http.get<{ id: string; name: string }[]>("/api/locations")),
-      ]);
+      const data = await this.readInventory();
       if (this.destroy.destroyed) return;
       if (!data.canManageAssets) {
         this.error.set("Для постановки на учёт нужны права техника или администратора.");
         return;
       }
       this.assets.set(data.assets);
-      this.locationName.set(locations.find((l) => l.id === this.locationId)?.name || "");
       this.ready.set(true);
     } catch {
       this.error.set("Не удалось загрузить технику локации.");
@@ -97,6 +93,7 @@ export class InventoryRegistrationPhoneComponent {
   }
 
   expect(asset: Asset) {
+    this.asset.set(null);
     this.requiredId = asset.id;
     this.success.set("Отсканируйте наклейку предмета " + this.identity(asset).code + ".");
     this.stage.set("scan");
@@ -134,9 +131,13 @@ export class InventoryRegistrationPhoneComponent {
       this.checkId = asset.check_id || "";
       this.success.set("");
       this.ignoredCode.set(code);
+      if (!this.asset()?.registration_photo_required) {
+        this.requiredId = "";
+        this.success.set(this.identity(asset).code + " · " + this.identity(asset).name + " · На учёте");
+        return;
+      }
       if (asset.check_id && !asset.verdict) this.stage.set("verify");
       else if (asset.verdict === "ACCEPTED") this.stage.set("accepted");
-      else if (!this.asset()?.registration_photo_required) this.stage.set("choice");
       else this.stage.set(asset.verdict ? "retake" : "photo");
       if (asset.check_id && ["accepted", "verify", "retake"].includes(this.stage()))
         void this.readPreview(asset.id, asset.check_id);
