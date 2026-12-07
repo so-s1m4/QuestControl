@@ -411,7 +411,7 @@ export function registerInventoryCounts(app, { db, auth, locationAllowed, audit,
       const { rows: [row] } = await client.query(
         `INSERT INTO inventory_assets(location_id,name,expected_storage,created_by,zone_id,category_id,registration_photo_required,count_photo_required)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,location_id,name,expected_storage,qr_token,zone_id,category_id,registration_photo_required,count_photo_required`,
-        [identity.locationId, identity.name, input.expectedStorage, req.user.sub, input.zoneId ?? null, input.categoryId ?? null, input.registrationPhotoRequired ?? true, input.countPhotoRequired ?? false],
+        [identity.locationId, identity.name, input.expectedStorage, req.user.sub, input.zoneId ?? null, input.categoryId ?? null, input.registrationPhotoRequired ?? false, input.countPhotoRequired ?? false],
       );
       await client.query(
         `WITH latest_open AS (

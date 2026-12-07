@@ -297,7 +297,7 @@ test("inventory routes require scan before photo and support scoped, idempotent 
   const first = await call("/assets", 201, { method: "POST", body: {
     locationId: location, name: "Standalone headset", expectedStorage: "Shelf 1", zoneId: zone,
   } });
-  assert.equal(first.registration_photo_required, true);
+  assert.equal(first.registration_photo_required, false);
   const second = await call("/assets", 201, { method: "POST", body: { itemId: item, expectedStorage: "Shelf 2", registrationPhotoRequired: false } });
   assert.equal(second.registration_photo_required, false);
   const optionalScan = await call(`/assets/${second.id}/scan`, 200, { method: "POST", body: { code: second.qr_code } });
