@@ -3,7 +3,8 @@ import os from "node:os";
 import { spawn } from "node:child_process";
 import { io } from "socket.io-client";
 import { z } from "zod";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
 const agentVersion=JSON.parse(readFileSync(new URL("../package.json",import.meta.url),"utf8")).version;
 
@@ -39,28 +40,42 @@ const socket = io(`${config.VPS_URL.replace(/\/agent$/,"")}/agent`, {
 });
 let voicePlayer;
 
+let hintChunks;
+let hintBytes = 0;
+
 function stopVoice() {
-  if(!voicePlayer) return;
-  voicePlayer.stdin?.end();
-  const player=voicePlayer;
-  setTimeout(()=>player.exitCode===null&&player.kill("SIGTERM"),1500).unref();
-  voicePlayer=undefined;
+  hintChunks = undefined;
+  hintBytes = 0;
+  if (voicePlayer) voicePlayer.kill("SIGTERM");
+  voicePlayer = undefined;
 }
-function startVoice(contentType) {
-  stopVoice();
+
+function startVoice(contentType, recorded) {
   if(!["audio/webm;codecs=opus","audio/webm","audio/ogg;codecs=opus","audio/ogg","audio/mpeg","audio/wav","audio/x-wav","audio/mp4","audio/x-m4a"].includes(contentType)) {
     throw new Error("VOICE_FORMAT_NOT_ALLOWED");
   }
+  stopVoice();
+  if (recorded) hintChunks = [];
+  else playAudio();
+}
+
+function playAudio(file, onClose) {
+  const hintFilter = "adelay=3000:all=1";
   const args=config.AUDIO_PLAYER==="mpv"
-    ? ["--no-video","--really-quiet","--cache=no","--audio-buffer=0.1",...(config.AUDIO_DEVICE?[`--audio-device=${config.AUDIO_DEVICE}`]:[]),"-"]
-    : ["-nodisp","-autoexit","-loglevel","error","-fflags","nobuffer","-i","pipe:0"];
+    ? ["--no-video","--really-quiet",...(file ? ["--af=lavfi=[" + hintFilter + "]"] : ["--cache=no","--audio-buffer=0.1"]),...(config.AUDIO_DEVICE?[`--audio-device=${config.AUDIO_DEVICE}`]:[]),file || "-"]
+    : ["-nodisp","-autoexit","-loglevel","error",...(file ? ["-af",hintFilter] : []),"-i",file || "pipe:0"];
   const playerEnv=config.AUDIO_PLAYER==="ffplay"&&config.AUDIO_DEVICE
     ? {...process.env,AUDIODEV:config.AUDIO_DEVICE,SDL_AUDIO_ALSA_DEFAULT_DEVICE:config.AUDIO_DEVICE}
     : process.env;
-  voicePlayer=spawn(config.AUDIO_PLAYER,args,{stdio:["pipe","ignore","pipe"],env:playerEnv});
-  voicePlayer.on("error",error=>console.error("Voice player failed:",error.message));
-  voicePlayer.stderr?.on("data",data=>console.error("Voice player:",String(data).trim()));
-  voicePlayer.on("exit",()=>{ voicePlayer=undefined; });
+  const player=spawn(config.AUDIO_PLAYER,args,{stdio:[file ? "ignore" : "pipe","ignore","pipe"],env:playerEnv});
+  voicePlayer=player;
+  player.on("error",error=>console.error("Voice player failed:",error.message));
+  player.stdin?.on("error",error=>console.error("Voice input:",error.message));
+  player.stderr?.on("data",data=>console.error("Voice player:",String(data).trim()));
+  player.once("close",()=>{
+    if (voicePlayer === player) voicePlayer=undefined;
+    onClose?.();
+  });
 }
 
 function safeUrl(base,path="") {
@@ -154,13 +169,37 @@ socket.on("krampus",async(message,ack)=>{
 });
 socket.on("voice",(message,ack=()=>{})=>{
   try {
-    if(message.operation==="start") startVoice(message.contentType);
+    if(message.operation==="start") startVoice(message.contentType, message.recorded === true);
     else if(message.operation==="chunk") {
-      if(!voicePlayer?.stdin?.writable) throw new Error("VOICE_NOT_STARTED");
       const chunk=Buffer.isBuffer(message.data)?message.data:Buffer.from(message.data);
       if(chunk.length>256_000) throw new Error("VOICE_CHUNK_TOO_LARGE");
-      voicePlayer.stdin.write(chunk);
-    } else if(message.operation==="stop") stopVoice();
+      if (hintChunks) {
+        hintBytes += chunk.length;
+        if (hintBytes > 6 * 1024 * 1024) {
+          stopVoice();
+          throw new Error("VOICE_HINT_TOO_LARGE");
+        }
+        hintChunks.push(chunk);
+      } else {
+        if (!voicePlayer?.stdin?.writable) throw new Error("VOICE_NOT_STARTED");
+        voicePlayer.stdin.write(chunk);
+      }
+    } else if(message.operation==="stop") {
+      if (hintChunks) {
+        const recording = Buffer.concat(hintChunks);
+        hintChunks = undefined;
+        const dir = mkdtempSync(path.join(os.tmpdir(), "quest-hint-"));
+        const file = path.join(dir, "recording");
+        const cleanup = () => rmSync(dir, {recursive:true,force:true});
+        try {
+          writeFileSync(file, recording);
+          playAudio(file, cleanup);
+        } catch (error) {
+          cleanup();
+          throw error;
+        }
+      } else voicePlayer?.stdin?.end();
+    }
     else throw new Error("VOICE_OPERATION_NOT_ALLOWED");
     ack({success:true});
   } catch(error) { ack({success:false,error:error.message}); }

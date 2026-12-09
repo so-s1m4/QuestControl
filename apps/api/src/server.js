@@ -3879,7 +3879,7 @@ app.post("/rooms/:id/voice-hints/:hintId/play", auth, permit("devices:command"),
   const playbackId=`hint:${hint.id}`;
   activeVoiceAgents.set(agent.agent_id,playbackId);
   const finish=()=>{ if(activeVoiceAgents.get(agent.agent_id)===playbackId) activeVoiceAgents.delete(agent.agent_id); };
-  agentNs.to(`agent:${agent.agent_id}`).timeout(5000).emit("voice",{operation:"start",contentType:hint.content_type},async(err,responses)=>{
+  agentNs.to(`agent:${agent.agent_id}`).timeout(5000).emit("voice",{operation:"start",contentType:hint.content_type,recorded:true},async(err,responses)=>{
     const result=err?{success:false,error:"AGENT_TIMEOUT"}:responses?.[0]||{success:false,error:"EMPTY_AGENT_RESPONSE"};
     if(!result.success) {
       finish();
