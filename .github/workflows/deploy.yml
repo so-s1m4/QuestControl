@@ -88,15 +88,32 @@ jobs:
     needs: images
     if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     environment: production
     steps:
-      - name: Ask Portainer to pull and redeploy
+      - name: Prepare images and deploy the verified main commit with Portainer
         env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_SSH_KEY: ${{ secrets.CONTABO_DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOST: ${{ vars.CONTABO_DEPLOY_KNOWN_HOST }}
           PORTAINER_WEBHOOK_URL: ${{ secrets.PORTAINER_WEBHOOK_URL }}
+        shell: bash
         run: |
-          test -n "$PORTAINER_WEBHOOK_URL"
-          curl --fail --silent --show-error \
-            --request POST \
-            --retry 3 \
-            --max-time 120 \
-            "$PORTAINER_WEBHOOK_URL"
+          set -euo pipefail
+          umask 077
+          deploy_dir="$(mktemp -d)"
+          trap 'rm -rf "$deploy_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$deploy_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOST" > "$deploy_dir/known_hosts"
+          remote=(ssh -i "$deploy_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes
+                  -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$deploy_dir/known_hosts"
+                  root@77.216.237.25)
+          printf '%s\n' "$GH_TOKEN" | "${remote[@]}" "prepare $GITHUB_SHA"
+          curl --fail --silent --show-error --request POST --max-time 180 \
+            "${PORTAINER_WEBHOOK_URL}?pullimage=false"
+          "${remote[@]}" "verify $GITHUB_SHA"
+          curl --fail --silent --show-error --retry 8 --retry-all-errors \
+            https://quest.s1m4.com/api/health/ready |
+            jq -e '.status == "ready" and .postgres == "ok" and .redis == "ok"'

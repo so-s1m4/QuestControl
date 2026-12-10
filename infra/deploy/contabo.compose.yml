@@ -1,0 +1,32 @@
+# The site file holds the existing Contabo volumes, networks and credentials.
+# The release preparer replaces @REVISION@ with the verified main commit.
+services:
+  redis:
+    extends: {file: /data/migration/quest-site.yaml, service: redis}
+  go2rtc:
+    extends: {file: /data/migration/quest-site.yaml, service: go2rtc}
+  migrate:
+    extends: {file: /data/migration/quest-site.yaml, service: migrate}
+    image: ghcr.io/so-s1m4/quest-control-postgres:@REVISION@
+  api:
+    extends: {file: /data/migration/quest-site.yaml, service: api}
+    image: ghcr.io/so-s1m4/quest-control-api:@REVISION@
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_started}
+      document-runner: {condition: service_started}
+  document-runner:
+    extends: {file: /data/migration/quest-site.yaml, service: document-runner}
+    image: ghcr.io/so-s1m4/quest-control-document-runner:@REVISION@
+  web:
+    extends: {file: /data/migration/quest-site.yaml, service: web}
+    image: ghcr.io/so-s1m4/quest-control-web:@REVISION@
+  nginx:
+    extends: {file: /data/migration/quest-site.yaml, service: nginx}
+    image: ghcr.io/so-s1m4/quest-control-gateway:@REVISION@
+
+networks:
+  isolated: {internal: true}
+  db: {external: true, name: database-private}
+  routing: {external: true, name: preview-routing}
+  outbound: {}
