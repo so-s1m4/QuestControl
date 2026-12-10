@@ -1,5 +1,6 @@
-"""Private, single-worker speech service. Audio stays in bounded process memory."""
-from http.server import BaseHTTPRequestHandler, HTTPServer
+"""Private speech service with independent recognition and synthesis workers. Audio stays in bounded process memory."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock
 import json
 import subprocess
 from krampus_voice import render_voice
@@ -7,6 +8,9 @@ import numpy as np
 from faster_whisper import WhisperModel
 from faster_whisper.tokenizer import Tokenizer
 from faster_whisper.vad import get_speech_timestamps, VadOptions
+
+recognition = Lock()
+synthesis = Lock()
 
 languages = {"de", "ru", "en"}
 vocabulary = {
@@ -70,10 +74,16 @@ class Speech(BaseHTTPRequestHandler):
                 else:
                     pcm = run(["ffmpeg", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-t", "20",
                            "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"], data)
-                body = json.dumps(recognize(pcm, lang)).encode()
+                with recognition:
+                    body = json.dumps(recognize(pcm, lang)).encode()
                 mime = "application/json"
             elif op in ("speak", "frost") and size < 2400:
-                body = render_voice(data.decode("utf-8"), lang, frost=op == "frost")
+                if not synthesis.acquire(timeout=3):
+                    return self.send_error(503, "Voice busy")
+                try:
+                    body = render_voice(data.decode("utf-8"), lang, frost=op == "frost")
+                finally:
+                    synthesis.release()
                 mime = "audio/mpeg"
             else:
                 return self.send_error(404)
@@ -85,4 +95,4 @@ class Speech(BaseHTTPRequestHandler):
         except (ValueError, KeyError, subprocess.SubprocessError, RuntimeError):
             self.send_error(422)
 
-HTTPServer(("0.0.0.0", 8082), Speech).serve_forever()
+ThreadingHTTPServer(("0.0.0.0", 8082), Speech).serve_forever()

@@ -1,0 +1,13 @@
+{
+  "version": "krampus-leise-1",
+  "samples": {
+    "de": "Was hat sich an seinem Sockel verändert?",
+    "en": "Look at the stand by the bear. What has changed there?",
+    "ru": "Присмотритесь к подставке у медведя. Что там изменилось?"
+  },
+  "clarification": {
+    "de": "Was seht ihr gerade oder was habt ihr eben ausprobiert?",
+    "en": "What can you see, or what have you just tried?",
+    "ru": "Что вы сейчас видите или что только что попробовали?"
+  }
+}

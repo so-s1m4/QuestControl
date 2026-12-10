@@ -1,3 +1,4 @@
+import voiceProfile from "../src/krampus-voice.json" with {type:"json"};
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -56,6 +57,13 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const res=await fetch(origin+"/api"+path,{method:body?"POST":"GET",headers:{"Content-Type":"application/json"},body:body&&JSON.stringify(body)});
     const result=await res.json();assert.equal(res.status,expected,JSON.stringify(result));return result;
   }
+  await t.test("the German demo serves the chosen take byte for byte",async()=>{
+    const response=await fetch(origin+"/api/krampus-radio/demo/voice/de");
+    assert.equal(response.status,200);
+    const expected=await readFile(new URL("../../web/src/public/krampus-demo/sockel-leise-de.mp3",import.meta.url));
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()),expected);
+    assert.deepEqual(deliveries,[]);
+  });
   await t.test("phone demo reads the book without a running game or room commands",async()=>{
     const mock=express();
     let transcript={text:"мы потянули за шнур и отпустили",unclear:false};
@@ -129,7 +137,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const lastItem=await call(base+"/proposal",tableTurn);
   assert.equal(lastItem.topicId,"ankh");assert.match(lastItem.answer,/медвед/);assert.match(lastItem.reason,/4 из 5/);
   const {createHash:hashAudio}=await import("node:crypto");
-  const itemKey=hashAudio("sha256").update(JSON.stringify([lastItem.answer,"ru","winter","piper-krampus-sockel-2",null])).digest("hex");
+  const itemKey=hashAudio("sha256").update(JSON.stringify([lastItem.answer,"ru","winter",voiceProfile.version,null])).digest("hex");
   await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[itemKey,Buffer.from("fixture")]);
   const guarded=await call(base+"/draft",{...tableTurn,tableReading:lastItem.tableReading,answer:lastItem.answer});
   tableValues.table4=0;
@@ -184,7 +192,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const staleMask=await call(base+"/proposal",maskTurn);
   assert.match(staleMask.answer,/масок/);
   staleSensors=false;
-  const maskKey=hashAudio("sha256").update(JSON.stringify([mask.answer,"ru","winter","piper-krampus-sockel-2",null])).digest("hex");
+  const maskKey=hashAudio("sha256").update(JSON.stringify([mask.answer,"ru","winter",voiceProfile.version,null])).digest("hex");
   await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[maskKey,Buffer.from("fixture")]);
   const maskDraft=await call(base+"/draft",{...maskTurn,tableReading:mask.tableReading,answer:mask.answer});
   if(!real){
@@ -277,7 +285,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const b=(await pg.query("SELECT cards FROM krampus_radio_book")).rows[0];
     const hint=b.cards[0].levels.ru[0];
     const {createHash}=await import("node:crypto");
-    const key=createHash("sha256").update(JSON.stringify([hint,"ru","winter","piper-krampus-sockel-2",null])).digest("hex");
+    const key=createHash("sha256").update(JSON.stringify([hint,"ru","winter",voiceProfile.version,null])).digest("hex");
     await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[key,Buffer.from("fixture")]);
   }
   const input={session,puzzle:"crystal",epoch:1,question,level:0};
