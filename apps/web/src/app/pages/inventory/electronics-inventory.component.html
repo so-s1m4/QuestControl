@@ -41,16 +41,17 @@
       </div>
       @if(data.canManageAssets && !asset()){<div class="actions"><a class="button" routerLink="/inventory/register" [queryParams]="{locationId:locationId()}">Поставить на учёт по QR</a><button (click)="dialog.set('categories')">Настроить категории</button></div>}
       @if(dialog()==='categories'){
-        <app-inventory-dialog heading="Категории электроники" [busy]="pending()" (dismissed)="dialog.set('')">
+        <app-editor-drawer heading="Категории электроники" [opened]="true" [busy]="pending()" [error]="error()" (dismissed)="dialog.set('')">
           @for(c of categories();track c.id){<div class="catrow"><strong>{{c.name}}</strong><span class="muted">{{categorySize(c.id)}} поз.</span></div>}
-          <form (ngSubmit)="createCategory()"><div class="stack"><label>Новая категория<input name="categoryName" [(ngModel)]="categoryName" required maxlength="80"></label></div>
-          @if(error()){<p role="alert" class="error">{{error()}}</p>}<div class="actions"><button type="button" (click)="dialog.set('')">Отмена</button><button class="primary" [disabled]="pending() || !categoryName.trim()">Добавить категорию</button></div></form>
-        </app-inventory-dialog>
+          <form id="electronics-category-form" class="drawer-form" (ngSubmit)="createCategory()"><div class="stack"><label>Новая категория<input name="categoryName" [(ngModel)]="categoryName" required maxlength="80"></label></div>
+          </form>
+          <button drawerActions drawerPrimary type="submit" form="electronics-category-form" [disabled]="pending() || !categoryName.trim()">Добавить категорию</button>
+        </app-editor-drawer>
       }
       @if(dialog()==='add' || dialog()==='edit'){
         @let edit=dialog()==='edit';
-        <app-inventory-dialog [heading]="edit?'Редактировать '+(editedCode || assetId().slice(0,8)):'Добавить предмет'" [busy]="pending()" (dismissed)="dialog.set('')">
-        <form #entryForm="ngForm" (ngSubmit)="edit ? saveAssetDetails(asset()!) : createAsset()">
+        <app-editor-drawer [opened]="true" [error]="error()" [heading]="edit?'Редактировать '+(editedCode || assetId().slice(0,8)):'Добавить предмет'" [busy]="pending()" (dismissed)="dialog.set('')">
+        <form id="electronics-entry-form" class="drawer-form" #entryForm="ngForm" (ngSubmit)="edit ? saveAssetDetails(asset()!) : createAsset()">
           <div class="formgrid"><label>Инвентарный ID<input name="inventoryId" [ngModel]="edit?editedCode:assetCode" (ngModelChange)="edit?editedCode=$event:assetCode=$event" placeholder="Например, SP24" pattern="[A-Za-z]{1,6}[0-9]{1,8}" /></label>
             <label>Название<input name="name" [ngModel]="edit?editedName:assetName" (ngModelChange)="edit?editedName=$event:assetName=$event" maxlength="120" required /></label>
             <label>Категория<select name="category" [ngModel]="edit?editedCategoryId:assetCategoryId" (ngModelChange)="edit?editedCategoryId=$event:assetCategoryId=$event"><option value="">Без категории</option>@for(c of categories();track c.id){<option [value]="c.id">{{c.name}}</option>}</select></label>
@@ -61,8 +62,12 @@
           <label class="tick option"><input type="checkbox" name="registrationPhotoRequired" [ngModel]="edit?editedRegistrationPhotoRequired:registrationPhotoRequired" (ngModelChange)="edit?editedRegistrationPhotoRequired=$event:registrationPhotoRequired=$event"/><span><b>Требовать фото при постановке на учёт</b><small>Снимок можно добавить добровольно.</small></span></label>
           @if(!edit){<p class="hint">После сохранения можно распечатать QR-наклейку.@if(counts().length){ Предмет появится в открытом обходе.}</p>}
           @if(edit && asset();as a){<div class="tools section-title">@if(data.canManageSchedule){<button type="button" (click)="retireReason='';dialog.set('retire')">Снять с учёта</button>}<button type="button" (click)="reissue(a)" [disabled]="pending()">Перевыпустить QR</button></div>}
-          @if(error()){<p class="error" role="alert">{{error()}}</p>}<div class="actions"><button type="button" (click)="dialog.set('')">Отмена</button><button class="primary" [disabled]="pending() || !entryForm.valid || combinedName(edit?editedCode:assetCode,edit?editedName:assetName).length>120">{{edit?'Сохранить':'Создать и открыть QR'}}</button></div>
-        </form></app-inventory-dialog>
+        </form>
+        <button drawerActions drawerPrimary type="submit" form="electronics-entry-form"
+          [disabled]="pending() || !entryForm.valid || combinedName(edit?editedCode:assetCode,edit?editedName:assetName).length>120">
+          {{edit?'Сохранить':'Создать и открыть QR'}}
+        </button>
+        </app-editor-drawer>
       }
       @if(dialog()==='retire' && asset();as a){<app-inventory-dialog heading="Снять предмет с учёта?" [busy]="pending()" (dismissed)="dialog.set('')"><strong>{{a.item_name}}</strong><p class="hint">Предмет будет исключён из следующих обходов. Записи в завершённых протоколах сохранятся.</p>
         <form (ngSubmit)="retire(a)"><div class="stack section-title"><label>Причина<input name="reason" [(ngModel)]="retireReason" maxlength="500"></label></div>@if(error()){<p class="error" role="alert">{{error()}}</p>}<div class="actions"><button type="button" (click)="dialog.set('edit')">Отмена</button><button class="primary" [disabled]="pending()">Снять с учёта</button></div></form></app-inventory-dialog>}

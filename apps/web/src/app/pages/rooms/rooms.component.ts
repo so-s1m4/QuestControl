@@ -1,9 +1,11 @@
 import { LocationScopeService } from "../../core/location-scope.service";
-import { Component, inject, signal } from "@angular/core";
+import { Component, DestroyRef, inject, signal } from "@angular/core";
+import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { DatePipe } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 import { HttpClient } from "@angular/common/http";
 import { RouterLink } from "@angular/router";
+import { EditorDrawerComponent } from "../../shared/editor-drawer.component";
 type Location = { id: string; name: string };
 type Room = {
   id: string;
@@ -32,7 +34,7 @@ type VrStatus = {
 @Component({
   selector: "app-rooms",
   standalone: true,
-  imports: [FormsModule, RouterLink, DatePipe],
+  imports: [FormsModule, RouterLink, DatePipe, EditorDrawerComponent],
   template: ` <main>
     <aside>
       <h1>Q <span>QUESTCONTROL</span></h1>
@@ -51,41 +53,10 @@ type VrStatus = {
           <h2>Комнаты и устройства</h2>
           <p>Состояние площадок и подключённых агентов</p>
         </div>
-        <button (click)="toggleForm()">
-          {{ showForm() ? "Закрыть" : "+ Добавить комнату" }}
+        <button type="button" aria-haspopup="dialog" (click)="openCreate()">
+          + Добавить комнату
         </button>
       </header>
-      @if (showForm()) {
-        <form (ngSubmit)="save()">
-          <label
-            >Название<input
-              name="name"
-              [(ngModel)]="draft.name"
-              required /></label
-          ><label
-            >Локация<select
-              name="location"
-              [(ngModel)]="draft.locationId"
-              required
-            >
-              @for (l of locations(); track l.id) {
-                <option [value]="l.id">{{ l.name }}</option>
-              }
-            </select></label
-          ><label
-            >Тип<select name="kind" [(ngModel)]="draft.kind">
-              <option value="REAL">Реальная</option>
-              <option value="VR">VR</option>
-            </select></label
-          ><label
-            >Вместимость<input
-              name="capacity"
-              type="number"
-              min="1"
-              [(ngModel)]="draft.capacity" /></label
-          ><button>{{ editingId() ? "Сохранить" : "Создать" }}</button>
-        </form>
-      }
       @if (error()) {
         <p class="error">{{ error() }}</p>
       }
@@ -122,7 +93,7 @@ type VrStatus = {
                     <div>
                       <b>Игры</b>
                       @if (isOwner()) {
-                        <button class="edit" (click)="addGame(r)">
+                        <button class="edit" aria-haspopup="dialog" (click)="openGameEditor(r)">
                           + Добавить
                         </button>
                       }
@@ -132,7 +103,7 @@ type VrStatus = {
                         <span
                           >{{ game.name }}
                           @if (isOwner()) {
-                            <button (click)="renameGame(game)">✎</button
+                            <button aria-haspopup="dialog" (click)="openGameEditor(r, game)">✎</button
                             ><button (click)="removeGame(game)">×</button>
                           }
                         </span>
@@ -212,7 +183,45 @@ type VrStatus = {
         }
       </div>
     </section>
-  </main>`,
+  </main>
+  <app-editor-drawer [opened]="editorOpen()" [busy]="saving()" [error]="editorError()"
+    [heading]="editingId() ? 'Изменить комнату' : 'Добавить комнату'" (dismissed)="editorOpen.set(false)">
+    <form id="room-editor-form" class="drawer-form" #roomForm="ngForm" (ngSubmit)="roomForm.valid && save()">
+        <label>Название
+          <input name="name" [(ngModel)]="draft.name" required minlength="2" maxlength="120" />
+        </label>
+        <label>Локация
+          <select name="location" [(ngModel)]="draft.locationId" required>
+            @for (location of locations(); track location.id) {
+              <option [value]="location.id">{{ location.name }}</option>
+            }
+          </select>
+        </label>
+        <div class="drawer-field-row">
+          <label>Тип
+            <select name="kind" [(ngModel)]="draft.kind">
+              <option value="REAL">Реальная</option>
+              <option value="VR">VR</option>
+            </select>
+          </label>
+          <label>Вместимость
+            <input name="capacity" type="number" min="1" max="100" step="1" [(ngModel)]="draft.capacity" required />
+          </label>
+        </div>
+    </form>
+    <button drawerActions drawerPrimary form="room-editor-form" type="submit" [disabled]="saving() || roomForm.invalid">
+      {{ saving() ? "Сохраняем…" : editingId() ? "Сохранить" : "Создать комнату" }}
+    </button>
+  </app-editor-drawer>
+  <app-editor-drawer [opened]="!!gameRoom()" [heading]="gameToEdit() ? 'Изменить игру' : 'Добавить игру'"
+    [busy]="savingGame()" [error]="gameError()" (dismissed)="gameRoom.set(null)">
+    <form id="room-game-form" class="drawer-form" #gameForm="ngForm" (ngSubmit)="gameForm.valid && saveGame()">
+      <label>Название<input name="gameName" [(ngModel)]="gameName" required /></label>
+    </form>
+    <button drawerActions drawerPrimary type="submit" form="room-game-form" [disabled]="savingGame() || !gameName.trim()">
+      {{ savingGame() ? "Сохраняем…" : gameToEdit() ? "Сохранить" : "Добавить игру" }}
+    </button>
+  </app-editor-drawer>`,
   styles: [
     `
       .location-groups {
@@ -386,6 +395,8 @@ type VrStatus = {
 })
 export class RoomsComponent {
   private http = inject(HttpClient);
+  private readonly destroyRef = inject(DestroyRef);
+  readonly editorOpen = signal(false);
   readonly scope = inject(LocationScopeService);
   rooms = signal<Room[]>([]);
   games = signal<Game[]>([]);
@@ -393,7 +404,8 @@ export class RoomsComponent {
   locations = signal<Location[]>([]);
   vrStatus = signal<VrStatus | null>(null);
   launching = signal(false);
-  showForm = signal(false);
+  readonly saving = signal(false);
+  readonly editorError = signal("");
   editingId = signal<string | null>(null);
   error = signal("");
   draft = { name: "", locationId: "", kind: "REAL", capacity: 4 };
@@ -421,13 +433,15 @@ export class RoomsComponent {
       error: () => this.vrStatus.set(null),
     });
   }
-  toggleForm() {
-    if (this.showForm()) {
-      this.resetForm();
-    } else {
-      this.draft.locationId = this.scope.locationId() || this.draft.locationId;
-      this.showForm.set(true);
-    }
+  openCreate() {
+    this.editingId.set(null);
+    this.draft = {
+      name: "",
+      locationId: this.scope.locationId() || this.locations()[0]?.id || "",
+      kind: "REAL",
+      capacity: 4,
+    };
+    this.openEditor();
   }
   edit(room: Room) {
     this.editingId.set(room.id);
@@ -437,24 +451,38 @@ export class RoomsComponent {
       kind: room.kind,
       capacity: room.capacity,
     };
-    this.showForm.set(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    this.openEditor();
+  }
+  private openEditor() {
+    this.editorError.set("");
+    this.editorOpen.set(true);
   }
   save() {
-    const request = this.editingId()
-      ? this.http.patch(`/api/rooms/${this.editingId()}`, this.draft)
-      : this.http.post("/api/rooms", this.draft);
-    request.subscribe({
+    if (this.saving()) return;
+    const id = this.editingId();
+    const draft = { ...this.draft, name: this.draft.name.trim() };
+    if (draft.name.length < 2 || !Number.isInteger(draft.capacity)) {
+      this.editorError.set("Укажите название от двух символов и вместимость целым числом.");
+      return;
+    }
+    this.saving.set(true);
+    this.editorError.set("");
+    const request = id
+      ? this.http.patch(`/api/rooms/${id}`, draft)
+      : this.http.post("/api/rooms", draft);
+    request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: () => {
-        this.resetForm();
+        this.saving.set(false);
+        this.editorOpen.set(false);
         this.load();
       },
-      error: ({ status }) =>
-        this.error.set(
-          status === 403
-            ? "Нет доступа к выбранной локации."
-            : "Не удалось сохранить комнату.",
-        ),
+      error: ({ status, error }) => {
+        this.saving.set(false);
+        if (status === 403) this.editorError.set("Нет доступа к выбранной локации.");
+        else if (status === 409 && error?.error === "ZONE_IN_USE") {
+          this.editorError.set("Комнату нельзя перенести, пока за ней числятся инвентарь или требования аудита.");
+        } else this.editorError.set("Не удалось сохранить комнату.");
+      },
     });
   }
   remove(room: Room) {
@@ -472,22 +500,39 @@ export class RoomsComponent {
   roomGames(roomId: string) {
     return this.games().filter((game) => game.room_id === roomId);
   }
-  addGame(room: Room) {
-    const name = prompt(`Название игры в зоне «${room.name}»:`)?.trim();
-    if (!name) return;
-    this.http.post("/api/games", { roomId: room.id, name }).subscribe({
-      next: () => this.load(),
-      error: () => this.error.set("Не удалось добавить игру."),
+  readonly gameRoom = signal<Room | null>(null);
+  readonly gameToEdit = signal<Game | null>(null);
+  readonly savingGame = signal(false);
+  readonly gameError = signal("");
+  gameName = "";
+
+  openGameEditor(room: Room, game: Game | null = null) {
+    this.gameName = game?.name ?? "";
+    this.gameToEdit.set(game);
+    this.gameError.set("");
+    this.gameRoom.set(room);
+  }
+
+  saveGame() {
+    const room = this.gameRoom();
+    const game = this.gameToEdit();
+    const name = this.gameName.trim();
+    if (!room || !name || this.savingGame()) return;
+    if (game?.name === name) { this.gameRoom.set(null); return; }
+    this.savingGame.set(true);
+    this.gameError.set("");
+    const request = game
+      ? this.http.patch(`/api/games/${game.id}`, { name })
+      : this.http.post("/api/games", { roomId: room.id, name });
+    request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: () => { this.savingGame.set(false); this.gameRoom.set(null); this.load(); },
+      error: () => {
+        this.savingGame.set(false);
+        this.gameError.set(game ? "Не удалось переименовать игру." : "Не удалось добавить игру.");
+      },
     });
   }
-  renameGame(game: Game) {
-    const name = prompt("Новое название игры:", game.name)?.trim();
-    if (!name || name === game.name) return;
-    this.http.patch(`/api/games/${game.id}`, { name }).subscribe({
-      next: () => this.load(),
-      error: () => this.error.set("Не удалось переименовать игру."),
-    });
-  }
+
   removeGame(game: Game) {
     if (!confirm(`Убрать игру «${game.name}» из каталога?`)) return;
     this.http.delete(`/api/games/${game.id}`).subscribe({
@@ -505,16 +550,6 @@ export class RoomsComponent {
     } catch {
       return false;
     }
-  }
-  resetForm() {
-    this.showForm.set(false);
-    this.editingId.set(null);
-    this.draft = {
-      name: "",
-      locationId: this.scope.locationId() || this.locations()[0]?.id || "",
-      kind: "REAL",
-      capacity: 4,
-    };
   }
   visibleLocations() {
     const locationId = this.scope.locationId();

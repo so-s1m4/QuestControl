@@ -38,8 +38,8 @@
         <div class="actions"><button (click)="load()" [disabled]="loading()">Обновить</button><button (click)="exportPdf()" [disabled]="exportingPdf() || loading() || !filteredItems().length">Экспорт PDF</button></div>
       }
       @if(formOpen()){
-      <app-inventory-dialog heading="Новая позиция запасов" [busy]="saving()" (dismissed)="formOpen.set(false)">
-        <form #newStock="ngForm" (ngSubmit)="create()"><div class="formgrid"><label>Название<input name="name" [(ngModel)]="draft.name" minlength="2" maxlength="120" required></label>
+      <app-editor-drawer heading="Новая позиция запасов" [opened]="true" [busy]="saving()" [error]="error()" (dismissed)="formOpen.set(false)">
+        <form id="stock-create-form" class="drawer-form" #newStock="ngForm" (ngSubmit)="create()"><div class="formgrid"><label>Название<input name="name" [(ngModel)]="draft.name" minlength="2" maxlength="120" required></label>
           <label>Категория<input list="stock-categories" name="category" [(ngModel)]="draft.category" minlength="2" maxlength="80" required/><datalist id="stock-categories">@for(c of categories;track c){<option [value]="c"></option>}@for(c of categoryOptions();track c){<option [value]="c"></option>}</datalist></label>
           @if(!locationId()){<label>Локация<select name="location" [ngModel]="draft.locationId" (ngModelChange)="draft.locationId=$event;draft.zoneId='';loadZones($event)" required><option value="">Выберите локацию</option>@for(l of locations();track l.id){<option [value]="l.id">{{l.name}}</option>}</select></label>}
           <label>Зона<select name="zone" [(ngModel)]="draft.zoneId"><option value="">Без зоны</option>@for(z of stockZones();track z.id){<option [value]="z.id">{{z.name}}</option>}</select></label>
@@ -48,8 +48,9 @@
           <label>Начальный остаток<input type="number" name="quantity" min="0" max="1000000" step=".01" [(ngModel)]="draft.quantity" required></label>
         </div><details class="extra"><summary>Дополнительные настройки</summary><div class="formgrid"><label>Минимальный остаток<input name="min" type="number" min="0" step=".01" [(ngModel)]="draft.minimumQuantity"></label>
         @if(draft.category==='Магниты'){<label>Игра<select name="game" [(ngModel)]="draft.gameId"><option value="">Универсальный магнит</option>@for(g of gamesForLocation(draft.locationId);track g.id){<option [value]="g.id">{{g.name}}</option>}</select></label>}<label>Комментарий<input name="notes" maxlength="500" [(ngModel)]="draft.notes"></label></div></details>
-        @if(error()){<p role="alert" class="error">{{error()}}</p>}<div class="actions"><button type="button" (click)="formOpen.set(false)">Отмена</button><button class="primary" [disabled]="saving() || !newStock.valid || !draft.locationId">Создать позицию</button></div></form>
-      </app-inventory-dialog>}
+        </form>
+        <button drawerActions drawerPrimary type="submit" form="stock-create-form" [disabled]="saving() || !newStock.valid || !draft.locationId">Создать позицию</button>
+      </app-editor-drawer>}
     </div>
   }
 </section></main>

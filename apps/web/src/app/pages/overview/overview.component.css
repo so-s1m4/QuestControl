@@ -1,5 +1,4 @@
-:host { --edge:#d6d6d6; --rule:#ddd; --fill:#fff; --head:#f7f7f7; --muted:#575757; font-family:system-ui, sans-serif; }
-:host-context(.dark-theme) { --edge:#393939; --rule:#303030; --fill:#111; --head:#191919; --muted:#ccc; }
+:host { --edge:var(--qc-line); --rule:var(--qc-line); --fill:var(--qc-surface); --head:var(--qc-inset); --muted:var(--qc-muted); font-family:system-ui, sans-serif; }
 .overview .heading{min-height:70px;margin:0 0 17px}
 .overview .heading h2{font-size:36px;font-weight:450;line-height:1.16;letter-spacing:-.7px}
 .heading p{font-size:18px;color:var(--muted);text-transform:capitalize}
@@ -21,10 +20,8 @@ th,td{padding:4px 8px 4px 0;overflow-wrap:anywhere}
 th{height:39px;font-size:16px;font-weight:400;color:var(--muted)}
 td{height:59px;font-size:20px;line-height:24px;border-top:1px solid var(--rule)}
 time{font-size:22px;font-weight:500;font-variant-numeric:tabular-nums}
-.state{display:inline-flex;align-items:center;gap:10px;font-size:17px;color:#946718}
-.state.ok{color:#267846}
-:host-context(.dark-theme) .state{color:#ebc071}
-:host-context(.dark-theme) .state.ok{color:#93d7a5}
+.state{display:inline-flex;align-items:center;gap:10px;font-size:17px;color:var(--qc-muted)}
+.state.ok{color:var(--qc-ink)}
 .state:before{content:"";width:10px;height:10px;flex:none;border-radius:50%;background:currentColor}
 .empty-note{color:var(--muted);font-size:16px}
 .insights{display:grid;grid-template-columns:minmax(0,1.84fr) minmax(0,1fr);gap:15px;margin-top:22px}

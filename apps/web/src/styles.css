@@ -1,14 +1,15 @@
 @import url("https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap");
+@import "./quest-palette.css";
 
 :root {
-  --ink: #111827;
-  --muted: #6b7280;
-  --line: #e5e7eb;
-  --surface: #fff;
-  --canvas: #f4f6fa;
-  --primary: #4f46e5;
-  --primary-dark: #3730a3;
-  --nav: #101827;
+  --ink: var(--qc-ink);
+  --muted: var(--qc-muted);
+  --line: var(--qc-line);
+  --surface: var(--qc-surface);
+  --canvas: var(--qc-canvas);
+  --primary: var(--qc-focus);
+  --primary-dark: var(--qc-selected-line);
+  --nav: var(--qc-inset);
   --success: #087443;
   --danger: #b42336;
 }
@@ -21,7 +22,7 @@ html {
 }
 body {
   margin: 0;
-  background: radial-gradient(circle at 75% 0, #eef0ff 0, transparent 30%), var(--canvas);
+  background: var(--canvas);
   color: var(--ink);
   font: 14px Manrope, Arial, sans-serif;
 }
@@ -126,14 +127,13 @@ button {
   padding: 11px 16px;
   border: 0;
   border-radius: 9px;
-  background: linear-gradient(135deg, var(--primary), #6472ef);
-  box-shadow: 0 5px 14px #4f46e526;
-  color: #fff;
+  background: var(--qc-control);
+  color: var(--qc-ink);
   cursor: pointer;
   font-weight: 700;
-  transition: transform .15s, box-shadow .15s;
+  transition: transform .15s, background-color .15s;
 }
-button:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 18px #4f46e533; }
+button:hover:not(:disabled) { transform: translateY(-1px); background-color: var(--qc-hover); }
 button:disabled { opacity: .55; cursor: default; }
 
 .cards, .rooms {
@@ -178,7 +178,7 @@ input, select {
   color: var(--ink);
   transition: .15s;
 }
-input:focus, select:focus { border-color: #7c83ff; box-shadow: 0 0 0 3px #7c83ff1f; }
+input:focus, select:focus { border-color: var(--qc-focus); box-shadow: 0 0 0 2px var(--qc-selected); }
 .hint { grid-column: 1/-1; margin: 0; color: var(--muted); font-size: 12px; }
 
 .camera-grid {
@@ -336,19 +336,19 @@ input:focus, select:focus { border-color: #7c83ff; box-shadow: 0 0 0 3px #7c83ff
 /* User-selectable dark theme for the authenticated management workspace. */
 html.dark-theme {
   color-scheme: dark;
-  --ink: #f1f1ef;
-  --muted: #8d8d89;
-  --line: #292929;
-  --surface: #121212;
-  --canvas: #080808;
-  --primary: #e5e5e1;
-  --primary-dark: #bdbdb8;
+  --ink: var(--qc-ink);
+  --muted: var(--qc-muted);
+  --line: var(--qc-line);
+  --surface: var(--qc-surface);
+  --canvas: var(--qc-canvas);
+  --primary: var(--qc-focus);
+  --primary-dark: var(--qc-selected-line);
   --success: #62c99b;
   --danger: #db7777;
-  background: #080808;
+  background: var(--canvas);
 }
 html.dark-theme body {
-  background: radial-gradient(circle at 78% -8%, #ffffff12 0, transparent 32rem), linear-gradient(145deg,#0d0d0d,#080808 52%,#0a0a0a);
+  background: var(--canvas);
   color: var(--ink);
 }
 html.dark-theme body.management-shell main:not(.checkin-page) > section {
@@ -357,17 +357,17 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section {
 html.dark-theme body.management-shell main:not(.checkin-page) > section :is(h1,h2,h3,h4,strong,b) {
   color: #f3f3f0;
 }
-html.dark-theme body.management-shell main:not(.checkin-page) > section :is(input,select,textarea) {
+html.dark-theme body.management-shell main:not(.checkin-page) > section :is(input,select,textarea):not(.editor-drawer *) {
   border-color: #343434 !important;
   background: #0d0d0d !important;
   color: #ececea !important;
 }
-html.dark-theme body.management-shell main:not(.checkin-page) > section :is(input,textarea)::placeholder {
+html.dark-theme body.management-shell main:not(.checkin-page) > section :is(input,textarea):not(.editor-drawer *)::placeholder {
   color: #696965;
 }
 html.dark-theme body.management-shell main:not(.checkin-page) > section :is(
   article,.panel,.toolbar,.summary article,.inventory-list>article,.new-item,
-  .time-title,.month-summary article,.time-table,.roster,.empty-week,.routine-dialog,
+  .time-title,.month-summary article,.time-table,.roster,.empty-week,
   .item-modal,.item-settings,.modal-history,.today-panel,.cards article,.rooms article,
   .calendar-card,.day-page-head,.schedule article,.editor,.filters,
   .metric-grid article,.breakdowns article,.session-list article,.headset-base-settings,
@@ -393,7 +393,7 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section :is(
 }
 html.dark-theme body.management-shell main:not(.checkin-page) > section :is(
   p,small,label,.time-table article time,.time-table article>span,.category-heading span
-) {
+):not(.editor-drawer *) {
   color: #8d8d89;
 }
 html.dark-theme body.management-shell main:not(.checkin-page) > section :is(
@@ -470,7 +470,7 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.que
 html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.camera-row:hover,.camera-row.selected,.tools-menu button:hover,.tools-menu a:hover) {
   background: #202020 !important;
 }
-html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.tools-menu button,.tools-menu a,.form-grid label,.generator-side>label,.save-library,.generator-note b) {
+html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.tools-menu button,.tools-menu a,.form-grid label,.generator-side>label,.save-library,.generator-note b):not(.editor-drawer *) {
   color: #d1d1cd !important;
 }
 html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.signature-pad canvas,.qr-image) {
@@ -498,9 +498,7 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section .page-ta
 html.dark-theme body.management-shell main:not(.checkin-page) > section .page-tabs button.active :is(b,small,span) {
   color: #f2f2ef !important;
 }
-html.dark-theme body.management-shell main:not(.checkin-page) > section input:focus,
-html.dark-theme body.management-shell main:not(.checkin-page) > section select:focus,
-html.dark-theme body.management-shell main:not(.checkin-page) > section textarea:focus {
+html.dark-theme body.management-shell main:not(.checkin-page) > section :is(input,select,textarea):focus:not(.editor-drawer *) {
   border-color: #777 !important;
   box-shadow: 0 0 0 3px #ffffff12 !important;
 }
@@ -558,47 +556,6 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section .bar-col
   box-shadow: 0 5px 14px #0007 !important;
 }
 
-html.dark-theme body.management-shell .routine-backdrop {
-  background: #000000b8 !important;
-  backdrop-filter: blur(9px) !important;
-}
-html.dark-theme body.management-shell .time-dialog {
-  border-color: #333 !important;
-  background: #111 !important;
-  color: #ededeb !important;
-  box-shadow: 0 32px 100px #000c !important;
-}
-html.dark-theme body.management-shell .time-dialog > header,
-html.dark-theme body.management-shell .time-dialog footer { border-color: #2c2c2c !important; }
-html.dark-theme body.management-shell .time-dialog .time-header-icon {
-  border: 1px solid #3b3b3b !important;
-  background: #202020 !important;
-  color: #dededa !important;
-}
-html.dark-theme body.management-shell .time-dialog :is(.field-kicker,header small) { color: #a5a5a1 !important; }
-html.dark-theme body.management-shell .time-dialog :is(h3,b) { color: #f2f2ef !important; }
-html.dark-theme body.management-shell .time-dialog :is(p,small,label,.time-range-heading > span) { color: #92928e !important; }
-html.dark-theme body.management-shell .time-dialog :is(.time-date-card,.time-booking-card,.time-range) {
-  border-color: #303030 !important;
-  background: #171717 !important;
-  background-image: none !important;
-}
-html.dark-theme body.management-shell .time-dialog :is(input,select) {
-  border-color: #3b3b3b !important;
-  background: #0c0c0c !important;
-  color: #ececea !important;
-}
-html.dark-theme body.management-shell .time-dialog .booking-count {
-  background: #1d3028 !important;
-  color: #78c9a2 !important;
-}
-html.dark-theme body.management-shell .time-dialog .close-time-modal,
-html.dark-theme body.management-shell .time-dialog .cancel {
-  border-color: transparent !important;
-  background: transparent !important;
-  color: #9a9a96 !important;
-}
-
 html.dark-theme body.management-shell .modal-backdrop {
   background: #000000b8 !important;
   backdrop-filter: blur(9px) !important;
@@ -651,13 +608,13 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section .item-ac
   box-shadow: inset 0 1px #fff,0 8px 20px #0007 !important;
   color: #0b0b0b !important;
 }
-html.dark-theme body.management-shell :is(.record-dialog,.item-settings,.dialog) {
+html.dark-theme body.management-shell :is(.item-settings,.dialog) {
   border: 1px solid #343434 !important;
   background: #111 !important;
   color: #ededeb !important;
   box-shadow: 0 30px 100px #000c !important;
 }
-html.dark-theme body.management-shell :is(.record-dialog,.item-settings,.dialog) :is(input,select,textarea) {
+html.dark-theme body.management-shell :is(.item-settings,.dialog) :is(input,select,textarea) {
   border-color: #3a3a3a !important;
   background: #0b0b0b !important;
   color: #e9e9e6 !important;
@@ -743,12 +700,12 @@ html.dark-theme body.management-shell :is(.shares-panel,.qr-card) .modal-close {
 }
 
 app-bookings {
-  --booking-secondary-ink: #536077;
-  --booking-neutral-bg: #eef1f6;
-  --booking-neutral-line: #cdd5e1;
-  --booking-accent-bg: #eef0ff;
-  --booking-accent-ink: #343c9b;
-  --booking-focus: #605adb;
+  --booking-secondary-ink: var(--qc-muted);
+  --booking-neutral-bg: var(--qc-control);
+  --booking-neutral-line: var(--qc-line);
+  --booking-accent-bg: var(--qc-selected);
+  --booking-accent-ink: var(--qc-ink);
+  --booking-focus: var(--qc-focus);
   --booking-success-bg: #e8f8ef;
   --booking-success-line: #a6dfbf;
   --booking-success-ink: #087443;
@@ -761,12 +718,6 @@ app-bookings {
 }
 
 html.dark-theme app-bookings {
-  --booking-secondary-ink: #b1b1aa;
-  --booking-neutral-bg: #1b1b1b;
-  --booking-neutral-line: #464646;
-  --booking-accent-bg: #292929;
-  --booking-accent-ink: #ebebe5;
-  --booking-focus: #bdbdb6;
   --booking-success-bg: #173126;
   --booking-success-line: #3e765b;
   --booking-success-ink: #9ce4bc;

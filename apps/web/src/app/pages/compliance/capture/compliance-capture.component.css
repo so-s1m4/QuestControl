@@ -1,10 +1,10 @@
 :host { display: block; }
 
 .audit-capture {
-  --capture-muted: #586477;
-  --capture-line: #d9dfe9;
-  --capture-action: #3055be;
-  --capture-action-ink: #fff;
+  --capture-muted: var(--qc-muted);
+  --capture-line: var(--qc-line);
+  --capture-action: var(--qc-control);
+  --capture-action-ink: var(--qc-ink);
   --capture-success: #096d47;
   --capture-success-bg: #eaf8ef;
   --capture-error: #8f2735;
@@ -16,10 +16,6 @@
 }
 
 :host-context(.dark-theme) .audit-capture {
-  --capture-muted: #adada7;
-  --capture-line: #333332;
-  --capture-action: #ececea;
-  --capture-action-ink: #171716;
   --capture-success: #a5e5bd;
   --capture-success-bg: #172d22;
   --capture-error: #ffc6cc;

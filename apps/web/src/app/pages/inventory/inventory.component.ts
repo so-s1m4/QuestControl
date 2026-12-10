@@ -5,6 +5,7 @@ import { FormsModule } from "@angular/forms";
 import { ActivatedRoute, Router } from "@angular/router";
 import { LocationScopeService } from "../../core/location-scope.service";
 import { buildInventoryPdf, type InventoryPdfItem } from "./inventory-pdf";
+import { EditorDrawerComponent } from "../../shared/editor-drawer.component";
 import { InventoryDialogComponent } from "./inventory-dialog.component";
 import { ElectronicsInventoryComponent } from "./electronics-inventory.component";
 
@@ -48,7 +49,7 @@ type InventoryHistoryItem = {
 @Component({
   selector: "app-inventory",
   standalone: true,
-  imports: [FormsModule, ElectronicsInventoryComponent, InventoryDialogComponent],
+  imports: [FormsModule, ElectronicsInventoryComponent, InventoryDialogComponent, EditorDrawerComponent],
   templateUrl: "./inventory.component.html",
   styleUrls: ["./inventory-workspace.css", "./inventory.component.css"],
 })

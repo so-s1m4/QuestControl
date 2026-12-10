@@ -1,5 +1,4 @@
-:host{display:block;--inv-bg:#fff;--inv-panel:#fff;--inv-row:#f6f7f8;--inv-control:#fff;--inv-text:#161716;--inv-muted:#616460;--inv-line:#d8d9d7;--inv-active:#eceeeb;color:var(--inv-text);font:15px/1.45 Manrope,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-:host-context(html.dark-theme){--inv-bg:#101010;--inv-panel:#171717;--inv-row:#191919;--inv-control:#1a1a1a;--inv-text:#efefeb;--inv-muted:#adada7;--inv-line:#393939;--inv-active:#282828}
+:host{display:block;--inv-bg:var(--qc-inset);--inv-panel:var(--qc-surface);--inv-row:var(--qc-inset);--inv-control:var(--qc-control);--inv-text:var(--qc-ink);--inv-muted:var(--qc-muted);--inv-line:var(--qc-line);--inv-active:var(--qc-selected);color:var(--inv-text);font:15px/1.45 Manrope,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 .reg,.reg *{box-sizing:border-box}
 .reg h1,.reg h2,.reg h3,.reg p{margin:0}
 .reg h1{font-size:30px;line-height:1.2;letter-spacing:-1.3px}.reg h2{font-size:20px;letter-spacing:-.65px}.reg h3{font-size:16px;letter-spacing:-.35px}
@@ -18,13 +17,13 @@
 .reg tbody tr[tabindex]{cursor:pointer}.reg tbody tr[tabindex]:is(:focus-visible,:hover),.reg .selected td{background:var(--inv-active)}
 .reg .id{color:var(--inv-muted);font:13px ui-monospace,Menlo,monospace}.reg .tag{font-size:12px;background:var(--inv-active);border:1px solid var(--inv-line);border-radius:7px;padding:3px 7px}
 .reg .stack{display:grid;gap:14px}.reg .formgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
-.reg .formgrid :is(input,select,textarea),.reg .stack label :is(input,select){margin-top:5px;width:100%;background:var(--inv-bg);display:block}
+.reg .formgrid :is(input,select,textarea):not(.editor-drawer *),.reg .stack label :is(input,select):not(.editor-drawer *){margin-top:5px;width:100%;background:var(--inv-bg);display:block}
 .reg label{font-size:13px;color:var(--inv-muted)}.reg .actions{margin-top:20px;justify-content:flex-end}
 .reg .drawer-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,338px);gap:14px;align-items:start}
 .reg .drawer{padding:20px}.reg .drawer img{display:block;width:100%;height:145px;border-radius:10px;object-fit:cover;margin:12px 0}
 .reg .kv{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:9px 0;border-bottom:1px solid var(--inv-line)}.reg .kv span{color:var(--inv-muted);font-size:13px}.reg .drawer .actions{justify-content:flex-start}
 .reg .twocol{display:grid;grid-template-columns:1.15fr 1fr;gap:18px}.reg .hint{font-size:13px;margin-top:12px}
-.reg .tick{padding:8px 0;display:flex;align-items:center;gap:9px}.reg .tick input{width:17px;min-height:0;height:17px;accent-color:#9c9c96}
+.reg .tick{padding:8px 0;display:flex;align-items:center;gap:9px}.reg .tick input:not(.editor-drawer *){width:17px;min-height:0;height:17px;accent-color:#9c9c96}
 .reg .catrow{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1px solid var(--inv-line)}
 .reg .paper{padding:26px;background:#fffffc;color:#161616;border-radius:4px;box-shadow:0 5px 25px #0004;align-self:start}.reg .labels{display:grid;grid-template-columns:1fr 1fr}.reg .sticker{display:flex;align-items:center;gap:7px;padding:10px 6px;border:1px dashed #bbb}.reg .sticker img{width:53px;height:53px}.reg .sticker strong{display:block;font:700 14px ui-monospace,Menlo,monospace}.reg .sticker span{font-size:11px;overflow-wrap:anywhere}
 .reg .bigqty{font-size:38px;letter-spacing:-1.7px;margin:12px 0}.reg .option{margin-top:15px;border:1px solid var(--inv-line);border-radius:9px;padding:12px 14px}.reg .option small{display:block}

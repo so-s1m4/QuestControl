@@ -267,8 +267,12 @@
   }
   @if (manager && tab === 'documents') {
     <section class="panel">
-      <h2>Загрузка документа</h2>
-      <form class="form-grid" (ngSubmit)="uploadDocument()">
+      <button type="button" aria-haspopup="dialog" (click)="openUpload()">Загрузить документ</button>
+    </section>
+    <app-editor-drawer heading="Загрузка документа" [opened]="uploadOpen()" [busy]="busy()" [error]="error()"
+      (dismissed)="closeUpload()">
+      @if (uploadOpen()) {
+        <form id="audit-document-form" class="drawer-form" (ngSubmit)="uploadDocument()">
         <label>Документ<select name="documentId" [(ngModel)]="documentId">
           <option value="">Новый документ</option>
           @for (doc of documents(); track doc.id) { <option [value]="doc.id">Новая версия · {{ doc.title }}</option> }
@@ -278,9 +282,11 @@
           <label>Тип<select name="documentKind" [(ngModel)]="documentKind"><option value="LICENSE">Лицензия</option><option value="INTERNAL">Внутренний документ</option></select></label>
         }
         <label>Файл PDF или DOCX<input type="file" accept=".pdf,.docx" (change)="documentFile = file($event)" required></label>
-        <div class="wide"><button [disabled]="busy() || !documentFile || !locationId">Загрузить и извлечь требования</button></div>
-      </form>
-    </section>
+        </form>
+      }
+      <button drawerActions drawerPrimary type="submit" form="audit-document-form"
+        [disabled]="busy() || !documentFile || !locationId">Загрузить и извлечь требования</button>
+    </app-editor-drawer>
     @for (doc of documents(); track doc.id) {
       <section class="panel">
         <h2>{{ doc.title }}</h2>
@@ -341,12 +347,17 @@
     <section class="panel">
       <h2>Каталог требований</h2>
       <button type="button" (click)="editRequirement()">Добавить вручную</button>
-      <form class="inline-form" (ngSubmit)="draftRequirement()">
-        <label>Описание для агента
-          <input name="aiDescription" [(ngModel)]="aiDescription" placeholder="Проверять звук каждые шесть месяцев" required>
-        </label>
-        <button [disabled]="busy() || !locationId">Сформулировать с ИИ</button>
-      </form>
+      <button type="button" class="secondary" aria-haspopup="dialog" (click)="openAiRequirement()">Сформулировать с ИИ</button>
+      <app-editor-drawer heading="Сформулировать требование" [opened]="aiRequirementOpen()" [busy]="busy()"
+        [error]="error()" (dismissed)="aiRequirementOpen.set(false)">
+        <form id="ai-requirement-form" class="drawer-form" (ngSubmit)="draftRequirement()">
+          <label>Описание для агента
+            <input name="aiDescription" [(ngModel)]="aiDescription" placeholder="Проверять звук каждые шесть месяцев" required>
+          </label>
+        </form>
+        <button drawerActions drawerPrimary type="submit" form="ai-requirement-form"
+          [disabled]="busy() || !locationId || !aiDescription.trim()">Создать черновик</button>
+      </app-editor-drawer>
       @for (group of requirementGroups(); track group.key) {
         <h3>{{ group.name }}</h3>
         @for (requirement of group.items; track requirement.id) {
@@ -361,19 +372,10 @@
       } @empty { <p>Здесь ещё нет требований.</p> }
     </section>
   }
-  <dialog #requirementDialog class="requirement-dialog" aria-labelledby="requirement-editor-title"
-    (cancel)="closeRequirementEditor($event)">
+  <app-editor-drawer [opened]="edited() !== null" [busy]="busy()" [error]="deletionTarget() ? '' : error()"
+    [heading]="edited()?.id ? 'Редактирование требования' : 'Новое требование'" (dismissed)="closeRequirementEditor()">
     @if (edited(); as form) {
-      <form class="requirement-editor" (ngSubmit)="saveRequirement(form)">
-        <header class="requirement-editor-header">
-          <div class="heading">
-            <h2 id="requirement-editor-title">{{ form.id ? 'Редактирование требования' : 'Новое требование' }}</h2>
-            <button type="button" class="secondary close-editor" aria-label="Закрыть редактор" autofocus
-              [disabled]="busy()" (click)="closeRequirementEditor()">×</button>
-          </div>
-          @if (error() && !deletionTarget()) { <p class="feedback error" role="alert">{{ error() }}</p> }
-        </header>
-        <div class="form-grid requirement-editor-fields">
+      <form id="requirement-editor-form" class="form-grid" (ngSubmit)="saveRequirement(form)">
           @if (form.id && form.status === 'ACTIVE') {
             <p class="meta wide requirement-update-note">
               Изменения применятся к открытым проверкам. Завершённые проверки сохранят историю. Если изменятся критерии или обязательные доказательства, проверки у агента и на приёмке вернутся на доработку.
@@ -449,17 +451,13 @@
           <label>Статус<select name="status" [(ngModel)]="form.status" [disabled]="!!form.versionId && form.status === 'DRAFT'">
             <option value="DRAFT">Черновик</option><option value="ACTIVE">Действует</option><option value="RETIRED">Архив</option>
           </select></label>
-        </div>
-        <footer class="actions requirement-editor-actions">
-          @if (form.id) {
-            <button type="button" class="danger-outline" [disabled]="busy()" (click)="confirmRequirementDeletion(form)">Удалить</button>
-          }
-          <button type="button" class="secondary" [disabled]="busy()" (click)="closeRequirementEditor()">Отмена</button>
-          <button [disabled]="busy()">Сохранить</button>
-        </footer>
+        @if (form.id) {
+          <button type="button" class="danger-outline wide" [disabled]="busy()" (click)="confirmRequirementDeletion(form)">Удалить</button>
+        }
       </form>
     }
-  </dialog>
+    <button drawerActions drawerPrimary type="submit" form="requirement-editor-form" [disabled]="busy()">Сохранить</button>
+  </app-editor-drawer>
   <dialog #deletionDialog class="requirement-dialog delete-confirmation" aria-labelledby="requirement-deletion-title"
     aria-describedby="requirement-deletion-details" (cancel)="cancelRequirementDeletion($event)">
     @if (deletionTarget(); as requirement) {

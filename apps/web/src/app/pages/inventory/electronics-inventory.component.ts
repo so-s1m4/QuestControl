@@ -4,6 +4,7 @@ import { FormsModule } from "@angular/forms";
 import { firstValueFrom } from "rxjs";
 import { buildElectronicsLabelsPdf, downloadElectronicsPdf } from "./electronics-labels-pdf";
 import { InventoryCountWorkspaceComponent } from "./inventory-count-workspace.component";
+import { EditorDrawerComponent } from "../../shared/editor-drawer.component";
 import { InventoryDialogComponent } from "./inventory-dialog.component";
 import { RouterLink } from "@angular/router";
 import QRCode from "qrcode";
@@ -45,7 +46,7 @@ const noCategory = "uncategorized";
 @Component({
   selector: "app-electronics-inventory",
   standalone: true,
-  imports: [FormsModule, RouterLink, InventoryDialogComponent, InventoryCountWorkspaceComponent],
+  imports: [FormsModule, RouterLink, InventoryDialogComponent, EditorDrawerComponent, InventoryCountWorkspaceComponent],
   templateUrl: "./electronics-inventory.component.html",
   styleUrls: ["./inventory-workspace.css", "./electronics-inventory.component.css"],
 })

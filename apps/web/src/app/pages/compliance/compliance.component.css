@@ -1,49 +1,37 @@
 :host { display: block; }
 .compliance {
-  --card: var(--surface);
-  --field: var(--surface);
-  --muted: #526074;
-  --line: #dce1e9;
-  --audit-raised: #f3f5f8;
-  --audit-control-line: #8290a1;
-  --audit-action: var(--primary);
-  --audit-action-hover: var(--primary-dark);
-  --audit-on-action: #fff;
-  --audit-focus: #4338ca;
-  --audit-selection: #eeedff;
+  --card: var(--qc-surface);
+  --field: var(--qc-inset);
+  --muted: var(--qc-muted);
+  --line: var(--qc-line);
+  --audit-raised: var(--qc-control);
+  --audit-control-line: var(--qc-line);
+  --audit-action: var(--qc-control);
+  --audit-action-hover: var(--qc-hover);
+  --audit-on-action: var(--qc-ink);
+  --audit-focus: var(--qc-focus);
+  --audit-selection: var(--qc-selected);
   --audit-danger-ink: #9b2031;
   --audit-danger-bg: #fff0f1;
   --audit-danger-line: #bf646e;
   --audit-danger-action: #a21f35;
   --audit-danger-hover: #86182a;
-  --audit-scrim: #1519239e;
+  --audit-scrim: var(--qc-scrim);
   color: var(--ink);
   max-width: 1280px;
   padding: 28px 24px 100px;
 }
 :host-context(.dark-theme) .compliance {
-  --card: #141414;
-  --field: #101010;
-  --muted: #adada7;
-  --line: #383838;
-  --audit-raised: #222;
-  --audit-control-line: #6d6d6d;
-  --audit-action: #e8e8e3;
-  --audit-action-hover: #f9f9f6;
-  --audit-on-action: #131313;
-  --audit-focus: #dbdbd5;
-  --audit-selection: #292929;
   --audit-danger-ink: #f1b8be;
   --audit-danger-bg: #381f24;
   --audit-danger-line: #a16a73;
   --audit-danger-action: #e9a6ae;
   --audit-danger-hover: #f5bec4;
-  --audit-scrim: #000a;
 }
 .heading, .filters, .tabs, .actions, .inline-form { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
 .heading { justify-content: space-between; align-items: center; }
 .heading h1 { margin: 0; }
-.compliance p, .compliance label { color: var(--ink); }
+.compliance p, .compliance label:not(.editor-drawer *) { color: var(--ink); }
 .compliance .heading p, .compliance .meta { color: var(--muted); }
 .filters, .tabs { margin: 18px 0; }
 .filters {
@@ -62,7 +50,7 @@
 .stack { display: grid; gap: 10px; margin-top: 12px; }
 label { display: grid; min-width: 0; gap: 6px; font-size: 13px; font-weight: 600; }
 input, textarea, select, button { font: inherit; }
-.compliance :is(input:not([type="checkbox"]), textarea, select) {
+.compliance :is(input:not([type="checkbox"]), textarea, select):not(.editor-drawer *) {
   width: 100%;
   min-width: 0;
   min-height: 40px;
@@ -73,7 +61,7 @@ input, textarea, select, button { font: inherit; }
   color: var(--ink);
 }
 textarea { resize: vertical; }
-.compliance :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
+.compliance :is(input, textarea):not(.editor-drawer *)::placeholder { color: var(--muted); opacity: 1; }
 input[type="checkbox"] {
   width: 18px;
   height: 18px;
@@ -91,7 +79,7 @@ input::file-selector-button {
   color: var(--ink);
   cursor: pointer;
 }
-.compliance button {
+.compliance button:not(.editor-drawer-close, .editor-drawer-cancel, [drawerPrimary]) {
   --button-bg: var(--audit-action);
   --button-hover: var(--audit-action-hover);
   --button-ink: var(--audit-on-action);
@@ -107,7 +95,7 @@ input::file-selector-button {
   font-weight: 700;
   transition: background-color .15s, border-color .15s;
 }
-.compliance button:hover:not(:disabled) {
+.compliance button:hover:not(:disabled, .editor-drawer-close, .editor-drawer-cancel, [drawerPrimary]) {
   background: var(--button-hover);
   box-shadow: none;
   transform: none;
@@ -135,25 +123,27 @@ input::file-selector-button {
   --button-bg: var(--audit-danger-action);
   --button-hover: var(--audit-danger-hover);
 }
-.compliance button:disabled {
+.compliance button:disabled:not(.editor-drawer-close, .editor-drawer-cancel, [drawerPrimary]) {
   --button-bg: var(--audit-raised);
   --button-ink: var(--muted);
   --button-line: var(--line);
   opacity: 1;
 }
-.compliance :is(button, input, textarea, select):focus-visible {
+.compliance :is(button, input, textarea, select):focus-visible:not(.editor-drawer *) {
   outline: 2px solid var(--audit-focus);
   outline-offset: 2px;
 }
 /* Management shell uses important declarations for shared dark controls. */
-:host-context(.dark-theme) .compliance button {
+:host-context(.dark-theme) .compliance button:not(.editor-drawer-close, .editor-drawer-cancel, [drawerPrimary]) {
   border-color: var(--button-line) !important;
   background: var(--button-bg) !important;
   color: var(--button-ink) !important;
   box-shadow: none !important;
 }
-:host-context(.dark-theme) .compliance button:hover:not(:disabled) { background: var(--button-hover) !important; }
-:host-context(.dark-theme) .compliance :is(input:not([type="checkbox"]), textarea, select) {
+:host-context(.dark-theme) .compliance button:hover:not(:disabled, .editor-drawer-close, .editor-drawer-cancel, [drawerPrimary]) {
+  background: var(--button-hover) !important;
+}
+:host-context(.dark-theme) .compliance :is(input:not([type="checkbox"]), textarea, select):not(.editor-drawer *) {
   border-color: var(--audit-control-line) !important;
   background: var(--field) !important;
   color: var(--ink) !important;

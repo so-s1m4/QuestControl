@@ -9,9 +9,9 @@ import { ActivatedRoute, Router } from "@angular/router";
   standalone: true,
   imports: [FormsModule],
   styles: [`
-    .login-page{min-height:100vh;display:grid;place-items:center;background:#111827}
-    .login-card{display:grid;grid-template-columns:1fr;width:min(420px,calc(100% - 32px));margin:0;padding:32px;align-items:stretch}
-    h1{margin:0;color:#8290ff}h1 span{font-size:13px;letter-spacing:2px;color:#151c2b}
+    .login-page{min-height:100vh;display:grid;place-items:center;background:var(--qc-canvas)}
+    .login-card{display:grid;grid-template-columns:1fr;width:min(420px,calc(100% - 32px));margin:0;padding:32px;align-items:stretch;border:1px solid var(--qc-line);border-radius:16px;background:var(--qc-surface)}
+    h1{margin:0;color:var(--qc-ink)}h1 span{font-size:13px;letter-spacing:2px;color:var(--qc-muted)}
     h2{margin:18px 0 8px}.error{margin:0}button{margin-top:4px}
   `],
   template: `

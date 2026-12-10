@@ -1,0 +1,190 @@
+.editor-drawer {
+  --drawer-offset: translateX(100%);
+  --drawer-top: max(14px, env(safe-area-inset-top, 0px));
+  --drawer-bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  --drawer-control-height: 46px;
+  position: fixed;
+  inset: var(--drawer-top) max(14px, env(safe-area-inset-right, 0px)) var(--drawer-bottom) auto;
+  width: min(520px, calc(100vw - 28px));
+  height: calc(100dvh - var(--drawer-top) - var(--drawer-bottom));
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--nav-line);
+  border-radius: 22px;
+  outline: none;
+  background: var(--nav-surface);
+  color: var(--nav-ink);
+  font: 14px/1.45 Manrope, Arial, sans-serif;
+  box-shadow: 0 16px 54px var(--qc-shadow);
+  opacity: 0;
+  transform: var(--drawer-offset);
+  transition: transform 260ms cubic-bezier(.22, 1, .36, 1), opacity 200ms ease-out,
+    display 260ms allow-discrete, overlay 260ms allow-discrete;
+}
+.editor-drawer[open] {
+  opacity: 1;
+  transform: none;
+}
+.dark-theme .editor-drawer { color-scheme: dark; }
+.editor-drawer::backdrop {
+  background: var(--qc-scrim);
+  backdrop-filter: blur(3px);
+}
+@starting-style {
+  .editor-drawer[open] {
+    opacity: 0;
+    transform: var(--drawer-offset);
+  }
+}
+.editor-drawer-layout {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.editor-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--nav-line);
+}
+.editor-drawer .editor-drawer-header h2 {
+  margin: 0;
+  color: var(--nav-ink);
+  font: 700 22px/1.3 Manrope, Arial, sans-serif;
+  letter-spacing: -.025em;
+}
+.editor-drawer h2:focus { outline: none; }
+.editor-drawer .editor-drawer-header .editor-drawer-close {
+  display: grid;
+  flex: 0 0 44px;
+  height: 44px;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+}
+.editor-drawer .editor-drawer-layout :is(.editor-drawer-close, .editor-drawer-cancel) {
+  border: 1px solid var(--nav-line) !important;
+  background: var(--nav-hover) !important;
+  color: var(--nav-ink) !important;
+  box-shadow: none !important;
+}
+.editor-drawer-fields {
+  display: grid;
+  flex: 1 1 auto;
+  align-content: start;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 22px;
+}
+.drawer-form { display: grid; gap: 16px; }
+.drawer-field-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.editor-drawer .editor-drawer-layout .editor-drawer-fields label {
+  min-width: 0;
+  color: var(--nav-muted);
+  font: 700 12px/1.4 Manrope, Arial, sans-serif;
+}
+.editor-drawer .editor-drawer-fields label:not(:has(> input:is([type="checkbox"], [type="radio"]))) {
+  display: grid;
+  gap: 7px;
+}
+.editor-drawer .editor-drawer-layout .editor-drawer-fields :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--nav-line);
+  border-radius: 10px;
+  background: var(--nav-hover);
+  color: var(--nav-ink);
+  font: 600 14px/1.4 Manrope, Arial, sans-serif;
+  box-shadow: none;
+}
+.editor-drawer .editor-drawer-fields :is(input:not([type="checkbox"], [type="radio"], [type="file"]), select) {
+  height: var(--drawer-control-height);
+}
+.editor-drawer .editor-drawer-fields :is(input, textarea)::placeholder { color: var(--nav-muted); opacity: 1; }
+.editor-drawer .editor-drawer-layout .editor-drawer-fields :is(input:not([type="checkbox"], [type="radio"]), select, textarea):focus {
+  border-color: var(--nav-accent);
+  box-shadow: 0 0 0 2px var(--nav-active);
+}
+.editor-drawer .editor-drawer-fields :is(.drawer-group, fieldset) {
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--nav-line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--nav-surface) 70%, var(--nav-hover));
+}
+.editor-drawer .editor-drawer-fields legend { color: var(--nav-ink); font-weight: 700; }
+.editor-drawer .editor-drawer-fields input:is([type="checkbox"], [type="radio"]) {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--nav-selected-fill);
+}
+.editor-drawer-footer {
+  padding: 16px 22px;
+  border-top: 1px solid var(--nav-line);
+}
+.editor-drawer-footer .error {
+  margin: 0 0 12px;
+  background: color-mix(in srgb, var(--nav-danger) 12%, var(--nav-surface));
+  color: var(--nav-danger);
+}
+.editor-drawer-actions { display: flex; justify-content: space-between; gap: 10px; }
+.editor-drawer .editor-drawer-actions :is(.editor-drawer-cancel, [drawerPrimary]) {
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font: 700 14px/1.35 Manrope, Arial, sans-serif;
+}
+.editor-drawer :is(button, input:is([type="checkbox"], [type="radio"])):focus-visible {
+  outline: 2px solid var(--nav-accent);
+  outline-offset: 2px;
+}
+.editor-drawer .editor-drawer-actions button[drawerPrimary] {
+  border: 1px solid var(--qc-line) !important;
+  background: var(--qc-control) !important;
+  color: var(--qc-ink) !important;
+  box-shadow: none !important;
+}
+.editor-drawer .editor-drawer-actions button[drawerPrimary]:hover:not(:disabled) {
+  background: var(--qc-hover) !important;
+}
+@media (max-width: 760px) {
+  .editor-drawer {
+    --drawer-offset: translateY(100%);
+    --drawer-height: calc(100dvh - env(safe-area-inset-top, 0px) - 16px);
+    --drawer-control-height: 48px;
+    inset: auto 0 0;
+    width: 100%;
+    height: auto;
+    max-height: var(--drawer-height);
+    border-radius: 24px 24px 0 0;
+  }
+  .editor-drawer-layout {
+    height: auto;
+    max-height: calc(var(--drawer-height) - 2px);
+  }
+  .editor-drawer-header, .editor-drawer-fields, .editor-drawer-footer { padding-inline: 16px; }
+  .editor-drawer-header { padding-block: 12px; }
+  .editor-drawer-footer { padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .editor-drawer { transition: none; }
+}
+html:has(.editor-drawer:modal) { overflow: hidden; }

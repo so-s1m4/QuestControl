@@ -1,3 +1,4 @@
+import { EditorDrawerComponent } from "../../shared/editor-drawer.component";
 import { DatePipe } from "@angular/common";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { afterRenderEffect, Component, computed, DestroyRef, ElementRef, effect, inject, signal, untracked, viewChild } from "@angular/core";
@@ -165,7 +166,7 @@ async function encode(file: File): Promise<Upload> {
 
 @Component({
   selector: "app-compliance",
-  imports: [DatePipe, FormsModule, QrScannerComponent, AuditCapturePanelComponent, AuditPhoneLinkComponent],
+  imports: [EditorDrawerComponent, DatePipe, FormsModule, QrScannerComponent, AuditCapturePanelComponent, AuditPhoneLinkComponent],
   templateUrl: "./compliance.component.html",
   styleUrl: "./compliance.component.css",
 })
@@ -228,7 +229,6 @@ export class ComplianceComponent {
   private phoneSelection = 0;
   readonly edited = signal<Requirement | null>(null);
   readonly deletionTarget = signal<Requirement | null>(null);
-  private readonly requirementDialog = viewChild<ElementRef<HTMLDialogElement>>("requirementDialog");
   private readonly deletionDialog = viewChild<ElementRef<HTMLDialogElement>>("deletionDialog");
   readonly manager = this.user?.role === "OWNER" || this.user?.role === "ADMIN";
   readonly reportRecipients = computed(() => this.assignees().filter(person => person.role === "OWNER" || person.role === "ADMIN"));
@@ -266,7 +266,6 @@ export class ComplianceComponent {
       const confirming = this.deletionTarget() !== null;
       const deletion = this.deletionDialog()?.nativeElement;
       if (!confirming) this.setDialogOpen(deletion, false);
-      this.setDialogOpen(this.requirementDialog()?.nativeElement, this.edited() !== null);
       if (confirming) this.setDialogOpen(deletion, true);
       this.setDialogOpen(this.photoReviewDialog()?.nativeElement, this.photoReview() !== null);
     });
@@ -809,6 +808,19 @@ export class ComplianceComponent {
     }, "Выполнение подтверждено администратором.");
   }
 
+  readonly uploadOpen = signal(false);
+  readonly aiRequirementOpen = signal(false);
+
+  openUpload() {
+    this.error.set("");
+    this.uploadOpen.set(true);
+  }
+
+  openAiRequirement() {
+    this.error.set("");
+    this.aiRequirementOpen.set(true);
+  }
+
   async uploadDocument() {
     const file = this.documentFile;
     if (!file) return;
@@ -822,10 +834,15 @@ export class ComplianceComponent {
           ...upload, locationId: this.locationId, title: this.documentTitle.trim(), kind: this.documentKind,
         }));
       }
-      this.documentFile = null;
+      this.closeUpload();
       this.documentTitle = "";
       this.documentId = "";
     }, "Документ добавлен в очередь обработки.");
+  }
+
+  closeUpload() {
+    this.uploadOpen.set(false);
+    this.documentFile = null;
   }
 
   async compareVersion(version: Version) {
@@ -910,6 +927,7 @@ export class ComplianceComponent {
       const result = await firstValueFrom(this.http.post<{ requirement: Partial<Requirement> }>(api + "/requirements/draft", {
         locationId: this.locationId, description,
       }));
+      this.aiRequirementOpen.set(false);
       this.editRequirement({
         ...blankRequirement(), zoneId: this.selectedZoneForNewRequirement(), ...result.requirement, status: "DRAFT",
       });

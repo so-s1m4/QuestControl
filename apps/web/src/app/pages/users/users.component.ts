@@ -2,6 +2,7 @@ import { Component, inject, signal } from "@angular/core";
 import { FormsModule } from "@angular/forms";
 import { HttpClient } from "@angular/common/http";
 import { RouterLink } from "@angular/router";
+import { EditorDrawerComponent } from "../../shared/editor-drawer.component";
 
 type Role = "OWNER" | "ADMIN" | "OPERATOR" | "TECHNICIAN" | "CAMERA_VIEWER";
 type User = {
@@ -20,7 +21,7 @@ type Camera = {id:string;name:string;location_id:string;room_name?:string};
 @Component({
   selector: "app-users",
   standalone: true,
-  imports: [FormsModule, RouterLink],
+  imports: [FormsModule, RouterLink, EditorDrawerComponent],
   template: `
     <main>
       <aside>
@@ -38,32 +39,8 @@ type Camera = {id:string;name:string;location_id:string;room_name?:string};
       <section>
         <header>
           <div><h2>Пользователи</h2><p>Доступ команды к QuestControl</p></div>
-          <button (click)="showForm.set(!showForm())">{{showForm() ? "Закрыть" : "+ Добавить пользователя"}}</button>
+          <button type="button" aria-haspopup="dialog" (click)="openCreate()">+ Добавить пользователя</button>
         </header>
-
-        @if (showForm()) {
-          <form (ngSubmit)="create()">
-            <label>Имя и фамилия<input name="displayName" [(ngModel)]="draft.displayName" required minlength="2" autocomplete="name" placeholder="Например: Maksym Petrenko"></label>
-            <label>Email<input name="email" type="email" [(ngModel)]="draft.email" required autocomplete="off"></label>
-            <label>Роль
-              <select name="role" [(ngModel)]="draft.role">
-                <option value="OPERATOR">Оператор</option>
-                <option value="TECHNICIAN">Техник</option>
-                <option value="ADMIN">Администратор</option>
-                <option value="OWNER">Владелец</option>
-                <option value="CAMERA_VIEWER">Только камеры</option>
-              </select>
-            </label>
-            <label>Временный пароль<input name="password" type="password" [(ngModel)]="draft.password" required minlength="12" autocomplete="new-password"></label>
-            @if(draft.role==="CAMERA_VIEWER"){
-              <fieldset><legend>Разрешённые камеры</legend>@for(camera of cameras();track camera.id){<label class="check"><input type="checkbox" [checked]="draft.cameraIds.includes(camera.id)" (change)="toggleDraftCamera(camera.id)">{{camera.name}} <small>{{locationName(camera.location_id)}}</small></label>}@empty{<span>Камер пока нет</span>}</fieldset>
-            } @else {
-              <fieldset><legend>Локации</legend>@for(location of locations();track location.id){<label class="check"><input type="checkbox" [checked]="draft.locationIds.includes(location.id)" (change)="toggleDraftLocation(location.id)">{{location.name}}</label>}</fieldset>
-            }
-            <button type="submit" [disabled]="saving()">{{saving() ? "Создаём…" : "Создать"}}</button>
-            <p class="hint">Минимум 12 символов. Передайте пароль пользователю безопасным способом.</p>
-          </form>
-        }
 
         @if (error()) { <p class="error">{{error()}}</p> }
         @if (notice()) { <p class="notice">{{notice()}}</p> }
@@ -90,6 +67,32 @@ type Camera = {id:string;name:string;location_id:string;room_name?:string};
         }
       </section>
     </main>
+    <app-editor-drawer heading="Добавить пользователя" [opened]="showForm()" [busy]="saving()"
+      [error]="createError()" (dismissed)="closeCreate()">
+      <form id="user-create-form" class="drawer-form" #userForm="ngForm" (ngSubmit)="userForm.valid && create()">
+            <label>Имя и фамилия<input name="displayName" [(ngModel)]="draft.displayName" required minlength="2" autocomplete="name" placeholder="Например: Maksym Petrenko"></label>
+            <label>Email<input name="email" type="email" [(ngModel)]="draft.email" required autocomplete="off"></label>
+            <label>Роль
+              <select name="role" [(ngModel)]="draft.role">
+                <option value="OPERATOR">Оператор</option>
+                <option value="TECHNICIAN">Техник</option>
+                <option value="ADMIN">Администратор</option>
+                <option value="OWNER">Владелец</option>
+                <option value="CAMERA_VIEWER">Только камеры</option>
+              </select>
+            </label>
+            <label>Временный пароль<input name="password" type="password" [(ngModel)]="draft.password" required minlength="12" autocomplete="new-password"></label>
+            @if(draft.role==="CAMERA_VIEWER"){
+              <fieldset><legend>Разрешённые камеры</legend>@for(camera of cameras();track camera.id){<label class="check"><input type="checkbox" [checked]="draft.cameraIds.includes(camera.id)" (change)="toggleDraftCamera(camera.id)">{{camera.name}} <small>{{locationName(camera.location_id)}}</small></label>}@empty{<span>Камер пока нет</span>}</fieldset>
+            } @else {
+              <fieldset><legend>Локации</legend>@for(location of locations();track location.id){<label class="check"><input type="checkbox" [checked]="draft.locationIds.includes(location.id)" (change)="toggleDraftLocation(location.id)">{{location.name}}</label>}</fieldset>
+            }
+        <p class="hint">Минимум 12 символов. Передайте пароль пользователю безопасным способом.</p>
+      </form>
+      <button drawerActions drawerPrimary type="submit" form="user-create-form" [disabled]="saving() || userForm.invalid">
+        {{ saving() ? "Создаём…" : "Создать пользователя" }}
+      </button>
+    </app-editor-drawer>
     @if(settingsUser()) {
       <div class="modal-backdrop" (click)="closeSettings()">
         <section class="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" (click)="$event.stopPropagation()">
@@ -121,6 +124,7 @@ export class UsersComponent {
   loading = signal(true);
   saving = signal(false);
   showForm = signal(false);
+  readonly createError = signal("");
   error = signal("");
   notice = signal("");
   settingsUser = signal<User|null>(null);
@@ -142,20 +146,32 @@ export class UsersComponent {
     });
   }
 
+  openCreate() {
+    this.draft = { displayName: "", email: "", role: "OPERATOR", password: "", locationIds:[], cameraIds:[] };
+    this.createError.set("");
+    this.showForm.set(true);
+  }
+
+  closeCreate() {
+    this.showForm.set(false);
+    this.draft.password = "";
+  }
+
   create() {
+    if (this.saving()) return;
     this.saving.set(true);
-    this.error.set("");
+    this.createError.set("");
     this.notice.set("");
     this.http.post<User>("/api/users", this.draft).subscribe({
       next: user => {
         this.notice.set(`Пользователь ${user.email} создан.`);
         this.draft = { displayName: "", email: "", role: "OPERATOR", password: "", locationIds:[], cameraIds:[] };
         this.saving.set(false);
-        this.showForm.set(false);
+        this.closeCreate();
         this.load();
       },
       error: ({ status }) => {
-        this.error.set(status === 409 ? "Пользователь с таким email уже существует." : "Не удалось создать пользователя. Проверьте поля и длину пароля.");
+        this.createError.set(status === 409 ? "Пользователь с таким email уже существует." : "Не удалось создать пользователя. Проверьте поля и длину пароля.");
         this.saving.set(false);
       }
     });
