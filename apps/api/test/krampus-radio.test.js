@@ -88,15 +88,20 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const p=await call(base+"/proposal",{...turn,question});
     assert.equal(p.clarifying,true,question);assert.match(p.answer,/частью задания/);
   }
-  for(const [question,topic] of [["С маской","crystal"],["Gitter","grid"],["wie komme ich aus der gitter aus","grid"],["Помогите с решёткой","grid"]]){
+  for(const [question,topic] of [["С маской","crystal"],["Gitter","grid"],["hallo wir brauchen hilfe, wie kommen wir aus dem gitter aus","grid"],["wir brauchen hilfe wie kommen wir aus dem gitter aus","grid"],["wie komme ich aus der gitter aus","grid"],["Помогите с решёткой","grid"]]){
     const p=await call(base+"/proposal",{...turn,question});assert.equal(p.topicId,topic);assert.equal(p.clarifying,false);
   }
-  for(const question of ["Остановите игру","Помогите с маской, прекратите игру","Помогите с маской, она не работает"])await call(base+"/proposal",{...turn,question},409);
+  for(const question of ["Hallo wir brauchen Hilfe, wie kommen wir aus dem Gitter aus, wir bekommen keine Luft","Hallo wir brauchen Hilfe, die Maske ist kaputt","Hallo wir brauchen Hilfe, wie kommt der Krankenwagen zum Gitter","Остановите игру","Помогите с маской, прекратите игру","Помогите с маской, она не работает"])await call(base+"/proposal",{...turn,question},409);
   await pg.query("UPDATE krampus_radio_state SET puzzle=null WHERE session_id=$1",[session]);
   const clarificationDraft=await call(base+"/draft",{...turn,question:"Помогите, пожалуйста"});
   assert.match(clarificationDraft.answer,/частью задания/);
   assert.equal((await call(base+"/"+clarificationDraft.id+"/status")).status,"draft");
   await pg.exec("UPDATE krampus_radio_book SET language='de'");
+  const gridQuestion="hallo wir brauchen hilfe, wie kommen wir aus dem gitter aus";
+  const gridDraft=await call(base+"/draft",{...turn,question:gridQuestion});
+  assert.match(gridDraft.answer,/Gitter/i);
+  assert.equal((await call(base+"/"+gridDraft.id+"/status")).status,"draft");
+  assert.equal(deliveries.length,0);
   const german=await call(base+"/draft",{...turn,question:"Wir brauchen Hilfe"});
   assert.match(german.answer,/Bei welchem Rätsel/);
   await pg.exec("UPDATE krampus_radio_book SET language='ru'");

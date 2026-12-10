@@ -13,11 +13,11 @@ const cards=z.array(z.object({
   keywords:z.array(phrase).max(30),levels:z.object({ru:levels,de:levels}),
   recordings:z.object({ru:z.array(id.nullable()).length(3),de:z.array(id.nullable()).length(3)}).optional()
 })).max(80).refine(rows=>new Set(rows.map(r=>r.id)).size===rows.length);
-const urgent=/помощь человеку|останов|прекрат|стоп|stop|abbrechen|aufhören|hilfe holen|notfall|verletz|нехорошо|мне плохо|плохо мне|выпустите|выход из игры|rauslassen|задыха|не могу дышать|keine luft/i;
-export function classify(text){
+const urgent=/помощь человеку|останов|прекрат|стоп|stop|abbrechen|aufhören|hilfe holen|notfall|verletz|нехорошо|мне плохо|плохо мне|выпустите|выход из игры|rauslassen|задыха|не могу дышать|keine luft|nicht atmen|panik|rettungsdienst|sanitäter|krankenwagen|spiel beenden|spiel verlassen/i;
+export function classify(text,book=[]){
   if(urgent.test(text))return "help";
   const help=/помогите|hilfe[ !.]*$|нужна помощь|brauche.{0,8} hilfe/i.test(text);
-  if(help&&!ordinaryHelp(text))return "help";
+  if(help&&!ordinaryHelp(text,book))return "help";
   if(/не (?:работает|говорит|срабатывает)|сломал|сломан|неисправ|молчит|ничего не происходит|не (?:реагирует|отвечает)|не загора|kein ton|reagiert nicht|nichts passiert|stumm|kaputt|defekt|funktioniert nicht|spricht nicht/i.test(text))return "fault";
   if(help)return "help";
   return text.trim().split(/\s+/).length<2?"unclear":"question";
@@ -34,9 +34,11 @@ function questionTopic(text,book){
     return key && (key.includes(" ")?normalize(text).includes(key):words.some(word=>word.startsWith(key)));
   }));
 }
-function ordinaryHelp(text){
+function ordinaryHelp(text,book=[]){
   if(urgent.test(text))return false;
-  text=text.trim().replace(/(?:[, ]+пожалуйста|[, ]+bitte)[.!? ]*$/iu,"").replace(/^(?:пожалуйста|bitte)[, ]+/iu,"");
+  text=text.trim().replace(/^(?:hallo|hey|привет|здравствуйте)[\s,.!]+/iu,"").replace(/(?:[, ]+пожалуйста|[, ]+bitte)[.!? ]*$/iu,"").replace(/^(?:пожалуйста|bitte)[, ]+/iu,"");
+  const followup=text.match(/^(?:wir brauchen hilfe|ich brauche hilfe|нам нужна помощь|помогите(?: нам)?)[\s,.:;!?–—-]+((?:wie|was|wo|welch\w*|как|что|где)\s+.+)$/iu);
+  if(followup&&questionTopic(followup[1],book).length)return true;
   return /^(?:(?:нам |мне )?нужна помощь|помогите(?: нам| мне)?|(?:wir brauchen |ich brauche )?hilfe)[.!? ]*$/iu.test(text.trim())
     || /^(?:помогите (?:нам |мне )?с |(?:нам |мне )?нужна помощь с |(?:wir brauchen |ich brauche )?hilfe (?:bei|mit) )/iu.test(text.trim());
 }
@@ -219,15 +221,15 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     const slot=await one(`UPDATE krampus_radio_state t SET ticket_hash=null,question='{"phase":"processing"}' FROM sessions s JOIN rooms r ON r.id=s.room_id
       JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled JOIN krampus_radio_book b ON b.game_id=s.game_id
       WHERE s.id=t.session_id AND s.status='RUNNING' AND t.ticket_hash=$1 AND t.ticket_until>now()
-      RETURNING s.id,t.epoch,t.ticket_until,b.language`,[digest(ticket)]);
+      RETURNING s.id,t.epoch,t.ticket_until,b.language,b.cards`,[digest(ticket)]);
     if(!slot)fail("Запрос закрыт. Попросите оператора открыть новый.",410);
     const start=Date.now();
     let q;
     try{q=await (await speech("hear",slot.language,Buffer.from(data,"base64"))).json();}
     catch{q={text:"",unclear:true,error:"Распознавание недоступно"};}
-    const kind=classify(q.text);
+    const kind=classify(q.text,slot.cards);
     const stored=await one(`UPDATE krampus_radio_state SET question=$4 WHERE session_id=$1 AND epoch=$2 AND ticket_hash IS NULL AND date_trunc('milliseconds',ticket_until)=$3 AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled WHERE s.id=$1 AND s.status='RUNNING') RETURNING session_id`,
-      [slot.id,slot.epoch,slot.ticket_until,JSON.stringify({...q,kind:kind==="help"&&ordinaryHelp(q.text)?"assistance":kind==="fault"||kind==="help"?kind:q.unclear?"unclear":"question",ms:Date.now()-start,key:crypto.randomUUID()})]);
+      [slot.id,slot.epoch,slot.ticket_until,JSON.stringify({...q,kind:kind==="help"&&ordinaryHelp(q.text,slot.cards)?"assistance":kind==="fault"||kind==="help"?kind:q.unclear?"unclear":"question",ms:Date.now()-start,key:crypto.randomUUID()})]);
     if(!stored)fail("Запись закрыта из-за смены этапа или сессии",410);
     res.json({ok:true});
   }));
@@ -235,8 +237,8 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     const v=z.object({session:id,puzzle:phrase.nullable().optional(),questionKey:id.optional(),epoch:z.number().int(),question:phrase,level:z.number().int().min(0).max(2).optional(),answer:phrase.optional()}).parse(req.body);
     const c=await context(r,v.session);
     if(c.epoch!==v.epoch)fail("Загадка изменилась");
-    const kind=classify(v.question);
-    if(kind==="fault" || (kind==="help"&&!ordinaryHelp(v.question)))fail("Нужно вмешательство оператора");
+    const kind=classify(v.question,c.cards);
+    if(kind==="fault" || (kind==="help"&&!ordinaryHelp(v.question,c.cards)))fail("Нужно вмешательство оператора");
     let card;
     if(v.questionKey){
       if(c.question?.key!==v.questionKey)fail("Вопрос команды изменился");

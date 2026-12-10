@@ -383,6 +383,10 @@ export class KrampusComponent implements OnDestroy {
     } catch(error){
       this.closeVoice();
       const code=error instanceof Error?error.message:"";
+      if(["EMPTY_AGENT_RESPONSE","AGENT_TIMEOUT","AGENT_OFFLINE"].includes(code)){
+        this.voiceStatus.set("Колонка комнаты недоступна. Проверьте питание и сеть Raspberry Pi.");
+        return;
+      }
       this.voiceStatus.set(code==="NotAllowedError"?"Нет разрешения на использование микрофона.":`Голосовая связь недоступна${code?` (${code})`:""}.`);
     }finally{this.talkPending=false;}
   }
