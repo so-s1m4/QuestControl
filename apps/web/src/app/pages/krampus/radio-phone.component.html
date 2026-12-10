@@ -24,6 +24,9 @@
     <div class="caption" aria-live="polite">
       <strong>{{speaking()?(de()?'Du sprichst …':'Говорите…'):busy()&&mic()?(demo?(de()?'Krampus hört zu …':'Крампус разбирает вопрос…'):(de()?'Wird gesendet …':'Отправка…')):mic()?(de()?'Zum Sprechen halten':'Удерживай, чтобы говорить'):(de()?'Mikrofon aktivieren':'Включить микрофон')}}</strong>
       <span>{{message() || (speaking()?(de()?'Zum Beenden loslassen.':'Отпусти, когда закончишь.'):demo?(de()?'Sprich deine Frage. Nach dem Loslassen erscheint der Hinweis hier.':'Задай вопрос и отпусти кнопку. Подсказка появится здесь.'):(de()?'Die Antwort hört ihr im Raum.':'Ответ прозвучит в комнате.'))}}</span>
+      @if(demo && !result() && !speaking() && !busy()){
+        <a class="voice-sample" href="/api/krampus-radio/demo/voice/de" target="_blank" rel="noopener">{{de()?'Deutsche Stimmprobe anhören':'Послушать пример на немецком'}}</a>
+      }
     </div>
   </div>
   @if(fullscreenAvailable){<button class="expand" (click)="toggleFullscreen()" [attr.aria-label]="de()?'Vollbild umschalten':'Переключить полный экран'">

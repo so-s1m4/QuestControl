@@ -16,3 +16,5 @@ h1::after{content:"";display:block;width:65%;height:3px;margin-top:5px;backgroun
 .demo-result h2{margin:0;color:#ffbb70;font:600 .85rem/1.35 system-ui}.demo-result p{margin:.25rem 0 1rem;font:500 1.05rem/1.4 system-ui}.demo-result p:last-child{margin-bottom:0}
 
 .demo-result audio{width:100%;margin-top:.65rem}
+
+.voice-sample{display:inline-block;margin-top:.5rem;padding:.4rem;color:#ffe1ae;text-underline-offset:.2em}

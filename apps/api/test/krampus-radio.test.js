@@ -129,7 +129,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const lastItem=await call(base+"/proposal",tableTurn);
   assert.equal(lastItem.topicId,"ankh");assert.match(lastItem.answer,/медвед/);assert.match(lastItem.reason,/4 из 5/);
   const {createHash:hashAudio}=await import("node:crypto");
-  const itemKey=hashAudio("sha256").update(JSON.stringify([lastItem.answer,"ru","winter","piper-krampus-1",null])).digest("hex");
+  const itemKey=hashAudio("sha256").update(JSON.stringify([lastItem.answer,"ru","winter","piper-krampus-sockel-2",null])).digest("hex");
   await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[itemKey,Buffer.from("fixture")]);
   const guarded=await call(base+"/draft",{...tableTurn,tableReading:lastItem.tableReading,answer:lastItem.answer});
   tableValues.table4=0;
@@ -184,7 +184,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const staleMask=await call(base+"/proposal",maskTurn);
   assert.match(staleMask.answer,/масок/);
   staleSensors=false;
-  const maskKey=hashAudio("sha256").update(JSON.stringify([mask.answer,"ru","winter","piper-krampus-1",null])).digest("hex");
+  const maskKey=hashAudio("sha256").update(JSON.stringify([mask.answer,"ru","winter","piper-krampus-sockel-2",null])).digest("hex");
   await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[maskKey,Buffer.from("fixture")]);
   const maskDraft=await call(base+"/draft",{...maskTurn,tableReading:mask.tableReading,answer:mask.answer});
   if(!real){
@@ -277,7 +277,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const b=(await pg.query("SELECT cards FROM krampus_radio_book")).rows[0];
     const hint=b.cards[0].levels.ru[0];
     const {createHash}=await import("node:crypto");
-    const key=createHash("sha256").update(JSON.stringify([hint,"ru","winter","piper-krampus-1",null])).digest("hex");
+    const key=createHash("sha256").update(JSON.stringify([hint,"ru","winter","piper-krampus-sockel-2",null])).digest("hex");
     await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[key,Buffer.from("fixture")]);
   }
   const input={session,puzzle:"crystal",epoch:1,question,level:0};

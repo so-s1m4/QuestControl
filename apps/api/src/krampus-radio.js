@@ -73,7 +73,7 @@ function ordinaryHelp(text,book=[]){
   return /^(?:(?:нам |мне )?нужна помощь|помогите(?: нам| мне)?|(?:wir brauchen |ich brauche )?hilfe)[.!? ]*$/iu.test(text.trim())
     || /^(?:помогите (?:нам |мне )?с |(?:нам |мне )?нужна помощь с |(?:wir brauchen |ich brauche )?hilfe (?:bei|mit) )/iu.test(text.trim());
 }
-const audioKey=(text,language,voice,recording)=>digest(JSON.stringify([text,language,voice,recording?"espeak-winter-1":"piper-krampus-1",recording||null]));
+const audioKey=(text,language,voice,recording)=>digest(JSON.stringify([text,language,voice,recording?"espeak-winter-1":"piper-krampus-sockel-2",recording||null]));
 const phraseFile=key=>new URL("./krampus-phrases/"+key+".mp3",import.meta.url);
 const root="/rooms/:id/krampus-radio";
 const live=`FROM krampus_radio_draft d JOIN sessions s ON s.id=d.session_id AND s.room_id=d.room_id
@@ -138,7 +138,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
   app.get("/krampus-radio/demo/voice/:lang",wrap(async(req,res)=>{
     const lang=z.enum(["de","en","ru"]).parse(req.params.lang);
     const voice=z.enum(["winter","frost"]).default("winter").parse(req.query.voice);
-    const samples={de:"Schaut euch den Sockel beim Bären an. Was hat sich dort verändert?",ru:"Присмотритесь к подставке у медведя. Что там изменилось?",en:"Look at the stand by the bear. What has changed there?"};
+    const samples={de:"Was hat sich an seinem Sockel verändert?",ru:"Присмотритесь к подставке у медведя. Что там изменилось?",en:"Look at the stand by the bear. What has changed there?"};
     res.type("audio/mpeg").send(await readFile(phraseFile(audioKey(samples[lang],lang,voice,null))));
   }));
   route("get","/book","rooms:read",async(req,res,room)=>{
