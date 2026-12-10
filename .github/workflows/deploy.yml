@@ -112,7 +112,7 @@ jobs:
                   root@77.216.237.25)
           printf '%s\n' "$GH_TOKEN" | "${remote[@]}" "prepare $GITHUB_SHA"
           curl --fail --silent --show-error --request POST --max-time 180 \
-            "${PORTAINER_WEBHOOK_URL}?pullimage=false"
+            "${PORTAINER_WEBHOOK_URL}?pullimage=false&QUEST_COMMIT=$GITHUB_SHA&QUEST_DEPLOY=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           "${remote[@]}" "verify $GITHUB_SHA"
           curl --fail --silent --show-error --retry 8 --retry-all-errors \
             https://quest.s1m4.com/api/health/ready |
