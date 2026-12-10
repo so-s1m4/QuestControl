@@ -16,8 +16,12 @@ const inventoryWords=new Set(("а и ещё еще также вот там зд
 export function tableReport(text,previousPuzzle){
   const words=text.toLowerCase().match(/[\p{L}]+/gu)??[];
   if(text.includes("?")||!(previousPuzzle==="ritual-table"||words.some(w=>["столе","table","tisch","ritualtisch"].includes(w))))return 0;
+  // ASR sometimes attaches Austrian "a" (ein) to the following noun.
+  // Interpret these readings only inside an affirmative table inventory.
+  const joinedArticle={abuch:"buch",akristall:"kristall",amesser:"messer",akelch:"kelch",akech:"kelch",kilch:"kelch"};
   let mask=0;
-  for(const word of words){
+  for(const part of words){
+    const word=Object.hasOwn(joinedArticle,part)?joinedArticle[part]:part;
     const index=tableItems.findIndex(item=>item.words.test(word));
     if(index>=0)mask|=1<<index;
     else if(!inventoryWords.has(word))return 0;

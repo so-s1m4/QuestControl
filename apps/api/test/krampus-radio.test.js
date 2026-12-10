@@ -34,6 +34,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/071-krampus-puzzle-scenes.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/072-krampus-observed-light.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/074-krampus-constellation.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/075-krampus-spoken-landmarks.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.set("trust proxy","loopback");app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -105,6 +106,12 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
         transcript={text,language,unclear:false};
         return call("/krampus-radio/demo/question",{data:"YQ==",previous},200,{"X-Forwarded-For":"192.0.2.3"});
       };
+      transcript={text:"Da oben ist ein lauter Sternbär. Was machen wir jetzt damit?",language:"de",unclear:true};
+      const partial=await call("/krampus-radio/demo/question",{data:"YQ=="},200,{"X-Forwarded-For":"192.0.2.9"});
+      assert.match(partial.answer,/Falls ich euch richtig verstanden habe.*Sternkarte/);
+      transcript={text:"Beim Gitter-Sama-Anstanden. Wie kommen wir da raus?",language:"de",unclear:true};
+      const gate=await call("/krampus-radio/demo/question",{data:"YQ=="},200,{"X-Forwarded-For":"192.0.2.9"});
+      assert.match(gate.answer,/Falls ich euch richtig verstanden habe.*(Gitter|Stäbe)/);
       const stars=await turn("Их app пробиотен ред mit Sternenbilde Lösung aber ich verstehe nicht, was ich weitermachen muss.","de");
       assert.match(stars.answer,/Sternkarte.*Habt ihr.*Buchstabenzylinder/);
       const again=await turn("Wie geht es weiter?","de",stars.context);
@@ -254,20 +261,24 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const ask=question=>call(base+"/proposal",{...turn,question});
     for(const [question,id,expected] of [
       ["Da oben san lauter Sternderl. Wos mach ma jetzt damit?","knife",/Sternkarte/],
+      ["Wir sehen an der Decke Sterne und wissen nimmer weiter.","knife",/Sternkarte/],
       ["Über uns san Sterndln, i kenn mi nimmer aus","knife",/Sternkarte/],
       ["Mir ham die Sternkarte, aber i weiß ned weiter","knife",/Sternkarte/],
       ["Wir ham am Seil zogn und dann losglassen","ankh",/Sockel/],
+      ["Mir haben Seil sorgen und wieder loslassen. Wie geht's weiter?","ankh",/Wenn ihr.*Sockel/],
       ["Grad hamma am Schnürl gzogn und losglassen","ankh",/Sockel/],
       ["Bei der Maskn leuchten die Augen","crystal",/Maske|Zeichen|Augen/i],
       ["Aufm Tisch liegt a Buch und a Kelch","ritual-table",/Buch, Kelch/],
+      ["Aufentisch liegt Abuch und Akech.","ritual-table",/Buch, Kelch/],
+      ["Aufentisch liegt A-Buch und A-Kilch.","ritual-table",/Buch, Kelch/],
       ["Beim Gitter samma angstanden, wie kumm ma da raus?","grid",/Gitter|Stäbe/i]
     ]){
       const p=await ask(question);
       assert.equal(p.topicId,id,question);assert.match(p.answer,expected,question);
     }
     assert.doesNotMatch((await ask("Mir ham ned am Seil zogn")).answer,/Sockel/);
-    for(const q of ["Und wia geht’s weiter?","I kenn mi nimmer aus","Wos mach ma jetzt?"])assert.equal(isFollowUp(q),true,q);
-    for(const q of ["Bitte hörts auf, i will aus dem Spiel raus","Ich will raus aus dem Raum"])assert.equal(classify(q),"help",q);
+    for(const q of ["Wir geht’s weiter.","Und wia geht’s weiter?","I kenn mi nimmer aus","Wos mach ma jetzt?"])assert.equal(isFollowUp(q),true,q);
+    for(const q of ["Bitte hörts auf, i will aus dem Spiel raus","Ich will raus aus dem Raum","Bitte hört’s auf!","Bitte hört's auf, evil aus dem Spiel aus."])assert.equal(classify(q),"help",q);
     assert.equal(classify("Die Maskn sagt nix"),"fault");
     await pg.query("UPDATE krampus_radio_book SET language='ru'");
   });

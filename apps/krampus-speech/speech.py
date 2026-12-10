@@ -18,12 +18,11 @@ synthesis = Lock()
 languages = {"de", "ru", "en"}
 vocabulary = {
     "ru": "решётка, прутья, маска, верёвка, медведь, подставка, руны, стол, котёл",
-    "de": "Gitter, Gitterstäbe, Maske, Seil, Bär, Sockel, Runen, Tisch, Kessel",
+    "de": "Gitter, Gitterstäbe, Maske, Seil, Bär, Sockel, Runen, Tisch, Kessel, Sternbilder, Sternkarte, Buch, Kelch",
     "en": "gate, bars, mask, rope, bear, stand, runes, table, cauldron",
 }
 model = WhisperModel("/models", device="cpu", compute_type="int8", cpu_threads=2, local_files_only=True)
-german_context = ("Im Raum von Krampus: Gitterstäbe, Maske, Bär, Seil und Sockel. "
-                  "Was geschieht mit Stößel und Mörser? Im Kessel brodelt ein Gebräu.")
+german_context = "Deutsch in Österreich. " + vocabulary["de"]
 long_speech = sherpa_onnx.OfflineRecognizer.from_transducer(
     encoder="/parakeet/encoder.int8.onnx", decoder="/parakeet/decoder.int8.onnx",
     joiner="/parakeet/joiner.int8.onnx", tokens="/parakeet/tokens.txt",
@@ -40,9 +39,17 @@ def decode(encoded, tokenizer, vocabulary_hint):
     return tokenizer.decode(result.sequences_ids[0]).strip(), result.scores[0], result.no_speech_prob
 
 
+def transcribe_original(samples):
+    stream = long_speech.create_stream()
+    stream.accept_waveform(16000, np.pad(samples, (1600, 4800)))
+    long_speech.decode_stream(stream)
+    return stream.result.text.strip()
+
+
 def recognize(pcm, language):
     unknown = {"text": "", "unclear": True, "language": None}
     samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+    original = samples
     if len(samples) < 4000:
         return unknown
     # Estimate the background over 20 ms frames, ignoring digital silence before push-to-talk.
@@ -66,28 +73,30 @@ def recognize(pcm, language):
                                                        min_silence_duration_ms=400, speech_pad_ms=250))
     if not speech:
         return unknown
-    samples = samples[speech[0]["start"]:speech[-1]["end"]]
-    # One push-to-talk recording fits in a single Whisper window. Encode once
-    # at its actual length for both language identification and transcription.
+    # Push-to-talk already bounds the recording. Keep lead-in words even when
+    # the detector only marks the louder, final half of a dialect question.
+    detected_speech = samples[speech[0]["start"]:speech[-1]["end"]]
+    samples = original
     features = model.feature_extractor(np.pad(samples, (3200, max(8000, 80000 - len(samples)))))
     encoded = model.encode(features)
+    candidate = ""
     if language == "auto":
         ranked = [(token[2:-2], probability) for token, probability in model.model.detect_language(encoded)[0]]
         supported = [(lang, prob) for lang, prob in ranked if lang in languages]
         language, best = supported[0]
         if best < .15 or best < ranked[0][1] * .7 or best < supported[1][1] * 1.5:
-            return unknown
+            if language != "de":
+                return unknown
+            candidate = transcribe_original(original)
+            if len(candidate.split()) < 4 or langid.classify(candidate)[0] != "de":
+                return unknown
     if language == "de" and len(samples) >= 5 * 16000:
-        stream = long_speech.create_stream()
-        # Feed the original signal, retaining word edges at push-to-talk boundaries.
-        original = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
-        stream.accept_waveform(16000, original[speech[0]["start"]:speech[-1]["end"]])
-        long_speech.decode_stream(stream)
-        candidate = stream.result.text.strip()
+        candidate = candidate or transcribe_original(original)
         if len(candidate.split()) >= 3 and langid.classify(candidate)[0] == "de" and not noisy:
             return {"text": candidate, "language": "de", "unclear": False}
-    else:
-        candidate = ""
+    if language != "de":
+        features = model.feature_extractor(np.pad(detected_speech, (3200, max(8000, 80000 - len(detected_speech)))))
+        encoded = model.encode(features)
     tokenizer = Tokenizer(model.hf_tokenizer, multilingual=True, task="transcribe", language=language)
     text, score, silence = decode(encoded, tokenizer, german_context if language == "de" else vocabulary[language])
     ambiguous = False
@@ -153,4 +162,5 @@ class Speech(BaseHTTPRequestHandler):
         except (ValueError, KeyError, subprocess.SubprocessError, RuntimeError):
             self.send_error(422)
 
-ThreadingHTTPServer(("0.0.0.0", 8082), Speech).serve_forever()
+if __name__ == "__main__":
+    ThreadingHTTPServer(("0.0.0.0", 8082), Speech).serve_forever()

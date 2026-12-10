@@ -4,7 +4,7 @@ const spokenGerman=new Map(Object.entries({
   maskn:"maske",seiln:"seil",schnürl:"schnur",
   zogn:"gezogen",gzogn:"gezogen",losglassen:"losgelassen",
   gitterstaberl:"gitterstäbe",staberl:"stäbe",plattln:"plättchen",
-  aufm:"auf dem",aufn:"auf den",tischerl:"tisch",buchl:"buch",
+  aufentisch:"auf dem tisch",aufm:"auf dem",aufn:"auf den",tischerl:"tisch",buchl:"buch",
   ned:"nicht",net:"nicht",nix:"nichts",nimmer:"nicht mehr",wia:"wie",wos:"was",
   samma:"sind wir",san:"sind",hamma:"haben wir",gemma:"gehen wir",jetza:"jetzt"
 }));
@@ -13,6 +13,7 @@ export function matchingTranscript(text){
 }
 
 const followUps=[
+  /^(?:und |also )?wir geht(?:s| s| es) (?:jetzt )?weiter$/,
   /^(?:und |also |jo |ja )*(?:wie (?:gehts|geht s|geht es) (?:da |jetzt )*weiter|was (?:mach ma|machen wir) (?:jetzt|als nächstes)|(?:i|ich|wir|mir|ma) (?:kenn mi|kennen uns|wissen|weiß|wiss ma|kommen|komm) (?:da |jetzt |grad )*(?:nicht mehr|nicht) (?:aus|weiter))$/,
   /^(?:und |okay |also |gut )*(?:jetzt|dann|was (?:nun|jetzt|dann)|wie (?:geht s|gehts|geht es) (?:jetzt )?weiter)$/,
   /^(?:etwas genauer(?: bitte)?|(?:kannst (?:du )?(?:uns )?)?(?:einen )?genaueren (?:hinweis|tipp)(?: geben)?)$/,

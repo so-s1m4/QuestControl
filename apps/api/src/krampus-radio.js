@@ -26,7 +26,7 @@ const cards=z.array(z.object({
 const urgent=/stop the game|end the game|let (?:me|us) out|cannot breathe|can.t breathe|medical emergency|ambulance|injured|panic attack|помощь человеку|останов|прекрат|стоп|stop|abbrechen|aufhören|hilfe holen|notfall|verletz|нехорошо|мне плохо|плохо мне|выпустите|выход из игры|rauslassen|задыха|не мо(?:гу|жем) дышать|keine luft|nicht atmen|panik|rettungsdienst|sanitäter|krankenwagen|spiel beenden|spiel verlassen/i;
 export function classify(text,book=[]){
   text=matchingTranscript(text);
-  if(/(?:i|ich|wir|mir) (?:will|wollen|wolln|möcht[e]?|möchten) (?:jetzt )?(?:aus (?:dem|m) (?:spiel|raum) (?:raus|aussi)|(?:raus|aussi) aus (?:dem|m) (?:spiel|raum))|(?:hörts|hört) (?:bitte )?auf.{0,30}(?:spiel|raus|aussi)/iu.test(text))return "help";
+  if(/(?:i|ich|wir|mir) (?:will|wollen|wolln|möcht[e]?|möchten) (?:jetzt )?(?:aus (?:dem|m) (?:spiel|raum) (?:raus|aussi)|(?:raus|aussi) aus (?:dem|m) (?:spiel|raum))|(?:hört['’]?s|hört) (?:bitte )?auf.{0,30}(?:spiel|raus|aussi)|bitte hört['’]?s auf(?:[.! ]*$|[,!])/iu.test(text))return "help";
   if(personInjury(text))return "help";
   if(urgent.test(text))return "help";
   const help=/help me|help us|need help|^help[!. ]*$|помогите|hilfe[ !.]*$|нужна помощь|brauche.{0,8} hilfe/i.test(text);
@@ -54,7 +54,7 @@ function observations(card,words){
 }
 function reportedObservations(card,question){
   // Questions, conditional and negated actions do not establish completion.
-  return matchingTranscript(question).split(/[,;.!?]|\s+(?:aber|but|но)\s+/iu).flatMap(clause=>{
+  return matchingTranscript(question).split(/[,;.!?]|\s+(?:aber|but|но)\s+|\s+und\s+(?=(?:(?:wir|ich|i|mir)\s+)?(?:wissen|weiß|versteh|kenn|komm))/iu).flatMap(clause=>{
     const words=tokens(clause);
     if(words.some(w=>["not","never","if","should","could","would","haven","didn","не","нет","если","бы","надо","можно","nicht","kein","keine","wenn","sollen","soll","würden","falls","ob","ли","хотим","собираемся"].includes(w))||
        /^(?:а )?(?:did we|have we|what if|что если|разве|haben wir|habt ihr)\s/iu.test(clause.trim()))return [];
@@ -69,6 +69,14 @@ function questionTopic(text,book){
     if(key==="buch")return words.some(word=>/^buch(?:es|s|seit\w*|deckel)?$/u.test(word));
     return key && (key.includes(" ")?normalize(text).includes(key):words.some(word=>word.startsWith(key)));
   }));
+}
+// Two independent terms in a graded scene description can support a tentative
+// first hint. Never infer a completed action from uncertain audio.
+function tentativeScene(text,cards){
+  const words=tokens(matchingTranscript(text));
+  const candidates=cards.filter(card=>card.observations?.some(row=>
+    !row.contextOnly&&!row.next&&row.hintLevel===1&&row.clues.some(clue=>clueStrength(clue,words)>=2)));
+  return candidates.length===1?candidates[0]:null;
 }
 function selectTopic(matches,question){
   if(matches.length>1){
@@ -381,18 +389,23 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const kind=classify(text,book.cards);
       if(kind==="fault" || (kind==="help"&&!ordinaryHelp(text,book.cards)))
         return res.json({text,language,kind,answer:null});
-      if(!language || !text.trim() || unclear)return res.json({text,language,kind:"unclear",answer:null,context:previousDemoTurn(book,previous)?previous:null});
+      const tentative=unclear&&language&&text.trim()?tentativeScene(text,book.cards):null;
+      if(!language || !text.trim() || (unclear&&!tentative))return res.json({text,language,kind:"unclear",answer:null,context:previousDemoTurn(book,previous)?previous:null});
       const prior=previousDemoTurn(book,previous);
-      const {card,followUp,prompt,anchor,row,inventory}=await resolveTopic(text,book,prior);
+      const {card,followUp,prompt,anchor,row,inventory}=tentative?{card:tentative}:await resolveTopic(text,book,prior);
       const same=card&&prior?.puzzle===card.id;
-      const reports=card?reportedObservations(card,text):[];
+      const reports=card&&!tentative?reportedObservations(card,text):[];
       if(card&&row)reports.unshift(row);
-      const level=Math.max(same?Math.min(2,prior.level+(followUp?1:0)):0,observedLevel(reports));
+      const level=tentative?1:Math.max(same?Math.min(2,prior.level+(followUp?1:0)):0,observedLevel(reports));
       const mentioned=(same?prior.inventory:0)|(inventory??0);
       const report=reports.find(row=>row.next);
       const observation=report?card.observations.indexOf(report):same?prior.observation:-1;
       let answer=prompt?.[language]??clarification[language];
-      if(report)answer=report.next[language]??answer;
+      if(tentative){
+        const opener={de:"Falls ich euch richtig verstanden habe",ru:"Если я правильно вас понял",en:"If I heard you correctly"};
+        answer=opener[language]+": "+(card.levels[language]?.[1]??clarification[language]);
+      }
+      else if(report)answer=report.next[language]??answer;
       else if(card?.id==="ritual-table")answer=mentioned?reportedTableHint(mentioned,language,card,level):tableAdvice(null,card,book.cards,language).answer;
       else if(card&&!(followUp&&prior?.level===2)){
         answer=observation>=0?nextObservationHint(card,observation,language,level,answer):card.levels[language]?.[level]??answer;
