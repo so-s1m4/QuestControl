@@ -1,11 +1,16 @@
 // The Arduino publishes the five reed switches in this order. LOW means occupied.
 export const tableItems=[
-  {card:"cup",ru:"кубок",de:"Kelch"},
-  {card:"book",ru:"книга",de:"Buch"},
   {card:"crystal",ru:"кристалл",de:"Kristall"},
+  {card:"book",ru:"книга",de:"Buch"},
+  {card:"cup",ru:"кубок",de:"Kelch"},
   {card:"knife",ru:"нож",de:"Messer"},
   {card:"ankh",ru:"анкх",de:"Ankh"}
 ];
+
+// Bind an approval to both the raw reading and the assignment of items to slots.
+export function tableReadingKey(bits){
+  return bits ? tableItems.map(item=>item.card).join(",")+":"+bits : null;
+}
 
 export function tableReading(response){
   const sample=response?.result;

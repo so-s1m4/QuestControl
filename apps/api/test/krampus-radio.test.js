@@ -99,8 +99,14 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   assert.equal((await call(base+"/"+guarded.id+"/status")).status,"expired");
   await call(base+"/draft",{...tableTurn,tableReading:lastItem.tableReading,answer:lastItem.answer},409);
   assert.match((await call(base+"/proposal",tableTurn)).answer,/Все пять/);
+  for(const [index,topic] of ["crystal","book","cup","knife","ankh"].entries()){
+    const key="table"+index;
+    tableValues[key]=1;
+    assert.equal((await call(base+"/proposal",tableTurn)).topicId,topic,key);
+    tableValues[key]=0;
+  }
   tableValues.table2=1;tableValues.table4=1;
-  assert.match((await call(base+"/proposal",tableTurn)).answer,/кристалл, анкх/);
+  assert.match((await call(base+"/proposal",tableTurn)).answer,/кубок, анкх/);
   delete tableValues.table0;
   assert.match((await call(base+"/proposal",tableTurn)).answer,/Какие предметы/);
   for(const question of ["Нужна подсказка","Мы застряли","Помогите нам","Маска или решётка?","Wir brauchen Hilfe"]){

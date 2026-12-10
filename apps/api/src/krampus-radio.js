@@ -1,5 +1,5 @@
 import { access, readFile } from "node:fs/promises";
-import {tableItems,tableReading,tableAdvice} from "./krampus-table.js";
+import {tableItems,tableReading,tableReadingKey,tableAdvice} from "./krampus-table.js";
 import crypto from "node:crypto";
 import { z } from "zod";
 
@@ -238,7 +238,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     return tableReading(await roomAgentRequest(roomId,"krampus",{operation:"sensors"}));
   }
   async function validateTable(draft){
-    if(draft?.table_reading && await readTable(draft.room_id)!==draft.table_reading){
+    if(draft?.table_reading && tableReadingKey(await readTable(draft.room_id))!==draft.table_reading){
       await db.query("UPDATE krampus_radio_draft SET status='expired' WHERE id=$1 AND status IN ('draft','queued','accepted')",[draft.id]);
       fail("Показания стола изменились или недоступны. Подготовьте подсказку заново.");
     }
@@ -267,9 +267,10 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     }
     if(card.id==="ritual-table" || tableItems.some(item=>item.card===card.id)&&
        (card.id!=="crystal" || /кристалл|kristall|стол|tisch/iu.test(v.question))){
-      reading=await readTable(r.id);
+      const bits=await readTable(r.id);
+      reading=tableReadingKey(bits);
       if(Object.hasOwn(req.body,"tableReading")&&req.body.tableReading!==reading)fail("Показания стола изменились. Подготовьте подсказку заново.");
-      const advice=tableAdvice(reading,card,c.cards,c.language);
+      const advice=tableAdvice(bits,card,c.cards,c.language);
       reason=advice.reason;
       if(advice.answer)return {c,card,answer:v.answer||advice.answer,level:v.level??0,reading,reason,fixed:true};
       card=advice.card;

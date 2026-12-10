@@ -21,7 +21,7 @@ type Game = { id:string; name:string; room_id:string };
 type GameSession = { id:string; room_id:string; game_id:string|null; status:"RUNNING"|"PAUSED"|"FINISHED"|"CANCELLED"; started_at:string|null; ended_at:string|null; remaining_seconds:number|null };
 type PollResult<T> = { ok:true; value:T } | { ok:false };
 
-const tableLabels:Record<string,string>={table0:"Кубок",table1:"Книга Теней",table2:"Кристалл",table3:"Нож Атам",table4:"Крест (анкх)"};
+const tableLabels:Record<string,string>={table0:"Кристалл",table1:"Книга Теней",table2:"Кубок",table3:"Нож Атам",table4:"Крест (анкх)"};
 const ATMOSPHERE = ["LIGHT UV","LIGHT WHITE","LIGHT OK","LIGHT OFF","LIGHT RESET","MASK SOUND"] as const;
 const MECHANISMS = ["PUZZLE SOLVE","PUZZLE RESET","BEAR SOUND","BEAR OPEN","BEAR CLOSE","DOOR OPEN","DOOR CLOSE","TABLE OPEN","TABLE CLOSE","TABLE LEG OPEN","TABLE LEG CLOSE"] as const;
 const OVEN = ["OVEN SOLVED","OVEN RESET","OVEN UV ON","OVEN UV OFF","OVEN LIGHT ON","OVEN LIGHT OFF","OVEN MOVE ON","OVEN MOVE OFF","OVEN FOG ON","OVEN FOG OFF"] as const;
