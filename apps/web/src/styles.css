@@ -990,3 +990,15 @@ html.dark-theme body.management-shell app-krampus main > section .connection.onl
   background: #182c22;
   color: #a6e7bf;
 }
+
+@media(min-width:1101px){
+  body.management-shell:has(app-overview) app-root>.desktop-nav{width:289px;padding:31px 17px 18px;font-family:Arial,sans-serif}
+  body.management-shell:has(app-overview) app-root .desktop-brand{margin:0 10px 18px;gap:6px}
+  body.management-shell:has(app-overview) app-root .desktop-nav .desktop-brand span{font-size:16px!important;letter-spacing:1.6px;font-weight:450!important}
+  body.management-shell:has(app-overview) app-root .desktop-location{margin-bottom:10px}
+  body.management-shell:has(app-overview) app-root .desktop-nav .desktop-nav-links a{font-size:17px!important;font-weight:400!important;min-height:47px}
+  body.management-shell:has(app-overview) app-root .desktop-nav-title{margin:24px 12px 8px;letter-spacing:0;text-transform:lowercase;font-size:13px;font-weight:400}
+  body.management-shell:has(app-overview) app-root .desktop-account-menu summary{min-height:44px}
+}
+
+html.dark-theme body.management-shell:has(app-overview) app-root .desktop-nav .desktop-nav-links a{color:#d2d2cf!important}
