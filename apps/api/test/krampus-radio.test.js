@@ -13,7 +13,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const [loc,room,game,session]=Array.from({length:4},()=>crypto.randomUUID());
   await pg.exec(`
     CREATE TABLE locations(id uuid PRIMARY KEY);CREATE TABLE rooms(id uuid PRIMARY KEY,location_id uuid,name text);
-    CREATE TABLE games(id uuid PRIMARY KEY,room_id uuid);CREATE TABLE sessions(id uuid PRIMARY KEY,game_id uuid,room_id uuid,status text);
+    CREATE TABLE games(id uuid PRIMARY KEY,room_id uuid);CREATE TABLE sessions(id uuid PRIMARY KEY,game_id uuid,room_id uuid,status text,started_at timestamptz DEFAULT now());
     CREATE TABLE devices(id uuid,room_id uuid,agent_id text,last_seen timestamptz);
     INSERT INTO locations VALUES('${loc}');INSERT INTO rooms VALUES('${room}','${loc}','Krampus House');
     INSERT INTO games VALUES('${game}','${room}');INSERT INTO sessions VALUES('${session}','${game}','${room}','RUNNING');
@@ -24,11 +24,12 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/063-krampus-question-topic.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/064-krampus-ritual-table.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/065-krampus-mechanism-hints.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/066-krampus-action-history.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
   const origin="http://127.0.0.1:"+server.address().port;
-  const sockets=new Server(server);const deliveries=[];let online=true;let tableValues;let staleSensors=false;
+  const sockets=new Server(server);const deliveries=[];let online=true;let tableValues;let staleSensors=false;let sampleTime;
   const pass=(req,res,next)=>next();
   const router=express.Router();app.use("/api",router);
   const real=Boolean(process.env.RADIO_TEST_AUDIO);
@@ -36,7 +37,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     agentDownloadAuth:(req,res,next)=>{req.agentId="test-agent";next();},
     roomAgentRequest:async(r,event,m)=>{
       if(!online)return {success:false,error:"EMPTY_AGENT_RESPONSE"};
-      if(m.operation==="sensors")return {success:true,result:{stale:staleSensors,values:tableValues}};
+      if(m.operation==="sensors")return {success:true,result:{updatedAt:sampleTime,stale:staleSensors,values:tableValues}};
       deliveries.push(m.id);
       if(!real)return {success:true};
       const responses=await sockets.timeout(8000).emitWithAck(event,m);
@@ -146,6 +147,29 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const hint=await call(base+"/proposal",{...turn,question});
     assert.match(hint.answer,expected,question);assert.ok(hint.reason);
   }
+  // Record a pull between questions, using the same writer as the background observer.
+  const {observeKrampus}=await import("../src/krampus-progress.js");
+  sampleTime=new Date().toISOString();
+  const pull={success:true,result:{updatedAt:sampleTime,stale:false,values:{game:1,rope:1}}};
+  await observeKrampus(pg,room,session,pull);
+  await observeKrampus(pg,room,session,pull);
+  tableValues={game:1,rope:0,bearHead:245};
+  const afterRelease=await call(base+"/proposal",{...turn,question:"Что с верёвкой?",level:2});
+  assert.match(afterRelease.reason,/уже зафиксировано/);
+  assert.doesNotMatch(afterRelease.answer,/потяните/i);
+  assert.equal((await pg.query("SELECT action FROM krampus_radio_action WHERE session_id=$1",[session])).rows.length,1);
+  const nextSession=crypto.randomUUID();
+  await pg.query("INSERT INTO sessions(id,game_id,room_id,status) VALUES($1,$2,$3,'RUNNING')",[nextSession,game,room]);
+  await call(base+"/stage",{session:nextSession,puzzle:"ankh"});
+  const nextTurn={session:nextSession,puzzle:"ankh",epoch:1,question:"Что с верёвкой?",level:2};
+  tableValues.ropePullAgeMs=20000; // Latched by Arduino in the previous session.
+  sampleTime=new Date().toISOString();
+  assert.match((await call(base+"/proposal",nextTurn)).answer,/Потяните/i);
+  tableValues.ropePullAgeMs=0; // A confirmed new pull already released before polling.
+  sampleTime=new Date(Date.now()+1).toISOString();
+  assert.match((await call(base+"/proposal",nextTurn)).reason,/уже зафиксировано/);
+  await pg.query("DELETE FROM sessions WHERE id=$1",[nextSession]);
+  sampleTime=undefined;
   tableValues={game:0,start:1};await call(base+"/proposal",maskTurn,409);
   tableValues={tableTop:1,tableBottom:1};await call(base+"/proposal",{...turn,question:"Что с крышкой?"},409);
   tableValues={};

@@ -6,6 +6,7 @@ const binaryKeys=new Set([
   ...[1,2,3,4].flatMap(n=>["plate"+n+"Move","plate"+n+"Home"])
 ]);
 export function sensorValue(response,key){
+  if(response?.actions?.includes(key))return 1;
   const sample=response?.result;
   if(!response?.success||sample?.stale!==false||sample.ok===false)return null;
   const n=sample.values?.[key];

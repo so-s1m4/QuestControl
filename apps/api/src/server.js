@@ -1,3 +1,4 @@
+import {startKrampusObserver} from "./krampus-progress.js";
 import {registerRadio} from "./krampus-radio.js";
 import http from "node:http";
 import https from "node:https";
@@ -5027,6 +5028,7 @@ async function runTelegramNotifications() {
   finally { telegramNotificationsBusy=false; }
 }
 server.listen(env.PORT, "0.0.0.0", () => {
+  startKrampusObserver(db,roomAgentRequest);
   console.log(`QuestControl API listening on ${env.PORT}`);
   void telegramBot.start();
   const flushCheckins=()=>checkinOutbox.runOnce().catch(error=>console.error("Check-in outbox scheduler failed",{code:error?.code||error?.name}));

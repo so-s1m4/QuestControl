@@ -9,8 +9,9 @@ type SensorHint={reason:string;when:[string,string|number][];levels:Record<strin
 type Card={sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
 type Question={phase?:string;key:string;text:string;kind:string;ms:number};
-type State={automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
+type State={actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
 type Draft={id:string;answer:string;level:number;expires:string;status:string;accepted_at?:string;started_at?:string;finished_at?:string};
+const actionNames:Record<string,string>={pulledRope:"Натяжение верёвки",activatedMask:"Срабатывание маски",triggeredTooth:"Геркон у зуба медведя",reachedTileThreshold:"Порог пятнашек"};
 const labels:Record<string,string>={draft:"Готова к подтверждению",queued:"Передаём агенту",accepted:"Агент принял команду",started:"Начато воспроизведение",finished:"Воспроизведение завершено",error:"Ошибка доставки или проигрывателя",unknown:"Нет подтверждения от проигрывателя",expired:"Команда устарела",rejected:"Отклонено"};
 
 @Component({selector:"app-krampus-radio",standalone:true,imports:[FormsModule],template:`
@@ -46,6 +47,8 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 @if(book.enabled){<label>Выбор загадки вручную <select [disabled]="busy||!session" [ngModel]="state?.puzzle||''" (ngModelChange)="stage($event)">
 <option value="">Этап неизвестен</option>@for(c of book.cards;track c.id){<option [value]="c.id">{{c.name}}</option>}</select></label>
 <p>{{card()? (state?.automatic?'Совпал признак датчика. ':'Этап подтвердил оператор. ')+card()?.signs : 'Команда может начать с любой загадки.'}}</p>
+@if(state?.actions?.length){<details><summary>Что уже сработало в этой игре</summary>
+@for(event of state?.actions;track event.action){<small>{{time(event.observed_at)}} · {{actionNames[event.action]}}</small>}</details>}
 <button class="primary" [disabled]="busy||!session" (click)="connectRadio()">{{receiver?'Показать QR рации':'Подключить рацию'}}</button>
 <small aria-live="polite">{{radioStatus}}</small><small>{{session?(book.microphone==='phone'?'Источник — телефон игроков':'Источник — микрофон устройства оператора'):'Для записи запустите игровую сессию'}}</small>
 @if(qr){<div class="pair">@if(book.microphone==='phone'){<img [src]="qr" alt="QR для телефона">}<div><a [href]="link" target="_blank" rel="noopener">Открыть рацию</a><p>{{phase==='recording'?'Идёт запись вопроса…':phase==='processing'?'Запись закончена. Распознаём…':'Отсканируйте один раз за игру. Удерживайте кнопку на телефоне, чтобы говорить.'}}</p></div></div>}
@@ -75,6 +78,7 @@ export class RadioComponent implements OnInit,OnDestroy{
   newCard:Card|null=null;catalog:Card[]=[];hints:{id:string;name:string}[]=[];sensorKey="";sensorValue="";keywordText="";phase="";
   clarifying=false;topicName="";sensorReason="";private tableReading?:string|null;
   receiver?:Socket;radioStatus="";private receiverSession="";private speaker?:AudioContext;private nextAudio=0;
+  readonly actionNames=actionNames;
   questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";
   get base(){return "/api/rooms/"+this.room+"/krampus-radio";}
   private post<T>(path:string,body:unknown){return firstValueFrom(this.http.post<T>(this.base+path,body));}

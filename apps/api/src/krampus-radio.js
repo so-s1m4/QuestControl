@@ -1,6 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import {tableItems,tableReading,tableReadingKey,tableAdvice} from "./krampus-table.js";
 import {sensorValue,matchingRule,hintReading} from "./krampus-sensor-hints.js";
+import {observeKrampus} from "./krampus-progress.js";
 import crypto from "node:crypto";
 import { z } from "zod";
 
@@ -108,7 +109,11 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       [b.game_id,room.id,b.language,b.ttl,JSON.stringify(b.cards),b.enabled,b.revision,room.location_id,b.voice,b.microphone,b.output_device,b.writer]);
     if(!saved)fail("Настройки изменились, обновите страницу");res.json(saved);
   });
-  route("get","/session/:sid","rooms:read",async(req,res,r)=>res.json(await context(r,req.params.sid)));
+  route("get","/session/:sid","rooms:read",async(req,res,r)=>{
+    const state=await context(r,req.params.sid);
+    const history=await db.query("SELECT action,observed_at FROM krampus_radio_action WHERE session_id=$1 ORDER BY observed_at,action",[state.id]);
+    res.json({...state,actions:history.rows});
+  });
   route("post","/stage","devices:command",async(req,res,r)=>{
     const c=await context(r,req.body.session);
     if(req.body.puzzle!==null&&!c.cards.some(x=>x.id===req.body.puzzle))fail("Неизвестная загадка");
@@ -236,12 +241,15 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     if(!stored)fail("Запись закрыта из-за смены этапа или сессии",410);
     res.json({ok:true});
   }));
-  function readSensors(roomId){
-    return roomAgentRequest(roomId,"krampus",{operation:"sensors"});
+  async function readSensors(roomId,sessionId){
+    const sample=await roomAgentRequest(roomId,"krampus",{operation:"sensors"});
+    await observeKrampus(db,roomId,sessionId,sample);
+    const history=await db.query("SELECT action FROM krampus_radio_action WHERE session_id=$1",[sessionId]);
+    return {...sample,actions:history.rows.map(row=>row.action)};
   }
   async function validateSensorReading(draft){
     if(!draft?.table_reading)return;
-    const sample=await readSensors(draft.room_id);
+    const sample=await readSensors(draft.room_id,draft.session_id);
     let current=tableReadingKey(tableReading(sample));
     if(draft.table_reading.startsWith("{")){
       const saved=JSON.parse(draft.table_reading);
@@ -278,7 +286,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     }
     const withTable=card.id==="ritual-table" || tableItems.some(item=>item.card===card.id)&&
        (card.id!=="crystal" || /кристалл|kristall|стол|tisch/iu.test(v.question));
-    const sample=await readSensors(r.id);
+    const sample=await readSensors(r.id,c.id);
     if(sensorValue(sample,"game")===0)fail("Контроллер комнаты в режиме сброса. Проверьте запуск игры.");
     let fixedAnswer;
     if(withTable){
@@ -361,7 +369,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     await db.query("UPDATE krampus_radio_draft SET status='rejected' WHERE id=$1 AND room_id=$2 AND status='draft'",[req.params.draft,r.id]);res.json({ok:true});
   });
   route("post","/:draft/send","devices:command",async(req,res,r)=>{
-    await validateSensorReading(await one("SELECT id,room_id,table_reading FROM krampus_radio_draft WHERE id=$1 AND room_id=$2 AND status='draft'",[req.params.draft,r.id]));
+    await validateSensorReading(await one("SELECT id,room_id,session_id,table_reading FROM krampus_radio_draft WHERE id=$1 AND room_id=$2 AND status='draft'",[req.params.draft,r.id]));
     const d=await one(`UPDATE krampus_radio_draft SET status='queued',agent_id=(SELECT agent_id FROM devices WHERE room_id=$2 AND agent_id IS NOT NULL ORDER BY last_seen DESC NULLS LAST,id LIMIT 1)
       WHERE id=$1 AND room_id=$2 AND status='draft' AND EXISTS(SELECT 1 ${live}) RETURNING id`,[req.params.draft,r.id]);
     if(!d)fail("Карточка истекла или уже отправлена");
