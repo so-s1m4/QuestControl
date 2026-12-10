@@ -1,36 +1,52 @@
 """Private, single-worker speech service. Audio stays in bounded process memory."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import audioop
 import json
 import subprocess
 import numpy as np
 from faster_whisper import WhisperModel
+from faster_whisper.tokenizer import Tokenizer
+from faster_whisper.vad import get_speech_timestamps, VadOptions
 
 languages = {"de", "ru", "en"}
+vocabulary = {
+    "ru": "решётка, прутья, маска, верёвка, медведь, подставка, руны, стол, котёл",
+    "de": "Gitter, Gitterstäbe, Maske, Seil, Bär, Sockel, Runen, Tisch, Kessel",
+    "en": "gate, bars, mask, rope, bear, stand, runes, table, cauldron",
+}
 model = WhisperModel("/models", device="cpu", compute_type="int8", cpu_threads=2, local_files_only=True)
 
 
 def recognize(pcm, language):
-    samples = np.frombuffer(trim_quiet_edges(pcm), dtype="<i2").astype(np.float32) / 32768
+    unknown = {"text": "", "unclear": True, "language": None}
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
     if len(samples) < 4000:
-        return {"text": "", "unclear": True, "language": None}
-    segments, info = model.transcribe(samples, language=None if language == "auto" else language,
-                                      beam_size=2, condition_on_previous_text=False, vad_filter=True,
-                                      vad_parameters={"min_silence_duration_ms": 400})
-    if info.language not in languages or info.duration_after_vad < .25 or info.language_probability < .5:
-        return {"text": "", "unclear": True, "language": None}
-    parts = list(segments)
-    text = " ".join(s.text.strip() for s in parts).strip()
-    return {"text": text, "language": info.language,
-            "unclear": not text or any(s.avg_logprob < -1 or s.no_speech_prob > .7 for s in parts)}
-
-
-def trim_quiet_edges(pcm):
-    frame = 640  # 20 ms of mono s16le at 16 kHz
-    voiced = [i for i in range(0, len(pcm), frame) if audioop.rms(pcm[i:i+frame], 2) >= 70]
-    if not voiced:
-        return b""
-    return pcm[max(0, voiced[0]-12*frame):voiced[-1]+13*frame]
+        return unknown
+    # Lift quiet handset recordings before voice detection, with bounded gain.
+    peak = np.percentile(np.abs(samples), 99.5)
+    samples = np.clip(samples * min(12, .5 / max(.001, peak)), -1, 1)
+    speech = get_speech_timestamps(samples, VadOptions(threshold=.4, min_speech_duration_ms=120,
+                                                       min_silence_duration_ms=400, speech_pad_ms=250))
+    if not speech:
+        return unknown
+    samples = samples[speech[0]["start"]:speech[-1]["end"]]
+    # One push-to-talk recording fits in a single Whisper window. Encode once
+    # at its actual length for both language identification and transcription.
+    features = model.feature_extractor(np.pad(samples, (3200, max(8000, 80000 - len(samples)))))
+    encoded = model.encode(features)
+    if language == "auto":
+        ranked = [(token[2:-2], probability) for token, probability in model.model.detect_language(encoded)[0]]
+        supported = [(lang, prob) for lang, prob in ranked if lang in languages]
+        language, best = supported[0]
+        if best < .15 or best < ranked[0][1] * .7 or best < supported[1][1] * 1.5:
+            return unknown
+    tokenizer = Tokenizer(model.hf_tokenizer, multilingual=True, task="transcribe", language=language)
+    prompt = model.get_prompt(tokenizer, tokenizer.encode(" " + vocabulary[language]), without_timestamps=True)
+    result = model.model.generate(encoded, [prompt], beam_size=3, max_length=160,
+                                  no_repeat_ngram_size=4, length_penalty=.8,
+                                  return_scores=True, return_no_speech_prob=True)[0]
+    text = tokenizer.decode(result.sequences_ids[0]).strip()
+    return {"text": text, "language": language,
+            "unclear": not text or result.scores[0] < -1 or result.no_speech_prob > .7}
 
 
 def run(args, data):
