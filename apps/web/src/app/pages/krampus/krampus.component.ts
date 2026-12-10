@@ -22,6 +22,17 @@ type GameSession = { id:string; room_id:string; game_id:string|null; status:"RUN
 type PollResult<T> = { ok:true; value:T } | { ok:false };
 
 const tableLabels:Record<string,string>={table0:"Кристалл",table1:"Книга Теней",table2:"Кубок",table3:"Нож Атам",table4:"Крест (анкх)"};
+const mechanismLabels:Record<string,[string,string,string]>={
+  tableTop:["Верхний концевик крышки","Свободен","Сработал"],tableBottom:["Нижний концевик крышки","Свободен","Сработал"],
+  mortar:["Ступа","Вход свободен","На датчике"],rope:["Верёвка медведя","Отпущена","Натянута"],
+  ir:["ИК-вход медведя","Свободен","Объект обнаружен"],mask:["Геркон маски","Свободен","Активен"],
+  bearItem:["Геркон у медведя","Свободен","Активен"],start:["Кнопка запуска","Отпущена","Нажата"],
+  game:["Контроллер игры","Режим сброса","Игра идёт"],spareTable:["Резервный вход стола","LOW","HIGH"]
+};
+for(const n of [1,2,3,4]){
+  mechanismLabels["plate"+n+"Home"]=["Диск "+n+" · позиция","Вне позиции","В позиции"];
+  mechanismLabels["plate"+n+"Move"]=["Диск "+n+" · контакт движения","Свободен","Активен"];
+}
 const ATMOSPHERE = ["LIGHT UV","LIGHT WHITE","LIGHT OK","LIGHT OFF","LIGHT RESET","MASK SOUND"] as const;
 const MECHANISMS = ["PUZZLE SOLVE","PUZZLE RESET","BEAR SOUND","BEAR OPEN","BEAR CLOSE","DOOR OPEN","DOOR CLOSE","TABLE OPEN","TABLE CLOSE","TABLE LEG OPEN","TABLE LEG CLOSE"] as const;
 const OVEN = ["OVEN SOLVED","OVEN RESET","OVEN UV ON","OVEN UV OFF","OVEN LIGHT ON","OVEN LIGHT OFF","OVEN MOVE ON","OVEN MOVE OFF","OVEN FOG ON","OVEN FOG OFF"] as const;
@@ -85,7 +96,7 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
         <article class="control-card"><h3>Звуки</h3><div class="button-grid"><button [disabled]="busy()" (click)="sound('play','alert.mp3')">ALERT</button><button [disabled]="busy()" (click)="sound('play','calling.mp3')">CALLING</button><button class="danger-solid" [disabled]="busy()" (click)="sound('stop')">STOP</button></div>
         </article>
       </div>
-      <div class="sensor-heading"><h3>Датчики</h3>@if(sensorEntries().length){<div class="sensor-summary"><span><b>{{sensorSummary().correct}}</b> правильно</span><span><b>{{sensorSummary().incorrect}}</b> не сработало</span><span><b>{{sensorSummary().total}}</b> всего</span></div>}</div><div class="sensor-grid">@for(item of sensorEntries();track item[0]){<article><span>{{sensorLabel(item[0])}}</span><b [class.active]="sensorActive(item[0],item[1])">{{sensorValue(item[0],item[1])}}</b></article>}@empty{<div class="empty compact">Нет данных от датчиков</div>}</div>
+      <div class="sensor-heading"><h3>Датчики</h3>@if(sensorEntries().length){<div class="sensor-summary"><span><b>{{sensorSummary().correct}}</b> активны</span><span><b>{{sensorSummary().incorrect}}</b> неактивны</span><span><b>{{sensorSummary().total}}</b> всего</span></div>}</div><div class="sensor-grid">@for(item of sensorEntries();track item[0]){<article><span>{{sensorLabel(item[0])}}</span><b [class.active]="sensorActive(item[0],item[1])">{{sensorValue(item[0],item[1])}}</b></article>}@empty{<div class="empty compact">Нет данных от датчиков</div>}</div>
       <h3>Serial-консоль</h3><div class="terminal">@for(line of logLines();track $index){<div><time>{{logTime(line)}}</time><b>{{line.direction||"—"}}</b><code>{{line.line||""}}</code></div>}@empty{<span>Нет данных</span>}</div>
       <div class="service-settings">
         <article class="serial-settings">
@@ -427,9 +438,13 @@ export class KrampusComponent implements OnDestroy {
   serialPath(){ return this.status()?.serial?.path||"—"; }
   sensorEntries(){ return Object.entries(this.sensors()).sort(([a],[b])=>a.localeCompare(b)); }
   sensorSummary(){const entries=this.sensorEntries();const correct=entries.filter(([key,value])=>this.sensorActive(key,value)).length;return{correct,incorrect:entries.length-correct,total:entries.length};}
-  sensorActive(key:string,value:unknown){ if(Object.hasOwn(tableLabels,key))return value===0; return this.booleanState(value)===true; }
-  sensorValue(key:string,value:unknown){if(Object.hasOwn(tableLabels,key))return value===0?"На месте":value===1?"Не на месте":"Нет данных";const state=this.booleanState(value);return state===true?"Правильно":state===false?"Не сработал":String(value??"—"); }
-  sensorLabel(key:string){ return tableLabels[key]||key.replaceAll("_"," ").replace(/\b\w/g,char=>char.toUpperCase()); }
+  sensorActive(key:string,value:unknown){ if(Object.hasOwn(tableLabels,key))return value===0; if(key==="puzzle15"&&typeof value==="number")return value<=428; if(key==="bearHead"&&typeof value==="number")return value>200; return this.booleanState(value)===true; }
+  sensorValue(key:string,value:unknown){
+    if(key==="puzzle15"&&typeof value==="number")return value<=428?"Порог сработал":"Выше порога";
+    if(key==="bearHead"&&typeof value==="number")return value>200?"Поднята":value<100?"Опущена":"Между порогами";
+    if(mechanismLabels[key]&&(value===0||value===1))return mechanismLabels[key][value===1?2:1];
+    if(Object.hasOwn(tableLabels,key))return value===0?"На месте":value===1?"Не на месте":"Нет данных";const state=this.booleanState(value);return state===true?"Правильно":state===false?"Не сработал":String(value??"—"); }
+  sensorLabel(key:string){ return tableLabels[key]||mechanismLabels[key]?.[0]||({bearHead:"Голова медведя",puzzle15:"Пятнашки"} as Record<string,string>)[key]||key.replaceAll("_"," ").replace(/\b\w/g,char=>char.toUpperCase()); }
   logTime(line:LogLine){ const date=line.at?new Date(line.at):null; return date&&!Number.isNaN(date.getTime())?date.toLocaleTimeString("ru-RU",{hour12:false}):"—"; }
   ngOnDestroy(){ this.talkHeld=false; this.poll?.unsubscribe(); if(this.clockTimer)clearInterval(this.clockTimer); this.doorbellSocket?.disconnect(); this.closeVoice(); }
 }

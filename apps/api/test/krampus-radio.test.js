@@ -23,11 +23,12 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/062-krampus-hint-writer.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/063-krampus-question-topic.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/064-krampus-ritual-table.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/065-krampus-mechanism-hints.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
   const origin="http://127.0.0.1:"+server.address().port;
-  const sockets=new Server(server);const deliveries=[];let online=true;let tableValues;
+  const sockets=new Server(server);const deliveries=[];let online=true;let tableValues;let staleSensors=false;
   const pass=(req,res,next)=>next();
   const router=express.Router();app.use("/api",router);
   const real=Boolean(process.env.RADIO_TEST_AUDIO);
@@ -35,7 +36,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     agentDownloadAuth:(req,res,next)=>{req.agentId="test-agent";next();},
     roomAgentRequest:async(r,event,m)=>{
       if(!online)return {success:false,error:"EMPTY_AGENT_RESPONSE"};
-      if(m.operation==="sensors")return {success:true,result:{stale:false,values:tableValues}};
+      if(m.operation==="sensors")return {success:true,result:{stale:staleSensors,values:tableValues}};
       deliveries.push(m.id);
       if(!real)return {success:true};
       const responses=await sockets.timeout(8000).emitWithAck(event,m);
@@ -109,6 +110,45 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   assert.match((await call(base+"/proposal",tableTurn)).answer,/кубок, анкх/);
   delete tableValues.table0;
   assert.match((await call(base+"/proposal",tableTurn)).answer,/Какие предметы/);
+  tableValues={game:1,mask:1};
+  const maskTurn={...turn,question:"Что делать с маской?"};
+  const mask=await call(base+"/proposal",maskTurn);
+  assert.match(mask.answer,/Прислушайтесь/);
+  staleSensors=true;
+  const staleMask=await call(base+"/proposal",maskTurn);
+  assert.match(staleMask.answer,/масок/);
+  staleSensors=false;
+  const maskKey=hashAudio("sha256").update(JSON.stringify([mask.answer,"ru","winter","espeak-winter-1",null])).digest("hex");
+  await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg')",[maskKey,Buffer.from("fixture")]);
+  const maskDraft=await call(base+"/draft",{...maskTurn,tableReading:mask.tableReading,answer:mask.answer});
+  if(!real){
+    tableValues.plate2Move=1;
+    await call(base+"/"+maskDraft.id+"/send",{});
+    assert.equal(deliveries.pop(),maskDraft.id);
+    await call("/agent-radio/"+maskDraft.id+"/claim",{});
+    tableValues.mask=0;
+    await call("/agent-radio/"+maskDraft.id+"/start",{},409);
+    assert.equal((await call(base+"/"+maskDraft.id+"/status")).status,"expired");
+  }
+  tableValues.mask=0;
+  await call(base+"/draft",{...maskTurn,tableReading:mask.tableReading,answer:mask.answer},409);
+  for(const [question,values,expected] of [
+    ["Диски стихий",{plate1Home:1,plate2Home:1,plate3Home:1,plate4Home:1},/звёздное небо/],
+    ["Как решить пятнашки?",{puzzle15:428},/сундук/],
+    ["Как решить пятнашки?",{puzzle15:429},/детали/],
+    ["Что делать со ступой?",{mortar:1},/название/],
+    ["Где зуб медведя?",{bearItem:1},/ножке стола/],
+    ["Что с верёвкой?",{rope:1},/подставки/],
+    ["Что с медведем?",{bearHead:201,ir:1},/пасти/],
+    ["Что с крышкой?",{tableTop:1,tableBottom:0},/открылось/]
+  ]){
+    tableValues={game:1,...values};
+    const hint=await call(base+"/proposal",{...turn,question});
+    assert.match(hint.answer,expected,question);assert.ok(hint.reason);
+  }
+  tableValues={game:0,start:1};await call(base+"/proposal",maskTurn,409);
+  tableValues={tableTop:1,tableBottom:1};await call(base+"/proposal",{...turn,question:"Что с крышкой?"},409);
+  tableValues={};
   for(const question of ["Нужна подсказка","Мы застряли","Помогите нам","Маска или решётка?","Wir brauchen Hilfe"]){
     const p=await call(base+"/proposal",{...turn,question});
     assert.equal(p.clarifying,true,question);assert.match(p.answer,/частью задания/);
@@ -174,10 +214,11 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     }
     assert.equal((await call(base+"/"+d.id+"/status")).status,"finished");
     console.log("Send to player completion ms",Math.round(performance.now()-sent));
+    const beforeEdit=Number((await pg.query("SELECT count(*) n FROM krampus_radio_audio")).rows[0].n);
     const edit=await call(base+"/draft",{...input,answer:"Посмотрите на маску."});
     assert.notEqual(edit.answer,d.answer);
     const count=(await pg.query("SELECT count(*) n FROM krampus_radio_audio")).rows[0].n;
-    assert.equal(Number(count),2);
+    assert.equal(Number(count),beforeEdit+1);
   }else{
     await call("/agent-radio/"+d.id+"/claim",{});await call("/agent-radio/"+d.id+"/claim",{},409);
     await call("/agent-radio/"+d.id+"/start",{});await call("/agent-radio/"+d.id+"/finish",{});

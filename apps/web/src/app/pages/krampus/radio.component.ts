@@ -5,7 +5,8 @@ import {firstValueFrom} from "rxjs";
 import {io,Socket} from "socket.io-client";
 import QRCode from "qrcode";
 
-type Card={id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
+type SensorHint={reason:string;when:[string,string|number][];levels:Record<string,string[]>};
+type Card={sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
 type Question={phase?:string;key:string;text:string;kind:string;ms:number};
 type State={automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
@@ -36,6 +37,9 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <label>{{['Намёк','Направление','Следующий шаг'][level]}} <input [(ngModel)]="newCard.levels[lang][level]"></label>
 <label>Запись <select [ngModel]="newCard.recordings?.[lang]?.[level]||''" (ngModelChange)="setRecording(lang,level,$event)">
 <option value="">Синтезировать по тексту</option>@for(h of hints;track h.id){<option [value]="h.id">{{h.name}}</option>}</select></label>}</fieldset>}
+@for(rule of newCard.sensorHints;track $index){<details><summary>{{rule.reason}}</summary>
+@for(lang of ['de','ru'];track lang){<fieldset><legend>{{lang}}</legend>@for(level of [0,1,2];track level){
+<label>{{['Намёк','Направление','Следующий шаг'][level]}} <input [(ngModel)]="rule.levels[lang][level]"></label>}</fieldset>}</details>}
 <button (click)="appendCard()">Внести в базу</button>}</fieldset><fieldset>
 
 <button [disabled]="busy" (click)="save()">Сохранить</button></fieldset>}
@@ -97,7 +101,7 @@ export class RadioComponent implements OnInit,OnDestroy{
         this.state=s;this.phase=s.question?.phase||"";
         if(s.question?.key&&s.question.key!==this.questionKey){
           this.clear();this.qr="";this.questionKey=s.question.key;this.question=s.question.text;
-          this.alert=({assistance:"Команда просит о помощи. Проверьте запрос перед отправкой.",help:"Вызов помощи или просьба остановить игру. Свяжитесь с командой.",fault:"Возможна неисправность. Проверьте маску и связь с командой.",unclear:"Вопрос неразборчив. Уточните у команды."} as Record<string,string>)[s.question.kind]||"";
+          this.alert=({assistance:"Команда просит о помощи. Проверьте запрос перед отправкой.",help:"Вызов помощи или просьба остановить игру. Свяжитесь с командой.",fault:"Возможна неисправность. Свяжитесь с командой и проверьте механизм.",unclear:"Вопрос неразборчив. Уточните у команды."} as Record<string,string>)[s.question.kind]||"";
           this.cd.markForCheck();
           if(s.question.kind==="question"||s.question.kind==="assistance")await this.prepare();
         }
