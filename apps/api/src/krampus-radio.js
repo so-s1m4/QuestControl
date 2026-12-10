@@ -13,8 +13,10 @@ const cards=z.array(z.object({
   keywords:z.array(phrase).max(30),levels:z.object({ru:levels,de:levels}),
   recordings:z.object({ru:z.array(id.nullable()).length(3),de:z.array(id.nullable()).length(3)}).optional()
 })).max(80).refine(rows=>new Set(rows.map(r=>r.id)).size===rows.length);
+const urgent=/помощь человеку|останов|прекрат|стоп|stop|abbrechen|aufhören|hilfe holen|notfall|verletz|нехорошо|мне плохо|плохо мне|выпустите|выход из игры|rauslassen|задыха|не могу дышать|keine luft/i;
 export function classify(text){
-  const help=/помогите|помощь человеку|останов|прекрат|стоп|stop|abbrechen|aufhören|hilfe[ !.]*(?:$|holen)|notfall|verletz|нехорошо|мне плохо|плохо мне|выпустите|выход из игры|нужна помощь|brauche.{0,8} hilfe|rauslassen/i.test(text);
+  if(urgent.test(text))return "help";
+  const help=/помогите|hilfe[ !.]*$|нужна помощь|brauche.{0,8} hilfe/i.test(text);
   if(help&&!ordinaryHelp(text))return "help";
   if(/не (?:работает|говорит|срабатывает)|сломал|сломан|неисправ|молчит|ничего не происходит|не (?:реагирует|отвечает)|не загора|kein ton|reagiert nicht|nichts passiert|stumm|kaputt|defekt|funktioniert nicht|spricht nicht/i.test(text))return "fault";
   if(help)return "help";
@@ -33,10 +35,10 @@ function questionTopic(text,book){
   }));
 }
 function ordinaryHelp(text){
+  if(urgent.test(text))return false;
   text=text.trim().replace(/(?:[, ]+пожалуйста|[, ]+bitte)[.!? ]*$/iu,"").replace(/^(?:пожалуйста|bitte)[, ]+/iu,"");
   return /^(?:(?:нам |мне )?нужна помощь|помогите(?: нам| мне)?|(?:wir brauchen |ich brauche )?hilfe)[.!? ]*$/iu.test(text.trim())
-    || /^(?:помогите (?:нам |мне )?с |(?:нам |мне )?нужна помощь с |(?:wir brauchen |ich brauche )?hilfe (?:bei|mit) )/iu.test(text.trim())
-      && !/останов|стоп|плохо|выпустите|stop|notfall|verletz/i.test(text);
+    || /^(?:помогите (?:нам |мне )?с |(?:нам |мне )?нужна помощь с |(?:wir brauchen |ich brauche )?hilfe (?:bei|mit) )/iu.test(text.trim());
 }
 const audioKey=(text,language,voice,recording)=>digest(JSON.stringify([text,language,voice,"espeak-winter-1",recording||null]));
 const phraseFile=key=>new URL("./krampus-phrases/"+key+".mp3",import.meta.url);

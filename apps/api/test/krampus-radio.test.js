@@ -67,7 +67,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   for(const [question,topic] of [["С маской","crystal"],["Gitter","grid"],["Помогите с решёткой","grid"]]){
     const p=await call(base+"/proposal",{...turn,question});assert.equal(p.topicId,topic);assert.equal(p.clarifying,false);
   }
-  for(const question of ["Остановите игру","Помогите с маской, она не работает"])await call(base+"/proposal",{...turn,question},409);
+  for(const question of ["Остановите игру","Помогите с маской, прекратите игру","Помогите с маской, она не работает"])await call(base+"/proposal",{...turn,question},409);
   await pg.query("UPDATE krampus_radio_state SET puzzle=null WHERE session_id=$1",[session]);
   const clarificationDraft=await call(base+"/draft",{...turn,question:"Помогите, пожалуйста"});
   assert.match(clarificationDraft.answer,/частью задания/);
