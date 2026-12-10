@@ -47,7 +47,8 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 @if(qr){<div class="pair">@if(book.microphone==='phone'){<img [src]="qr" alt="QR для телефона">}<div><a [href]="link" target="_blank" rel="noopener">Открыть рацию</a><p>{{phase==='recording'?'Идёт запись вопроса…':phase==='processing'?'Запись закончена. Распознаём…':'Отсканируйте один раз за игру. Удерживайте кнопку на телефоне, чтобы говорить.'}}</p></div></div>}
 @if(questionKey){<label>Что услышала система<textarea [ngModel]="question" (ngModelChange)="correct($event)" rows="2"></textarea></label>
 @if(alert){<p role="alert" class="alert">{{alert}}</p>}
-@if(topicName){<p>По словам команды — {{topicName}}</p>}
+@if(topicName){<p>Загадка — {{topicName}}</p>}
+@if(sensorReason){<p>{{sensorReason}}</p>}
 @if(clarifying){<p>Тема неясна. Крампус может уточнить, над чем работает команда.</p>}
 <button [disabled]="busy||!question.trim()" (click)="prepare()">Подготовить подсказку</button>
 @if(answer){<label>Что услышат игроки<textarea [readonly]="!editing" [ngModel]="answer" (ngModelChange)="answer=$event" rows="3"></textarea></label>
@@ -68,7 +69,7 @@ export class RadioComponent implements OnInit,OnDestroy{
   private timer?:ReturnType<typeof setTimeout>;private closed=false;private pollSession="";private generation=0;
   book:Book|null=null;state:State|null=null;draft:Draft|null=null;admin=false;settings=false;busy=false;editing=false;
   newCard:Card|null=null;catalog:Card[]=[];hints:{id:string;name:string}[]=[];sensorKey="";sensorValue="";keywordText="";phase="";
-  clarifying=false;topicName="";
+  clarifying=false;topicName="";sensorReason="";private tableReading?:string|null;
   receiver?:Socket;radioStatus="";private receiverSession="";private speaker?:AudioContext;private nextAudio=0;
   questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";
   get base(){return "/api/rooms/"+this.room+"/krampus-radio";}
@@ -82,7 +83,7 @@ export class RadioComponent implements OnInit,OnDestroy{
     void this.poll();
   }
   private async run(fn:()=>Promise<void>){if(this.busy)return;this.busy=true;this.error="";try{await fn();}catch(e:any){this.error=e.error?.error||e.message||"Нет соединения";}finally{this.busy=false;this.cd.markForCheck();}}
-  private clear(){this.generation++;this.clarifying=false;this.topicName="";if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
+  private clear(){this.generation++;this.clarifying=false;this.topicName="";this.sensorReason="";this.tableReading=undefined;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
   private async discard(){const old=this.draft;this.clear();if(old?.status==="draft")await this.post("/"+old.id+"/reject",{});}
   private async poll(){
     if(this.closed)return;
@@ -169,13 +170,14 @@ export class RadioComponent implements OnInit,OnDestroy{
   private closeRadio(){this.receiverSession="";this.receiver?.disconnect();this.receiver=undefined;void this.speaker?.close().catch(()=>{});this.speaker=undefined;this.nextAudio=0;this.radioStatus="";}
   correct(value:string){this.question=value;const old=this.draft;this.clear();this.alert="";if(old?.status==="draft")void this.post("/"+old.id+"/reject",{}).catch(()=>{});}
   prepare(level?:number,answer?:string){return this.run(async()=>{
+    const previousReading=this.tableReading;
     await this.discard();const version=this.generation;const sid=this.session;
-    const input={session:sid,epoch:this.state?.epoch,puzzle:this.state?.puzzle,question:this.question,questionKey:this.state?.question?.key,level,answer};
-    const proposed=await this.post<{answer:string;level:number;clarifying:boolean;topicId:string|null}>("/proposal",input);
+    const input={session:sid,epoch:this.state?.epoch,puzzle:this.state?.puzzle,question:this.question,questionKey:this.state?.question?.key,level,answer,tableReading:answer!==undefined?previousReading:undefined};
+    const proposed=await this.post<{answer:string;level:number;clarifying:boolean;topicId:string|null;reason?:string;tableReading?:string|null}>("/proposal",input);
     if(this.closed||this.generation!==version||this.session!==sid)return;
-    this.clarifying=proposed.clarifying;this.topicName=input.questionKey?(this.book?.cards.find(c=>c.id===proposed.topicId)?.name||""):"";
+    this.sensorReason=proposed.reason||"";this.tableReading=proposed.tableReading;this.clarifying=proposed.clarifying;this.topicName=input.questionKey?(this.book?.cards.find(c=>c.id===proposed.topicId)?.name||""):"";
     this.answer=proposed.answer;this.cd.markForCheck();
-    const d=await this.post<Draft>("/draft",{...input,level:proposed.level,answer:proposed.answer});
+    const d=await this.post<Draft>("/draft",{...input,tableReading:proposed.tableReading,level:proposed.level,answer:proposed.answer});
     const blob=await firstValueFrom(this.http.get(this.base+"/"+d.id+"/audio",{responseType:"blob"}));
     if(this.closed||this.generation!==version||this.session!==sid)return;
     this.answer=d.answer;this.audio=URL.createObjectURL(blob);this.draft=d;

@@ -1,0 +1,34 @@
+// The Arduino publishes the five reed switches in this order. LOW means occupied.
+export const tableItems=[
+  {card:"cup",ru:"кубок",de:"Kelch"},
+  {card:"book",ru:"книга",de:"Buch"},
+  {card:"crystal",ru:"кристалл",de:"Kristall"},
+  {card:"knife",ru:"нож",de:"Messer"},
+  {card:"ankh",ru:"анкх",de:"Ankh"}
+];
+
+export function tableReading(response){
+  const sample=response?.result;
+  if(!response?.success||sample?.stale!==false||sample.ok===false)return null;
+  const bits=tableItems.map((_,i)=>sample.values?.["table"+i]);
+  return bits.every(v=>v===0||v===1)?bits.join(""):null;
+}
+
+export function tableAdvice(bits,card,book,lang){
+  const de=lang==="de";
+  if(!bits)return {reason:"Нет свежих показаний всех пяти мест стола.",
+    answer:de?"Welche Gegenstände liegen schon auf dem Tisch?":"Какие предметы уже лежат на столе?"};
+  const missing=tableItems.filter((_,i)=>bits[i]==="1");
+  const count=5-missing.length;
+  const reason="На своих местах: "+count+" из 5. "+(missing.length?"Ещё не на месте: "+missing.map(i=>i.ru).join(", ")+".":"");
+  const target=tableItems.find(i=>i.card===card?.id);
+  if(target&&!missing.includes(target))return {reason,answer:de?"Der Platz für diesen Gegenstand ist bereits belegt.":"Место для этого предмета уже занято."};
+  if(target)return {reason,card};
+  if(!missing.length)return {reason,answer:de?"Alle fünf Plätze auf dem Tisch sind belegt.":"Все пять мест на столе заняты."};
+  if(missing.length===1){
+    const next=book.find(c=>c.id===missing[0].card);
+    if(next)return {reason,card:next};
+  }
+  const names=missing.map(i=>i[lang]).join(", ");
+  return {reason,answer:de?"Noch nicht an ihrem Platz: "+names+".":"Ещё не на своих местах: "+names+"."};
+}
