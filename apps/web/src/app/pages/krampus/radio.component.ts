@@ -6,7 +6,8 @@ import {io,Socket} from "socket.io-client";
 import QRCode from "qrcode";
 
 type SensorHint={reason:string;when:[string,string|number][];levels:Record<string,string[]>};
-type Card={observations?:{clues:string[];hintLevel?:number;next?:Record<string,string>}[];sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
+type Observation={clues:string[];hintLevel?:number;contextOnly?:boolean;next?:Record<string,string>;follow?:Record<string,string>;ask?:Record<string,string>;replies?:string[]};
+type Card={observations?:Observation[];scene?:string;placementHint?:Record<string,string>;sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
 type Question={phase?:string;key:string;text:string;kind:string;ms:number};
 type State={actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
@@ -31,13 +32,19 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 @if(newCard){<label>Название <input [(ngModel)]="newCard.name"></label>
 <label>Признаки этапа <input [(ngModel)]="newCard.signs"></label><label>Допустимые факты <input [(ngModel)]="newCard.facts"></label>
 <label>Типичные затруднения <input [(ngModel)]="newCard.difficulty"></label>
+<label>Что видит команда и как меняется загадка <textarea rows="5" maxlength="2500" [(ngModel)]="newCard.scene"></textarea></label>
+@if(newCard.placementHint;as placement){@for(lang of ['de','ru','en'];track lang){<label>Когда место на столе свободно · {{lang}} <input [(ngModel)]="placement[lang]"></label>}}
 <label>Слова вопроса через запятую <input [(ngModel)]="keywordText"></label>
 <button (click)="addObservation()">Добавить описание игроков</button>
 @for(row of newCard.observations;track $index){
-<label>Как игроки описывают увиденное <input [ngModel]="row.clues.join(' | ')" (change)="setClues(row,$event)"></label>
+<label>Как игроки описывают увиденное <textarea rows="2" [ngModel]="row.clues.join(' | ')" (change)="setClues(row,$event)"></textarea></label>
+<label><input type="checkbox" [(ngModel)]="row.contextOnly"> Только если команда уже обсуждает эту загадку</label>
+@if(row.ask){<label>Короткие ответы, подтверждающие эту тему <input [ngModel]="row.replies?.join(' | ')||''" (change)="row.replies=splitClues($event)"></label>}
 @if(!row.next){<label>С какого намёка начать <select [ngModel]="row.hintLevel??0" (ngModelChange)="row.hintLevel=$event">
 <option [ngValue]="0">Лёгкий намёк</option><option [ngValue]="1">Направление действия</option><option [ngValue]="2">Конкретный шаг</option></select></label>}
-@if(row.next;as next){@for(lang of ['de','ru','en'];track lang){<label>После описанного действия · {{lang}} <input [(ngModel)]="next[lang]"></label>}}}
+@if(row.next;as next){@for(lang of ['de','ru','en'];track lang){<label>Ответ на наблюдение · {{lang}} <input [(ngModel)]="next[lang]"></label>}}
+@if(row.follow;as follow){@for(lang of ['de','ru','en'];track lang){<label>При повторном вопросе · {{lang}} <input [(ngModel)]="follow[lang]"></label>}}
+@if(row.ask;as ask){@for(lang of ['de','ru','en'];track lang){<label>Уточнение без контекста · {{lang}} <input [(ngModel)]="ask[lang]"></label>}}}
 <label>Ключ датчика для автоматического выбора <input [(ngModel)]="sensorKey" placeholder="Например, mask"></label>
 @if(sensorKey){<label>Ожидаемое значение <input [(ngModel)]="sensorValue" placeholder="Например, 1"></label>}
 @for(lang of ['de','ru','en'];track lang){<fieldset><legend>{{lang}}</legend>@for(level of [0,1,2];track level){
@@ -142,7 +149,8 @@ export class RadioComponent implements OnInit,OnDestroy{
     this.sensorKey=this.newCard?.sensor?.key||"";this.sensorValue=String(this.newCard?.sensor?.value??"");
   }
   addObservation(){if(this.newCard)(this.newCard.observations??=[]).push({clues:[]});}
-  setClues(row:{clues:string[]},event:Event){row.clues=(event.target as HTMLInputElement).value.split("|").map(s=>s.trim()).filter(Boolean);}
+  splitClues(event:Event){return (event.target as HTMLInputElement).value.split("|").map(s=>s.trim()).filter(Boolean);}
+  setClues(row:{clues:string[]},event:Event){row.clues=this.splitClues(event);}
   addCard(){this.keywordText=this.sensorKey=this.sensorValue="";this.newCard={id:crypto.randomUUID(),name:"",signs:"",facts:"",difficulty:"",keywords:[],levels:{ru:["","",""],de:["","",""],en:["","",""]}};}
   setRecording(lang:string,level:number,value:string){
     if(!this.newCard)return;

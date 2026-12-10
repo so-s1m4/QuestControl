@@ -12,8 +12,11 @@ export function isFollowUp(text) {
 
 function topicDescriptions(book,withFollowUp) {
   const cards=book.map(card=>{
-    const examples=(card.observations??[]).flatMap(row=>row.clues).filter(clue=>clue.trim().split(/\s+/).length>=5);
-    return {id:card.id,examples:(examples.length?examples:[card.signs,card.difficulty]).slice(0,8)};
+    const examples=(card.observations??[]).filter(row=>!row.contextOnly).flatMap(row=>row.clues).filter(clue=>clue.trim().split(/\s+/).length>=5);
+    // Index what is visible. The later paragraphs also document outcomes and neighbouring mechanisms.
+    const scene=card.scene?.split("\n")[0];
+    if(scene)examples.unshift(scene);
+    return {id:card.id,examples:[...new Set(examples.length?examples:[card.signs,card.difficulty])].slice(0,32)};
   });
   if(withFollowUp)cards.push({id:"@continue",examples:[
     "Den Hinweis haben wir schon ausprobiert. Kannst du es genauer erklären?",
@@ -34,7 +37,7 @@ export async function prepareRadioTopics(db) {
   const {rows}=await db.query(`SELECT b.cards FROM krampus_radio_book b JOIN games g ON g.id=b.game_id
     JOIN rooms r ON r.id=g.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled`);
   for(const book of rows){
-    const response=await requestMatcher("/topics/prepare",{cards:topicDescriptions(book.cards,true)},20000);
+    const response=await requestMatcher("/topics/prepare",{cards:topicDescriptions(book.cards,true)},45000);
     if(!response.ok)throw Error("Topic preparation failed: "+response.status);
     await response.json();
   }
@@ -54,8 +57,9 @@ export async function inferTopic(text, book, previous) {
 }
 
 export function nextObservationHint(card,index,language,level,clarification) {
-  const next=card.observations?.[index]?.next;
+  const row=card.observations?.[index],next=row?.next;
   if(!next?.[language])return clarification;
+  if(level===1&&row.follow?.[language])return row.follow[language];
   // Some recorded action branches start with this exact approved observation.
   const branch=card.sensorHints?.find(rule=>rule.levels[language]?.[0]===next[language]);
   return branch?.levels[language]?.[level]??clarification;

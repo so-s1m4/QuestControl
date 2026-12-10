@@ -27,7 +27,7 @@ class TopicMatcher:
 
     @lru_cache(maxsize=256)
     def descriptions(self, texts):
-        return self.encode(list(texts))
+        return np.concatenate([self.encode(list(texts[i:i+8])) for i in range(0,len(texts),8)])
 
     def match(self, question, cards):
         query = self.encode([question])[0]

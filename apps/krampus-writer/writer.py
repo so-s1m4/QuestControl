@@ -18,7 +18,8 @@ class Writer(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = int(self.headers["Content-Length"])
-            if self.path not in ("/phrase", "/topic", "/topics/prepare") or not 1 <= length <= 128000:
+            limit = 128000 if self.path == "/phrase" else 4 * 1024 * 1024
+            if self.path not in ("/phrase", "/topic", "/topics/prepare") or not 1 <= length <= limit:
                 return self.send_error(400)
             request = json.loads(self.rfile.read(length))
             if self.path == "/topics/prepare":
@@ -30,7 +31,7 @@ class Writer(BaseHTTPRequestHandler):
                 topic = matcher.match(request["question"], request["cards"])
                 return self.reply({"id": topic})
             # The decoder can only select a rendering of the supplied level.
-            context = {k: request[k] for k in ("question", "puzzle", "facts", "struggle", "previous") if k in request}
+            context = {k: request[k] for k in ("question", "puzzle", "facts", "scene", "sensorEvidence", "struggle", "previous") if k in request}
             context["hint"] = request["options"][0]
             prompt = prefix + json.dumps(context, ensure_ascii=False) + "<|im_end|>\n<|im_start|>assistant\n"
             result = model(prompt, grammar=grammar, max_tokens=1, temperature=0)

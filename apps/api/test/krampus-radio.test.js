@@ -31,6 +31,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/068-krampus-english.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/069-krampus-spoken-descriptions.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/070-krampus-bear-mouth.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/071-krampus-puzzle-scenes.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -161,7 +162,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       await prepareRadioTopics(pg);
       assert.ok(prepared.find(card=>card.id==="grid").examples.some(line=>line.includes("Eisen")));
       assert.ok(prepared.some(card=>card.id==="@continue"));
-      const ask=()=>call(base+"/proposal",{...turn,question:"Uns versperren lauter Eisenstangen den Weg."});
+      const ask=()=>call(base+"/proposal",{...turn,question:"Die Absperrung versperrt uns den Durchgang."});
       const hint=await ask();assert.equal(hint.topicId,"grid");assert.match(hint.reason,/по смыслу/);
       assert.doesNotMatch(hint.answer,/Unapproved/);
       id="missing";assert.equal((await ask()).clarifying,true);
@@ -189,7 +190,9 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   for(const [index,topic] of ["crystal","book","cup","knife","ankh"].entries()){
     const key="table"+index;
     tableValues[key]=1;
-    assert.equal((await call(base+"/proposal",tableTurn)).topicId,topic,key);
+    const onlyMissing=await call(base+"/proposal",tableTurn);
+    assert.equal(onlyMissing.topicId,topic,key);
+    if(topic==="book")assert.match(onlyMissing.answer,/очертаниям пустого места/);
     tableValues[key]=0;
   }
   tableValues.table2=1;tableValues.table4=1;
@@ -221,6 +224,41 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     }
   }
   await pg.exec("UPDATE krampus_radio_book SET language='ru'");
+  await t.test("all eleven scenes distinguish player shorthand and overlapping props",async()=>{
+    const [{cards:book}]=(await pg.query("SELECT cards FROM krampus_radio_book WHERE game_id=$1",[game])).rows;
+    assert.equal(book.length,11);
+    for(const card of book)assert.ok(card.scene.split("\n").length>=4,card.id);
+    const ask=question=>call(base+"/proposal",{...turn,question});
+    for(const [id,q,match] of [
+      ["book","На столе возле книги горит луч звезды",/Книга уже на столе/],
+      ["knife","Над головой огоньки, одни на потолке крупнее других",/карт|зв[её]зд/i],
+      ["elements","У стены крутилки с римскими цифрами",/картин/i],
+      ["tooth","Между клыками щель",/форм/],
+      ["ankh","Я вижу у него просто дырку горле",/нащупать/],
+      ["lid","Верхняя плита стола поехала вверх",/внутри/],
+      ["tiles","Можно ли двигать эти плитки с рунами?",/порядок/],
+      ["tiles","Мы нашли слова маски в книге, как расположить руны на странице?",/страниц/],
+      ["crystal","У лица горят глаза, ещё есть знак на лбу",/знак/],
+      ["cup","У нас рецепт в книге, мы уже взвесили все ингредиенты",/первую цифру/],
+      ["ritual-table","Уже четыре из пяти на столе, одно место осталось",/последнего|свободн/],
+      ["grid","Один нижний прут шатается",/последовательност/]
+    ]){
+      const p=await ask(q);assert.equal(p.topicId,id,q);assert.match(p.answer,match,q);
+    }
+    for(const [q,expected] of [["Четыре уже стоят",/четыре диска/],["Код?",/цифры или буквы/],["А внизу пусто",/под каким предметом/i],["Сундук",/цифровой замок/]]){
+      const p=await ask(q);assert.equal(p.clarifying,true,q);assert.match(p.answer,expected,q);
+    }
+    tableValues={game:1,mortar:1};
+    assert.match((await ask("Мы уже взвесили все ингредиенты")).answer,/первую цифру/);
+    tableValues={};
+    const pending=await call(base+"/draft",{...turn,question:"Код?"});
+    assert.equal((await ask("Mit Buchstaben")).topicId,null);
+    await pg.query("UPDATE krampus_radio_draft SET started_at=now() WHERE id=$1",[pending.id]);
+    assert.equal((await ask("Mit Buchstaben")).topicId,"knife");
+    assert.equal((await ask("С цифрами")).topicId,"cup");
+    assert.equal((await ask("А как двигать руны?")).topicId,"tiles");
+    await pg.query("DELETE FROM krampus_radio_draft WHERE id=$1",[pending.id]);
+  });
   await t.test("a described opening advances the mouth hint without recording a pull",async()=>{
     const ask=question=>call(base+"/proposal",{...turn,question});
     for(const [language,question,expected] of [
@@ -275,7 +313,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   for(const [question,values,expected] of [
     ["Диски стихий",{plate1Home:1,plate2Home:1,plate3Home:1,plate4Home:1},/звёздное небо/],
     ["Как решить пятнашки?",{puzzle15:428},/сундук/],
-    ["Как решить пятнашки?",{puzzle15:429},/детали/],
+    ["Как решить пятнашки?",{puzzle15:429},/порядок этих знаков/],
     ["Что делать со ступой?",{mortar:1},/название/],
     ["Где зуб медведя?",{bearItem:1},/ножке стола/],
     ["Что с верёвкой?",{rope:1},/подставк/],
