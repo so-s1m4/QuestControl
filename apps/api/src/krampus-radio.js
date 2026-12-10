@@ -409,8 +409,9 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
         return res.json({text,language,kind,answer:null});
       const acousticGuess=language==="de"?heardCeilingStars(text,book.cards):null;
       const tentative=acousticGuess||(unclear&&language&&text.trim()?tentativeScene(text,book.cards):null);
-      if(!language || !text.trim() || (unclear&&!tentative))return res.json({text,language,kind:"unclear",answer:null,context:previousDemoTurn(book,previous)?previous:null});
       const prior=previousDemoTurn(book,previous);
+      const continuation=prior?.puzzle&&isFollowUp(text);
+      if(!language || !text.trim() || (unclear&&!tentative&&!continuation))return res.json({text,language,kind:"unclear",answer:null,context:previousDemoTurn(book,previous)?previous:null});
       const {card,followUp,prompt,anchor,row,inventory}=tentative?{card:tentative}:await resolveTopic(text,book,prior);
       const same=card&&prior?.puzzle===card.id;
       const reports=card&&!tentative?reportedObservations(card,text):[];

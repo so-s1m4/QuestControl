@@ -13,6 +13,10 @@ export function matchingTranscript(text){
 }
 
 const followUps=[
+  /^(?:(?:но|ну|да|я|мы|так|всё|все|равно|ещё|еще|пока|вообще|ничего|это|до сих пор) )*не (?:понимаю|понимаем|понял[аи]?|понятно|выкупаю|выкупаем|догоняю)(?: (?:это|что делать|что делать дальше))?$/,
+  /^(?:(?:ja|also|aber|ich|wir|i|des|das|es) )*(?:versteh(?:e|en)?|kapier(?:e|en)?|check(?:e|en)?|verstehs|checks)(?: (?:ich|i|wir|es|s|das|des|immer|noch|trotzdem|einfach|halt|überhaupt|gar|irgendwie|leider))* (?:nicht|nichts)(?: (?:was (?:ich|wir|i|ma) (?:jetzt |da )?(?:machen|tun) (?:soll|sollen|muss|müssen)|wie (?:das|es|des) (?:jetzt )?(?:geht|weitergeht)))?$/,
+  /^(?:but |yeah |sorry )*(?:i|we) (?:still |really )?(?:don t|do not|can t|cannot) (?:understand(?: (?:it|that))?|get (?:it|that)|figure (?:it|that) out)$/,
+
   /^(?:und |also )?wir geht(?:s| s| es) (?:jetzt )?weiter$/,
   /^(?:und |also |jo |ja )*(?:wie (?:gehts|geht s|geht es) (?:da |jetzt )*weiter|was (?:mach ma|machen wir) (?:jetzt|als nächstes)|(?:i|ich|wir|mir|ma) (?:kenn mi|kennen uns|wissen|weiß|wiss ma|kommen|komm) (?:da |jetzt |grad )*(?:nicht mehr|nicht) (?:aus|weiter))$/,
   /^(?:und |okay |also |gut )*(?:jetzt|dann|was (?:nun|jetzt|dann)|wie (?:geht s|gehts|geht es) (?:jetzt )?weiter)$/,

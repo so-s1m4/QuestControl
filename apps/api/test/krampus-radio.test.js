@@ -116,6 +116,9 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       const clipped=await call("/krampus-radio/demo/question",{data:"YQ=="},200,{"X-Forwarded-For":"192.0.2.19"});
       assert.equal(clipped.text,transcript.text);
       assert.match(clipped.answer,/Falls ich euch richtig verstanden habe.*Sternkarte/);
+      transcript={text:"I check des immer noch ned.",language:"de",unclear:true};
+      const stuck=await call("/krampus-radio/demo/question",{data:"YQ==",previous:clipped.context},200,{"X-Forwarded-For":"192.0.2.19"});
+      assert.match(stuck.answer,/fünf größten Sterne.*Buchstaben/);
       const stars=await turn("Их app пробиотен ред mit Sternenbilde Lösung aber ich verstehe nicht, was ich weitermachen muss.","de");
       assert.match(stars.answer,/Sternkarte.*Habt ihr.*Buchstabenzylinder/);
       const again=await turn("Wie geht es weiter?","de",stars.context);
@@ -281,7 +284,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       assert.equal(p.topicId,id,question);assert.match(p.answer,expected,question);
     }
     assert.doesNotMatch((await ask("Mir ham ned am Seil zogn")).answer,/Sockel/);
-    for(const q of ["Wir geht’s weiter.","Und wia geht’s weiter?","I kenn mi nimmer aus","Wos mach ma jetzt?"])assert.equal(isFollowUp(q),true,q);
+    for(const q of ["Я всё равно не выкупаю","Я всё ещё не понимаю","I still don’t get it","Ich verstehe es immer noch nicht","I kapier des trotzdem ned","Wir geht’s weiter.","Und wia geht’s weiter?","I kenn mi nimmer aus","Wos mach ma jetzt?"])assert.equal(isFollowUp(q),true,q);
     for(const q of ["Bitte hörts auf, i will aus dem Spiel raus","Ich will raus aus dem Raum","Bitte hört’s auf!","Bitte hört's auf, evil aus dem Spiel aus."])assert.equal(classify(q),"help",q);
     assert.equal(classify("Die Maskn sagt nix"),"fault");
     await pg.query("UPDATE krampus_radio_book SET language='ru'");
