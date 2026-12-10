@@ -26,6 +26,7 @@ export class RadioPhoneComponent implements OnDestroy {
   de=signal(this.params.get("lang")!=="ru");online=signal(false);listening=signal(false);
   mic=signal(false);speaking=signal(false);busy=signal(false);message=signal("");
   private demoFrames:ArrayBuffer[]=[];
+  private lastDemo:string|null=null;
   private socket?:Socket;private stream?:MediaStream;private audio?:AudioContext;private worklet?:AudioWorkletNode;
   private recorder?:MediaRecorder;private timer?:ReturnType<typeof setTimeout>;
   private closed=false;private ended=false;private pendingFrames:ArrayBuffer[]=[];private authorized=false;
@@ -113,15 +114,18 @@ export class RadioPhoneComponent implements OnDestroy {
       const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());
       let data="";
       for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode(...bytes.subarray(i,i+8192));
+      const previous=this.lastDemo;
       const response=await fetch("/api/krampus-radio/demo/question",{method:"POST",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({data:btoa(data)}),
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({data:btoa(data),previous}),
         signal:AbortSignal.timeout(35000)});
       if(response.status===429){
         this.message.set(this.de()?"Demo belegt. Bitte gleich erneut versuchen.":"Демо занято. Попробуйте чуть позже.");
         return;
       }
       if(!response.ok)throw Error();
-      this.result.set(await response.json());
+      const reply=await response.json();
+      this.lastDemo=reply.context??null;
+      this.result.set(reply);
     }catch{this.message.set(this.de()?"Spracherkennung nicht erreichbar. Bitte erneut versuchen.":"Распознавание недоступно. Попробуйте ещё раз.");}
     finally{this.busy.set(false);}
   }

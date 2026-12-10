@@ -26,8 +26,8 @@ services:
   krampus-speech:
     image: ghcr.io/so-s1m4/quest-control-krampus-speech:@REVISION@
     networks: [isolated]
-    cpus: 2
-    mem_limit: 1500m
+    cpus: 3
+    mem_limit: 2800m
     read_only: true
     tmpfs: [/tmp]
     restart: unless-stopped

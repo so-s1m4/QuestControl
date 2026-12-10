@@ -18,6 +18,15 @@ RUN cd /voices && for graph in converter ref_encoder; do \
     echo '50742432520f98aabe70148674109fbe66a33f3a73fa5cd014edd600830b6321  ref_encoder.onnx' | sha256sum -c - && \
     python /app/prepare_cpu_models.py converter.onnx ref_encoder.onnx
 COPY OpenVoice.LICENSE /voices/
+COPY rnnoise.rnnn RNNoise.LICENSE /app/
+RUN pip install --no-cache-dir sherpa-onnx==1.12.39 langid==1.1.6
+ARG PARAKEET_REV=ed5d745623472f97cfc2e6c2916ee248798fc5a8
+RUN mkdir /parakeet && cd /parakeet && for f in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt README.md; do \
+    curl -fsSL --retry 3 "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/$PARAKEET_REV/$f" -o "$f" || exit 1; done && \
+    echo '1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479  encoder.int8.onnx' | sha256sum -c - && \
+    echo '0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5  decoder.int8.onnx' | sha256sum -c - && \
+    echo 'cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98  joiner.int8.onnx' | sha256sum -c - && \
+    echo 'd58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d  tokens.txt' | sha256sum -c -
 COPY speech.py krampus_voice.py krampus-reference.npz /app/
 ENV OPENBLAS_NUM_THREADS=1
 USER nobody
