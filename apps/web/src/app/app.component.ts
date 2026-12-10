@@ -3,7 +3,6 @@ import { HttpClient } from "@angular/common/http";
 import { FormsModule } from "@angular/forms";
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from "@angular/router";
 import { filter } from "rxjs";
-import { CameraOverlayComponent } from "./core/camera-overlay.component";
 import { LocationScopeService } from "./core/location-scope.service";
 
 type InstallPromptEvent = Event & {
@@ -14,7 +13,7 @@ type InstallPromptEvent = Event & {
 @Component({
   selector: "app-root",
   standalone: true,
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, CameraOverlayComponent, FormsModule],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, FormsModule],
   template: `
     @if (showLogout()) {
       @if (!isCameraViewer()) {
@@ -53,7 +52,6 @@ type InstallPromptEvent = Event & {
 
           <p class="desktop-nav-title">Площадки</p>
           <nav class="desktop-nav-links compact">
-            <a routerLink="/cameras" routerLinkActive="active"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H3z"/><path d="m17 11 4-2v8l-4-2"/><circle cx="10" cy="13" r="2.5"/></svg>Камеры</a>
             <a routerLink="/locations" routerLinkActive="active"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>Локации</a>
             <a routerLink="/rooms" routerLinkActive="active"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v17M2 21h20"/><path d="M8 6h4M8 10h4M8 14h4M16 17h.01"/></svg>Комнаты</a>
           </nav>
@@ -65,7 +63,6 @@ type InstallPromptEvent = Event & {
                 <a routerLink="/sessions" routerLinkActive="active"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4Z"/></svg>Сессии</a>
                 <a routerLink="/inventory" routerLinkActive="active"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m21 8-9 5-9-5 9-5zM3 8v8l9 5 9-5V8M12 13v8"/></svg>Инвентарь</a>
                 <a routerLink="/users" routerLinkActive="active"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3.5 20a5.5 5.5 0 0 1 11 0M16 5.5a3 3 0 0 1 0 5.8M18 20a5.5 5.5 0 0 0-2.5-4.6"/></svg>Пользователи</a>
-                <a routerLink="/camera-settings" routerLinkActive="active"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.55 2.55-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.55v.09h-3.6v-.09a1.7 1.7 0 0 0-1.03-1.55 1.7 1.7 0 0 0-1.88.34l-.06.06-2.55-2.55.06-.06A1.7 1.7 0 0 0 5.6 15a1.7 1.7 0 0 0-1.55-1.03H4v-3.6h.05A1.7 1.7 0 0 0 5.6 9.34a1.7 1.7 0 0 0-.34-1.88L5.2 7.4l2.55-2.55.06.06a1.7 1.7 0 0 0 1.88.34 1.7 1.7 0 0 0 1.03-1.55v-.09h3.6v.09a1.7 1.7 0 0 0 1.03 1.55 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.55 2.55-.06.06a1.7 1.7 0 0 0-.34 1.88 1.7 1.7 0 0 0 1.55 1.03h.09v3.6h-.09A1.7 1.7 0 0 0 19.4 15Z"/></svg>Настройки камер</a>
                 <a routerLink="/integrations" routerLinkActive="active"><svg class="nav-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8 3-3a4 4 0 0 1 6 5l-3 3M16 16l-3 3a4 4 0 0 1-6-5l3-3M9 15l6-6"/></svg>Интеграции</a>
               </nav>
             </details>
@@ -96,9 +93,6 @@ type InstallPromptEvent = Event & {
           @if(canUseWorkTime()) {<a routerLink="/work-schedules" routerLinkActive="active">
             <i class="mobile-tab-icon schedule-icon" aria-hidden="true"></i><span>Смены</span>
           </a>}
-          <a routerLink="/cameras" routerLinkActive="active">
-            <i class="mobile-tab-icon cameras-icon" aria-hidden="true"></i><span>Камеры</span>
-          </a>
           <button type="button" [class.active]="moreActive() || mobileMenuOpen()" [attr.aria-expanded]="mobileMenuOpen()" (click)="mobileMenuOpen.set(true)">
             <i class="mobile-tab-icon more-icon" aria-hidden="true"></i><span>Ещё</span>
           </button>
@@ -123,7 +117,6 @@ type InstallPromptEvent = Event & {
               }
               @if (isAdmin()) {
                 <a routerLink="/users" routerLinkActive="active" (click)="mobileMenuOpen.set(false)"><b>Пользователи</b><span>Доступ команды</span></a>
-                <a routerLink="/camera-settings" routerLinkActive="active" (click)="mobileMenuOpen.set(false)"><b>Настройки камер</b><span>Планы и привязка камер</span></a>
                 <a routerLink="/integrations" routerLinkActive="active" (click)="mobileMenuOpen.set(false)"><b>Интеграции API</b><span>Источники и форматы бронирований</span></a>
                 <a routerLink="/bookings" [queryParams]="{ history: '1' }" (click)="mobileMenuOpen.set(false)"><b>Импорт истории</b><span>Служебная загрузка старых броней</span></a>
               }
@@ -159,7 +152,6 @@ type InstallPromptEvent = Event & {
           </label>
         </header>
       }
-      @if (!currentUrl().startsWith("/krampus")) { <app-camera-overlay /> }
     }
     <router-outlet />
   `,
@@ -193,8 +185,6 @@ type InstallPromptEvent = Event & {
       .bookings-icon:before{position:absolute;inset:6px 5px 5px;border:2px solid currentColor;border-radius:4px;content:""}
       .bookings-icon:after{position:absolute;top:10px;left:9px;width:3px;height:3px;border-radius:1px;background:currentColor;box-shadow:6px 0 currentColor,0 6px currentColor,6px 6px currentColor;content:""}
       .schedule-icon:before{position:absolute;inset:6px 5px 5px;border:2px solid currentColor;border-radius:4px;content:""}.schedule-icon:after{position:absolute;top:11px;left:8px;width:12px;height:2px;background:currentColor;box-shadow:0 5px currentColor,0 10px currentColor;content:""}
-      .cameras-icon:before{position:absolute;inset:7px 4px;border:2px solid currentColor;border-radius:5px;content:""}
-      .cameras-icon:after{position:absolute;top:11px;left:11px;width:6px;height:6px;border:2px solid currentColor;border-radius:50%;content:""}
       .more-icon:before{position:absolute;top:12px;left:6px;width:4px;height:4px;border-radius:50%;background:currentColor;box-shadow:6px 0 currentColor,12px 0 currentColor;content:""}
       .mobile-menu-backdrop{position:fixed;z-index:980;inset:0;display:flex;align-items:flex-end;padding-top:60px;background:#10182780;backdrop-filter:blur(4px)}
       .mobile-menu-sheet{width:100%;max-height:calc(100vh - 54px);max-height:calc(100dvh - 54px);overflow:auto;margin:0;padding:8px 16px 18px;padding-bottom:calc(18px + env(safe-area-inset-bottom,0px));border-radius:22px 22px 0 0;background:#f7f8fb;box-shadow:0 -24px 60px #10182738;animation:sheet-in .18s ease-out}
@@ -255,12 +245,12 @@ export class AppComponent {
 
   moreActive() {
     const [path, query = ""] = this.currentUrl().split("?");
-    return new URLSearchParams(query).get("history") === "1" || !["/", "/bookings", "/work-schedules", "/cameras"].includes(path);
+    return new URLSearchParams(query).get("history") === "1" || !["/", "/bookings", "/work-schedules"].includes(path);
   }
 
   private managementPath(url: string) {
     const path = url.split("?")[0];
-    return ["/sessions", "/inventory", "/users", "/camera-settings", "/integrations"].includes(path);
+    return ["/sessions", "/inventory", "/users", "/integrations"].includes(path);
   }
 
   toggleTheme() {
@@ -311,7 +301,7 @@ export class AppComponent {
   private managementRoute(url: string) {
     const path = url.split(/[?#]/, 1)[0];
     return path !== "/krampus-radio" && path !== "/login" && path !== "/compliance/capture" && path !== "/inventory/phone" && path !== "/inventory/register"
-      && !path.startsWith("/reception/checkin") && !path.startsWith("/watch/");
+      && !path.startsWith("/reception/checkin");
   }
 
   async installApp() {

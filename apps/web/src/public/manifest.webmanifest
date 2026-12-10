@@ -16,7 +16,6 @@
     { "src": "/icons/quest-control-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
   ],
   "shortcuts": [
-    { "name": "Бронирования", "short_name": "Брони", "url": "/bookings", "icons": [{ "src": "/icons/quest-control-192.png", "sizes": "192x192" }] },
-    { "name": "Камеры", "short_name": "Камеры", "url": "/cameras", "icons": [{ "src": "/icons/quest-control-192.png", "sizes": "192x192" }] }
+    { "name": "Бронирования", "short_name": "Брони", "url": "/bookings", "icons": [{ "src": "/icons/quest-control-192.png", "sizes": "192x192" }] }
   ]
 }

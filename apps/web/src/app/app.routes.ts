@@ -1,6 +1,5 @@
 import { Routes } from "@angular/router";
 import { OverviewComponent } from "./pages/overview/overview.component";
-import { CamerasComponent } from "./pages/cameras/cameras.component";
 import { LoginComponent } from "./pages/login/login.component";
 import { authGuard } from "./core/auth.guard";
 import { KrampusComponent } from "./pages/krampus/krampus.component";
@@ -8,14 +7,12 @@ import { UsersComponent } from "./pages/users/users.component";
 import { BookingsComponent } from "./pages/bookings/bookings.component";
 import { RoomsComponent } from "./pages/rooms/rooms.component";
 import { LocationsComponent } from "./pages/locations/locations.component";
-import { CameraSettingsComponent } from "./pages/camera-settings/camera-settings.component";
 import { SessionsComponent } from "./pages/sessions/sessions.component";
 import { VrPoeltenComponent } from "./pages/vr-poelten/vr-poelten.component";
 import { VrSessionLogsComponent } from "./pages/vr-session-logs/vr-session-logs.component";
 import { adminGuard, workTimeGuard } from "./core/admin.guard";
 import { ReceptionCheckinComponent } from "./pages/reception-checkin/reception-checkin.component";
 import { InventoryComponent } from "./pages/inventory/inventory.component";
-import { CameraWatchComponent } from "./pages/camera-watch/camera-watch.component";
 import { RoomControlComponent } from "./pages/room-control/room-control.component";
 import { WorkSchedulesComponent } from "./pages/work-schedules/work-schedules.component";
 import { IntegrationsComponent } from "./pages/integrations/integrations.component";
@@ -27,14 +24,7 @@ export const routes: Routes = [
   { path: "login", component: LoginComponent },
   { path: "reception/checkin/:token", component: ReceptionCheckinComponent },
   { path: "reception/checkin", component: ReceptionCheckinComponent },
-  { path: "watch/:token", component: CameraWatchComponent },
   { path: "", component: OverviewComponent, canActivate: [authGuard] },
-  { path: "cameras", component: CamerasComponent, canActivate: [authGuard] },
-  {
-    path: "camera-settings",
-    component: CameraSettingsComponent,
-    canActivate: [authGuard],
-  },
   { path: "krampus-radio", loadComponent:()=>import("./pages/krampus/radio-phone.component").then(m=>m.RadioPhoneComponent) },
   { path: "krampus/power", loadComponent:()=>import("./pages/krampus/power.component").then(m=>m.KrampusPowerComponent), canActivate: [authGuard] },
   { path: "krampus", component: KrampusComponent, canActivate: [authGuard] },

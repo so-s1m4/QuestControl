@@ -87,7 +87,7 @@ def run(context):
 @Component({
   selector:"app-documents",standalone:true,imports:[FormsModule,RouterLink,DatePipe,JsonPipe],
   template:`
-<main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a routerLink="/work-schedules">Графики работы</a><a class="active" routerLink="/documents">Документы</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/cameras">Камеры</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
+<main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a routerLink="/work-schedules">Графики работы</a><a class="active" routerLink="/documents">Документы</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
 <section><header><div><h2>Документы</h2><p>Шаблоны, Python-скрипты и данные для отчётов по броням</p></div></header>
 @if(notice()){<p class="notice">{{notice()}}</p>}@if(error()){<p class="error">{{error()}}</p>}
 <div class="tabs"><button [class.active]="tab()==='signature'" (click)="tab.set('signature')">Моя подпись</button>@if(canManage()){<button [class.active]="tab()==='library'" (click)="tab.set('library')">Библиотека</button><button [class.active]="tab()==='templates'" (click)="tab.set('templates')">Шаблоны</button><button [class.active]="tab()==='scripts'" (click)="tab.set('scripts')">Python-скрипты</button><button [class.active]="tab()==='preview'" (click)="tab.set('preview')">Данные для запуска</button>}</div>

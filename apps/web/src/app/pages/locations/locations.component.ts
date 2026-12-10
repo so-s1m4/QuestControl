@@ -26,7 +26,7 @@ type ZoneList = { zones:Zone[]; state:"loading"|"ready"|"error" };
   imports:[RouterLink,FormsModule],
   template:`
   <main>
-    <aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="sessions-nav" routerLink="/sessions">Сессии</a><a class="active" routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/cameras">Камеры</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
+    <aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="sessions-nav" routerLink="/sessions">Сессии</a><a class="active" routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
     <section>
       <header><div><h2>Локации</h2><p>Зоны, оборудование и проверки</p></div><button class="secondary" (click)="load()" [disabled]="loading()">{{loading()?"Обновляем…":"↻ Обновить"}}</button></header>
       @if(error()){<p class="error">{{error()}}</p>}
@@ -45,7 +45,6 @@ type ZoneList = { zones:Zone[]; state:"loading"|"ready"|"error" };
             <a routerLink="/compliance" [queryParams]="{locationId:location.id}" [attr.aria-label]="'Аудиты · '+location.name">Аудиты</a>
             <a routerLink="/bookings" [queryParams]="{locationId:location.id}">Бронирования</a>
             <a routerLink="/rooms" [queryParams]="{locationId:location.id}">Зоны</a>
-            <a routerLink="/cameras" [queryParams]="{locationId:location.id}">Камеры</a>
             @if (location.external_id) { <button class="secondary" (click)="openSettings(location)">Настройки</button> }
           </div>
           <div class="zones">

@@ -5,6 +5,13 @@ import { Observable, finalize, map, shareReplay, throwError } from "rxjs";
 
 type RefreshResponse = { accessToken: string };
 
+export function hasRetiredViewerRole(token:string):boolean {
+  try { return JSON.parse(atob(token.split(".")[1])).role === "CAMERA_VIEWER"; }
+  catch { return false; }
+}
+
+export const retiredViewerMessage = "Раздел камер закрыт. Войдите с рабочей учётной записью.";
+
 @Injectable({ providedIn: "root" })
 export class AuthService {
   private readonly http = inject(HttpClient);

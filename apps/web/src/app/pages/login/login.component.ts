@@ -1,7 +1,8 @@
 import { Component, inject, signal } from "@angular/core";
+import { hasRetiredViewerRole, retiredViewerMessage, AuthService } from "../../core/auth.service";
 import { FormsModule } from "@angular/forms";
 import { HttpClient } from "@angular/common/http";
-import { Router } from "@angular/router";
+import { ActivatedRoute, Router } from "@angular/router";
 
 @Component({
   selector: "app-login",
@@ -27,22 +28,28 @@ import { Router } from "@angular/router";
   `
 })
 export class LoginComponent {
+  private auth = inject(AuthService);
   private http = inject(HttpClient);
   private router = inject(Router);
   email = "";
   password = "";
   loading = signal(false);
-  error = signal("");
+  error = signal(inject(ActivatedRoute).snapshot.queryParamMap.get("reason")==="viewer-disabled" ? retiredViewerMessage : "");
 
   login() {
     this.loading.set(true);
     this.error.set("");
     this.http.post<{accessToken:string;refreshToken:string}>("/api/auth/login", {email:this.email,password:this.password}).subscribe({
       next: result => {
+        if (hasRetiredViewerRole(result.accessToken)) {
+          this.auth.clearSession();
+          this.error.set(retiredViewerMessage);
+          this.loading.set(false);
+          return;
+        }
         sessionStorage.setItem("access_token", result.accessToken);
         localStorage.setItem("refresh_token", result.refreshToken);
-        let destination="/";try{if(JSON.parse(atob(result.accessToken.split(".")[1])).role==="CAMERA_VIEWER")destination="/cameras"}catch{}
-        this.router.navigateByUrl(destination);
+        this.router.navigateByUrl("/");
       },
       error: () => { this.error.set("Неверный email или пароль."); this.loading.set(false); }
     });

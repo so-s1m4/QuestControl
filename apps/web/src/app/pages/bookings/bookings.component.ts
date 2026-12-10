@@ -112,7 +112,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         ><a class="sessions-nav" routerLink="/sessions">Сессии</a
         ><a class="sessions-nav" routerLink="/work-schedules">Графики работы</a
         ><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a
-        ><a routerLink="/cameras">Камеры</a
         ><a routerLink="/inventory">Инвентарь</a
         ><a routerLink="/users">Пользователи</a>
       </nav>
