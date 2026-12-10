@@ -69,7 +69,7 @@ export class RadioComponent implements OnInit,OnDestroy{
   book:Book|null=null;state:State|null=null;draft:Draft|null=null;admin=false;settings=false;busy=false;editing=false;
   newCard:Card|null=null;catalog:Card[]=[];hints:{id:string;name:string}[]=[];sensorKey="";sensorValue="";keywordText="";phase="";
   clarifying=false;topicName="";
-  receiver?:Socket;radioStatus="";private speaker?:AudioContext;private nextAudio=0;
+  receiver?:Socket;radioStatus="";private receiverSession="";private speaker?:AudioContext;private nextAudio=0;
   questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";
   get base(){return "/api/rooms/"+this.room+"/krampus-radio";}
   private post<T>(path:string,body:unknown){return firstValueFrom(this.http.post<T>(this.base+path,body));}
@@ -87,7 +87,7 @@ export class RadioComponent implements OnInit,OnDestroy{
   private async poll(){
     if(this.closed)return;
     const sid=this.session;
-    if(this.pollSession!==sid){this.closeRadio();if(this.pollSession&&this.draft)this.error="Игра закончилась или сменилась. Предыдущая карточка закрыта.";this.pollSession=sid;this.clear();this.state=null;this.qr=this.questionKey=this.alert="";}
+    if(this.pollSession!==sid){if(this.receiverSession!==sid)this.closeRadio();if(this.pollSession&&this.draft)this.error="Игра закончилась или сменилась. Предыдущая карточка закрыта.";this.pollSession=sid;this.clear();this.state=null;this.qr=this.questionKey=this.alert="";}
     if(sid&&this.book?.enabled&&!this.busy){
       try{
         const s=await firstValueFrom(this.http.get<State>(this.base+"/session/"+sid));
@@ -151,6 +151,7 @@ export class RadioComponent implements OnInit,OnDestroy{
     this.link=location.origin+"/krampus-radio#"+new URLSearchParams({channel:a.channel,lang:a.language});
     this.qr=await QRCode.toDataURL(this.link);
     if(this.receiver){if(!this.receiver.active)this.receiver.connect();return;}
+    this.receiverSession=sid;
     const socket=this.receiver=io("/krampus-intercom",{transports:["websocket"],auth:cb=>cb({session:sid,room:this.room,token:sessionStorage.getItem("access_token")})});
     socket.on("presence",state=>{this.radioStatus=state.players?"Телефон на связи":"Ожидаем телефон игроков";this.cd.markForCheck();});
     socket.on("air",active=>{this.radioStatus=active?"Игроки говорят…":"Телефон на связи";this.cd.markForCheck();});
@@ -165,7 +166,7 @@ export class RadioComponent implements OnInit,OnDestroy{
       const at=Math.max(ctx.currentTime+0.025,this.nextAudio);play.start(at);this.nextAudio=at+buffer.duration;
     });
   });}
-  private closeRadio(){this.receiver?.disconnect();this.receiver=undefined;void this.speaker?.close().catch(()=>{});this.speaker=undefined;this.nextAudio=0;this.radioStatus="";}
+  private closeRadio(){this.receiverSession="";this.receiver?.disconnect();this.receiver=undefined;void this.speaker?.close().catch(()=>{});this.speaker=undefined;this.nextAudio=0;this.radioStatus="";}
   correct(value:string){this.question=value;const old=this.draft;this.clear();this.alert="";if(old?.status==="draft")void this.post("/"+old.id+"/reject",{}).catch(()=>{});}
   prepare(level?:number,answer?:string){return this.run(async()=>{
     await this.discard();const version=this.generation;const sid=this.session;

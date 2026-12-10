@@ -1,15 +1,11 @@
 import {RadioComponent} from "./radio.component";
-import { Component, HostListener, inject, OnDestroy, signal } from "@angular/core";
+import { Component, inject, OnDestroy, signal } from "@angular/core";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { RouterLink } from "@angular/router";
 import { DatePipe } from "@angular/common";
-import { DomSanitizer, SafeResourceUrl } from "@angular/platform-browser";
 import { FormsModule } from "@angular/forms";
 import { Subscription, catchError, forkJoin, interval, of, startWith, switchMap } from "rxjs";
 import { io, Socket } from "socket.io-client";
-import { HlsPlayerComponent } from "../cameras/hls-player.component";
-import { WebRtcPlayerComponent } from "../cameras/webrtc-player.component";
-import { Go2rtcPlayerComponent } from "../cameras/go2rtc-player.component";
 
 type Room = { id:string; name:string; location_name?:string };
 type KrampusStatus = {
@@ -21,10 +17,6 @@ type KrampusStatus = {
 type LogLine = { at?:string; direction?:string; line?:string };
 type VoiceHint = { id:string; name:string; file_name:string; content_type:string; size_bytes:number; created_at:string };
 type DoorbellCall = { id:string; camera_id:string; camera_name:string; camera_status:string; status:"RINGING"|"ACKNOWLEDGED"|"EXPIRED"; rang_at:string; acknowledged_at:string|null };
-type HelpCamera = { id:string; name:string; provider:string; status:string; config?:{category?:string} };
-type HelpButtonConfig = { cameraId:string|null; cameras:HelpCamera[] };
-type RoomCamera = { id:string; name:string; provider:string; status:string; room_id?:string|null; room_name?:string|null };
-type CameraPlayer = { mode:"hls"|"player"|"webrtc"; endpoint?:string; safeEndpoint?:SafeResourceUrl };
 type Game = { id:string; name:string; room_id:string };
 type GameSession = { id:string; room_id:string; game_id:string|null; status:"RUNNING"|"PAUSED"|"FINISHED"|"CANCELLED"; started_at:string|null; ended_at:string|null; remaining_seconds:number|null };
 type PollResult<T> = { ok:true; value:T } | { ok:false };
@@ -35,9 +27,9 @@ const OVEN = ["OVEN SOLVED","OVEN RESET","OVEN UV ON","OVEN UV OFF","OVEN LIGHT 
 type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|"ovenFog";
 
 @Component({
-  selector:"app-krampus", standalone:true, imports:[RadioComponent,RouterLink,DatePipe,FormsModule,HlsPlayerComponent,WebRtcPlayerComponent,Go2rtcPlayerComponent],
+  selector:"app-krampus", standalone:true, imports:[RadioComponent,RouterLink,DatePipe,FormsModule],
   template:`
-  <main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="sessions-nav" routerLink="/sessions">Сессии</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/cameras">Камеры</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
+  <main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="sessions-nav" routerLink="/sessions">Сессии</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
   <section>
     <header><div><h2>Krampus House</h2></div>
       <div class="connections"><span class="connection" [class.online]="agentOnline()">{{agentOnline()?"Agent online":"Agent offline"}}</span><span class="connection" [class.online]="arduinoOnline()">{{arduinoOnline()?"Arduino online":"Arduino offline"}}</span></div>
@@ -51,14 +43,8 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
           <div><small>ВЫЗОВ С DOORBELL</small><h3>Запрошена помощь</h3><p>{{call.camera_name}} · {{call.rang_at|date:'HH:mm:ss'}}</p></div>
         </div>
         <div class="help-call-actions">
-          <button class="camera-button" (click)="openDoorbellVideo(call)" [disabled]="doorbellVideoLoading()">{{doorbellVideoLoading()?"Подключение…":doorbellStream()?"Обновить видео":"Показать камеру"}}</button>
           <button class="ack-button" (click)="acknowledgeDoorbell(call)">Вызов принят</button>
         </div>
-        @if(doorbellStream()){
-          <div class="doorbell-video"><app-hls-player [url]="doorbellStream()"></app-hls-player></div>
-        } @else if(doorbellVideoError()){
-          <p class="doorbell-video-error">{{doorbellVideoError()}}</p>
-        }
       </article>
     }
     @if(loading()){<div class="empty"><b>Подключение к Krampus…</b><span>Ищем комнату и room-agent.</span></div>}
@@ -70,7 +56,7 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
         @if(activeSession()){<button class="finish-session" [disabled]="sessionBusy()" (click)="finishSession()">{{sessionBusy()?'Завершаем…':'Завершить'}}</button>}
         @else{<label><span>Минут</span><input type="number" min="5" max="240" step="5" [ngModel]="sessionMinutes()" (ngModelChange)="sessionMinutes.set(+$event)"></label><button class="start-session" [disabled]="sessionBusy()" (click)="startSession()">{{sessionBusy()?'Запускаем…':'▶ Запустить таймер'}}</button>}
       </article>
-      <app-krampus-radio [room]="roomId()" [session]="activeSession()?.id||''"/>
+
       <div class="krampus-actions"><button class="start" [disabled]="busy()" (click)="command('START')">START</button><button [disabled]="busy()" (click)="command('STATUS')">STATUS</button><button class="danger-solid" [disabled]="busy()" (click)="command('RESET',true)">RESET</button><button class="danger-solid" [disabled]="busy()" (click)="command('ESTOP',true)">ESTOP</button></div>
       <div class="krampus-layout">
         <article class="control-card">
@@ -96,6 +82,22 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
           </div>
         </article>
         <article class="control-card"><h3>Звуки</h3><div class="button-grid"><button [disabled]="busy()" (click)="sound('play','alert.mp3')">ALERT</button><button [disabled]="busy()" (click)="sound('play','calling.mp3')">CALLING</button><button class="danger-solid" [disabled]="busy()" (click)="sound('stop')">STOP</button></div>
+        </article>
+      </div>
+      <div class="sensor-heading"><h3>Датчики</h3>@if(sensorEntries().length){<div class="sensor-summary"><span><b>{{sensorSummary().correct}}</b> правильно</span><span><b>{{sensorSummary().incorrect}}</b> не сработало</span><span><b>{{sensorSummary().total}}</b> всего</span></div>}</div><div class="sensor-grid">@for(item of sensorEntries();track item[0]){<article><span>{{sensorLabel(item[0])}}</span><b [class.active]="sensorActive(item[1])">{{sensorValue(item[1])}}</b></article>}@empty{<div class="empty compact">Нет данных от датчиков</div>}</div>
+      <h3>Serial-консоль</h3><div class="terminal">@for(line of logLines();track $index){<div><time>{{logTime(line)}}</time><b>{{line.direction||"—"}}</b><code>{{line.line||""}}</code></div>}@empty{<span>Нет данных</span>}</div>
+      <div class="service-settings">
+        <article class="serial-settings">
+          <div><span>ARDUINO SERIAL</span><h3>Порт подключения</h3><p>Для клонов чаще всего используется <code>/dev/ttyUSB0</code>, для оригинальных плат — <code>/dev/ttyACM0</code>.</p></div>
+          <label><span>Путь устройства</span><input list="serial-ports" [ngModel]="serialPort()" (ngModelChange)="serialPort.set($event)" placeholder="/dev/ttyUSB0" autocomplete="off"><datalist id="serial-ports"><option value="/dev/ttyUSB0"><option value="/dev/ttyUSB1"><option value="/dev/ttyACM0"><option value="/dev/ttyACM1"></datalist></label>
+          <button [disabled]="savingSerial()||!serialPort().trim()" (click)="saveSerialPort()">{{savingSerial()?"Подключение…":"Применить порт"}}</button>
+        </article>
+      </div></div>
+      <section class="communication" aria-label="Связь с командой">
+        <h3>Связь с командой</h3>
+        <button class="room-talk" [class.recording]="recording()" [disabled]="busy()||!agentOnline()" (pointerdown)="startTalking($event)" (pointerup)="stopTalking()" (pointercancel)="stopTalking()" (pointerleave)="stopTalking()" (keydown.space)="startTalking($event)" (keyup.space)="stopTalking()">{{recording()?"Говорите…":"Говорить в колонку комнаты"}}</button>
+        <p aria-live="polite">{{voiceStatus()}}</p>
+      <app-krampus-radio [room]="roomId()" [session]="activeSession()?.id||''"/>
           <div class="voice-hints">
             <h4>Голосовые подсказки</h4>
             <p>Загрузите готовую запись и отправляйте её игрокам одним нажатием.</p>
@@ -117,51 +119,15 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
               } @empty {<div class="no-hints">Сохранённых подсказок пока нет.</div>}
             </div>
           </div>
-        </article>
-      </div>
-      <div class="sensor-heading"><h3>Датчики</h3>@if(sensorEntries().length){<div class="sensor-summary"><span><b>{{sensorSummary().correct}}</b> правильно</span><span><b>{{sensorSummary().incorrect}}</b> не сработало</span><span><b>{{sensorSummary().total}}</b> всего</span></div>}</div><div class="sensor-grid">@for(item of sensorEntries();track item[0]){<article><span>{{sensorLabel(item[0])}}</span><b [class.active]="sensorActive(item[1])">{{sensorValue(item[1])}}</b></article>}@empty{<div class="empty compact">Нет данных от датчиков</div>}</div>
-      <h3>Serial-консоль</h3><div class="terminal">@for(line of logLines();track $index){<div><time>{{logTime(line)}}</time><b>{{line.direction||"—"}}</b><code>{{line.line||""}}</code></div>}@empty{<span>Нет данных</span>}</div>
-      <div class="service-settings">
-        <article class="serial-settings">
-          <div><span>ARDUINO SERIAL</span><h3>Порт подключения</h3><p>Для клонов чаще всего используется <code>/dev/ttyUSB0</code>, для оригинальных плат — <code>/dev/ttyACM0</code>.</p></div>
-          <label><span>Путь устройства</span><input list="serial-ports" [ngModel]="serialPort()" (ngModelChange)="serialPort.set($event)" placeholder="/dev/ttyUSB0" autocomplete="off"><datalist id="serial-ports"><option value="/dev/ttyUSB0"><option value="/dev/ttyUSB1"><option value="/dev/ttyACM0"><option value="/dev/ttyACM1"></datalist></label>
-          <button [disabled]="savingSerial()||!serialPort().trim()" (click)="saveSerialPort()">{{savingSerial()?"Подключение…":"Применить порт"}}</button>
-        </article>
-        <article class="help-button-settings">
-          <div><span>КНОПКА ПОМОЩИ</span><h3>Источник вызова</h3><p>Выберите устройство, нажатие которого должно показывать вызов в этой панели.</p></div>
-          <select [ngModel]="helpCameraId()" (ngModelChange)="helpCameraId.set($event)">
-            @for(camera of helpCameras();track camera.id){<option [value]="camera.id">{{camera.name}} · {{camera.status}}</option>}
-          </select>
-          <button [disabled]="savingHelpCamera()||!helpCameraId()" (click)="saveHelpCamera()">{{savingHelpCamera()?"Сохранение…":"Сохранить"}}</button>
-        </article>
-      </div>
-      </div><aside class="camera-pane" [class.focused]="focusedCameraId()">
-        <div class="camera-heading"><div><span>НАБЛЮДЕНИЕ</span><h3>Камеры комнаты</h3></div><div class="camera-heading-actions">@if(focusedCameraId()){<button (click)="focusedCameraId.set(null)">Показать все</button>}<button class="camera-talk" [class.recording]="recording()" [disabled]="busy()||!agentOnline()" [title]="recording()?'Говорите — отпустите для завершения':'Удерживайте, чтобы говорить в комнате'" (pointerdown)="startTalking($event)" (pointerup)="stopTalking()" (pointercancel)="stopTalking()" (pointerleave)="stopTalking()" (keydown.space)="startTalking($event)" (keyup.space)="stopTalking()"><span>🎙</span>{{recording()?"Говорите…":"Говорить"}}</button></div></div>
-        @if(camerasLoading()){<div class="camera-empty">Подключаем камеры…</div>}
-        @else if(!roomCameras().length){<div class="camera-empty"><b>Камеры не выбраны</b><span>Выберите нужные ракурсы на странице «Камеры» — здесь появятся только они.</span><a routerLink="/cameras">Выбрать камеры</a></div>}
-        @else{<div class="camera-grid" [class.single]="focusedCameraId()" [class.count-1]="!focusedCameraId()&&visibleCameras().length===1" [class.count-2]="!focusedCameraId()&&visibleCameras().length===2" [class.count-3]="!focusedCameraId()&&visibleCameras().length===3" [class.count-4]="!focusedCameraId()&&visibleCameras().length>=4">
-          @for(camera of visibleCameras();track camera.id){<article class="camera-tile" [class.active-camera]="activeCameraId()===camera.id" (click)="selectCamera(camera)">
-            <div class="camera-video">
-              @if(cameraPlayers()[camera.id];as player){
-                @if(player.mode==="webrtc"){<app-webrtc-player [cameraId]="camera.id" (fallbackRequested)="fallbackCamera(camera)"/>}
-                @else if(player.mode==="hls"){<app-hls-player [url]="player.endpoint!"/>}
-                @else{<app-go2rtc-player [src]="player.safeEndpoint!" [title]="camera.name" [cameraId]="camera.id"/>}
-              } @else {<button (click)="openCamera(camera);$event.stopPropagation()">▶ Открыть камеру</button>}
-              <span class="camera-status" [class.online]="camera.status==='ONLINE'">{{camera.status==='ONLINE'?'ONLINE':camera.status}}</span>
-            </div>
-            <footer><span><b>{{camera.name}}</b><small>{{camera.provider}}{{camera.provider==='TUYA'&&activeCameraId()===camera.id?' · активна для PTZ':''}}</small></span><button (click)="focusCamera(camera.id);$event.stopPropagation()" [attr.aria-label]="focusedCameraId()?'Вернуться к сетке':'Развернуть камеру'">{{focusedCameraId()?'↙':'↗'}}</button></footer>
-            @if(cameraControlErrors()[camera.id]){<p class="camera-control-error">{{cameraControlErrors()[camera.id]}}</p>}
-          </article>}
-        </div>}
-      </aside></div>
+      </section></div>
     }
   </section></main>`,
   styles:[`
   .connections{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}.connection{padding:8px 12px;border-radius:20px;background:#feecef;color:#ad2436}.connection.online{background:#e4f7ed;color:#137344}.notice{padding:12px 14px;border-radius:8px;background:#ecfdf3;color:#067647}.inline{padding:4px 8px;margin-left:8px;background:transparent;color:inherit;border:1px solid currentColor;box-shadow:none}
-  .help-call{display:grid;grid-template-columns:1fr auto;gap:18px;margin:20px 0;padding:20px;border:2px solid #e43d50;border-radius:14px;background:linear-gradient(135deg,#fff1f2,#fff);box-shadow:0 12px 35px #b4231830}.help-call-copy{display:flex;align-items:center;gap:14px}.help-call-copy small{color:#b42318;font-size:10px;font-weight:900;letter-spacing:.12em}.help-call-copy h3{margin:3px 0;color:#8f1d2c;font-size:25px}.help-call-copy p{margin:0;color:#7a3440}.help-pulse{display:grid;place-items:center;width:52px;height:52px;border-radius:50%;background:#d92d42;color:#fff;font-size:30px;font-weight:900;animation:help-pulse 1.2s infinite}.help-call-actions{display:flex;align-items:center;gap:8px}.help-call-actions button{white-space:nowrap}.camera-button{background:#273248}.ack-button{background:#168653}.doorbell-video{grid-column:1/-1;height:min(56vw,520px);overflow:hidden;border-radius:10px;background:#101622}.doorbell-video-error{grid-column:1/-1;margin:0;padding:12px 14px;border-radius:8px;background:#fff;color:#9f2534}@keyframes help-pulse{50%{box-shadow:0 0 0 12px #d92d4218}}
+  .help-call{display:grid;grid-template-columns:1fr auto;gap:18px;margin:20px 0;padding:20px;border:2px solid #e43d50;border-radius:14px;background:linear-gradient(135deg,#fff1f2,#fff);box-shadow:0 12px 35px #b4231830}.help-call-copy{display:flex;align-items:center;gap:14px}.help-call-copy small{color:#b42318;font-size:10px;font-weight:900;letter-spacing:.12em}.help-call-copy h3{margin:3px 0;color:#8f1d2c;font-size:25px}.help-call-copy p{margin:0;color:#7a3440}.help-pulse{display:grid;place-items:center;width:52px;height:52px;border-radius:50%;background:#d92d42;color:#fff;font-size:30px;font-weight:900;animation:help-pulse 1.2s infinite}.help-call-actions{display:flex;align-items:center;gap:8px}.help-call-actions button{white-space:nowrap}.ack-button{background:#168653}@keyframes help-pulse{50%{box-shadow:0 0 0 12px #d92d4218}}
   .summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:24px 0}.summary div{display:grid;gap:5px;padding:14px;background:#fff;border:1px solid #e1e5ed;border-radius:10px}.summary span{color:#6b7280;font-size:12px}.summary b{overflow:hidden;text-overflow:ellipsis}
   .session-timer{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:14px;align-items:center;margin:0 0 16px;padding:16px 18px;border:1px solid #d8deea;border-radius:12px;background:#fff}.session-timer.running{border-color:#98d9b9;background:#f2fbf6}.session-timer>div span,.session-timer>div b,.session-timer>div small{display:block}.session-timer>div span{color:#526078;font-size:9px;font-weight:900;letter-spacing:.1em}.session-timer>div b{margin-top:4px}.session-timer>div small{margin-top:3px;color:#7a8495;font-size:10px}.session-timer>strong{font-size:30px;font-variant-numeric:tabular-nums}.session-timer label{display:grid;grid-template-columns:auto 72px;align-items:center;gap:7px;color:#667085;font-size:10px}.session-timer input{width:72px;padding:9px}.session-timer button{white-space:nowrap}.start-session{background:#168653}.finish-session{background:#bd3042}
-  .help-button-settings,.serial-settings{display:grid;grid-template-columns:minmax(260px,1fr) minmax(240px,360px) auto;gap:12px;align-items:center;margin:0 0 18px;padding:16px 18px;border:1px solid #d8deea;border-radius:11px;background:#fff}.help-button-settings span,.serial-settings span{color:#526078;font-size:10px;font-weight:900;letter-spacing:.1em}.help-button-settings h3,.serial-settings h3{margin:3px 0;font-size:17px}.help-button-settings p,.serial-settings p{margin:0;color:#7a8495;font-size:11px}.help-button-settings select,.serial-settings input{width:100%;padding:11px;border:1px solid #cfd6e2;border-radius:8px;background:#fff}.serial-settings label{display:grid;gap:6px}.serial-settings code{font-size:11px}.help-button-settings button,.serial-settings button{background:#4058df}
+  .serial-settings{display:grid;grid-template-columns:minmax(260px,1fr) minmax(240px,360px) auto;gap:12px;align-items:center;margin:0 0 18px;padding:16px 18px;border:1px solid #d8deea;border-radius:11px;background:#fff}.serial-settings span{color:#526078;font-size:10px;font-weight:900;letter-spacing:.1em}.serial-settings h3{margin:3px 0;font-size:17px}.serial-settings p{margin:0;color:#7a8495;font-size:11px}.serial-settings input{width:100%;padding:11px;border:1px solid #cfd6e2;border-radius:8px;background:#fff}.serial-settings label{display:grid;gap:6px}.serial-settings code{font-size:11px}.serial-settings button{background:#4058df}
   .krampus-actions{display:flex;gap:10px;margin:0 0 24px}.krampus-actions button{min-width:110px}.start{background:#168653}.danger-solid{background:#bd3042!important}
   .krampus-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.control-card{background:white;border:1px solid #e1e5ed;border-radius:11px;padding:18px}.control-card h3{margin-top:0}
   .button-grid{display:flex;flex-wrap:wrap;gap:8px}.button-grid button{background:#eef1f6;color:#273248;box-shadow:none}
@@ -171,21 +137,19 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
   .sensor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.sensor-grid article{display:flex;justify-content:space-between;background:white;padding:12px;border:1px solid #e1e5ed;border-radius:8px}.sensor-grid b{color:#b32d3e}.sensor-grid b.active{color:#168653}.empty.compact{padding:24px;margin:0}
   .sensor-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:22px}.sensor-heading h3{margin:0}.sensor-summary{display:flex;flex-wrap:wrap;gap:10px;color:#7a8495;font-size:10px}.sensor-summary span{padding:5px 8px;border-radius:7px;background:#fff;border:1px solid #e1e5ed}.sensor-summary b{color:#273248}
   .terminal{height:280px;overflow:auto;background:#101622;color:#d8dfec;border-radius:10px;padding:14px}.terminal div{display:grid;grid-template-columns:70px 55px 1fr;gap:8px;padding:3px}.terminal time{color:#78859d}.terminal b{color:#7c8cff}.terminal code{white-space:pre-wrap;overflow-wrap:anywhere}
-  .service-settings{display:grid;gap:12px;margin-top:26px;padding-top:22px;border-top:1px solid #dfe3eb}.service-settings .serial-settings,.service-settings .help-button-settings{margin:0}
-  .krampus-workspace{display:grid;grid-template-columns:minmax(420px,44%) minmax(0,1fr);gap:18px;align-items:start}.control-pane{min-width:0}.camera-pane{position:sticky;top:24px;display:flex;flex-direction:column;min-width:0;height:calc(100vh - 48px);padding:14px;border-radius:14px;background:#0d121b;color:#eef2f7;overflow:hidden}.camera-heading{display:flex;flex:0 0 auto;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}.camera-heading span{color:#8c98aa;font-size:9px;font-weight:900;letter-spacing:.12em}.camera-heading h3{margin:3px 0 0}.camera-heading button{padding:8px 10px;background:#273248;box-shadow:none}.camera-grid{display:grid;flex:1;grid-template-columns:1fr;grid-auto-rows:minmax(0,1fr);min-height:0;gap:9px}.camera-grid.single,.camera-grid.count-1,.camera-grid.count-2{grid-template-columns:1fr}.camera-grid.count-3,.camera-grid.count-4{grid-template-columns:repeat(2,minmax(0,1fr))}.camera-grid.count-3 .camera-tile:first-child{grid-column:1/-1}.camera-tile{display:flex;min-width:0;min-height:0;overflow:hidden;flex-direction:column;border:1px solid #293347;border-radius:10px;background:#151c28;cursor:pointer}.camera-tile.active-camera{border-color:#7183ff;box-shadow:0 0 0 1px #7183ff inset}.camera-video{position:relative;display:grid;flex:1;min-height:0;place-items:center;overflow:hidden;background:#020305}.camera-video app-webrtc-player,.camera-video app-hls-player,.camera-video app-go2rtc-player{display:block;width:100%;height:100%;border:0}.camera-video>button{background:#273248;color:#fff;box-shadow:none}.camera-status{position:absolute;top:8px;left:8px;padding:4px 6px;border-radius:5px;background:#3b2530;color:#ffbec6;font-size:8px;font-weight:900}.camera-status.online{background:#153c2b;color:#7ee2a8}.camera-tile footer{display:flex;flex:0 0 auto;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px}.camera-tile footer span,.camera-tile footer b,.camera-tile footer small{display:block;min-width:0}.camera-tile footer span{overflow:hidden}.camera-tile footer b,.camera-tile footer small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.camera-tile footer small{margin-top:2px;color:#8c98aa;font-size:9px}.camera-tile footer button{display:grid;flex:0 0 30px;width:30px;height:30px;padding:0;place-items:center;background:#273248;box-shadow:none}.camera-empty{display:grid;flex:1;min-height:280px;place-content:center;gap:5px;padding:20px;color:#8c98aa;text-align:center}.camera-empty b{color:#eef2f7}.camera-control-error{margin:0;padding:0 10px 10px;color:#ff9ca8;font-size:10px;text-align:center}
-  .camera-heading-actions{display:flex;align-items:center;gap:8px}.camera-heading .camera-talk{display:flex;align-items:center;gap:7px;min-height:44px;padding:9px 14px;touch-action:none;user-select:none;background:#4058df}.camera-heading .camera-talk span{color:inherit;font-size:17px;line-height:1;letter-spacing:0}.camera-heading .camera-talk.recording{background:#bd3042;box-shadow:0 0 0 4px #bd304235}
-  .krampus-workspace .summary{grid-template-columns:repeat(2,minmax(0,1fr))}.krampus-workspace .help-button-settings,.krampus-workspace .serial-settings{grid-template-columns:1fr}.krampus-workspace .help-button-settings button,.krampus-workspace .serial-settings button{width:100%}.krampus-workspace .krampus-layout{grid-template-columns:1fr}
+  .service-settings{display:grid;gap:12px;margin-top:26px;padding-top:22px;border-top:1px solid #dfe3eb}.service-settings .serial-settings{margin:0}
+  .krampus-workspace{display:grid;grid-template-columns:minmax(420px,44%) minmax(0,1fr);gap:18px;align-items:start}.control-pane{min-width:0}  .communication{min-width:0;padding:16px;border:1px solid var(--border,#505050);border-radius:14px}.communication h3{margin-top:0}.communication>p{font-size:.875rem}.room-talk{touch-action:none;user-select:none}.room-talk.recording{background:#bd3042}
+  .krampus-workspace .summary{grid-template-columns:repeat(2,minmax(0,1fr))}.krampus-workspace .serial-settings{grid-template-columns:1fr}.krampus-workspace .serial-settings button{width:100%}.krampus-workspace .krampus-layout{grid-template-columns:1fr}
   @media(max-width:1180px){.krampus-workspace{grid-template-columns:minmax(360px,43%) minmax(0,1fr)}}
-  @media(max-width:900px){.krampus-workspace{grid-template-columns:1fr}.camera-pane{position:relative;top:auto;height:70vh;min-height:420px;grid-row:1}}
+  @media(max-width:900px){.krampus-workspace{grid-template-columns:1fr}.communication{grid-row:1}}
   @media(max-width:900px){.krampus-layout{grid-template-columns:1fr}.summary{grid-template-columns:1fr 1fr}.krampus-actions{flex-wrap:wrap}}
-  @media(max-width:800px){.help-button-settings,.serial-settings{grid-template-columns:1fr}.help-button-settings button,.serial-settings button{width:100%}}
-  @media(max-width:700px){.help-call{grid-template-columns:1fr}.help-call-actions{align-items:stretch;flex-direction:column}.doorbell-video{height:62vw}}
+  @media(max-width:800px){.serial-settings{grid-template-columns:1fr}.serial-settings button{width:100%}}
+  @media(max-width:700px){.help-call{grid-template-columns:1fr}.help-call-actions{align-items:stretch;flex-direction:column}}
   @media(max-width:600px){.summary{grid-template-columns:1fr}.session-timer{grid-template-columns:1fr auto}.session-timer>div{grid-column:1/-1}.session-timer label{justify-self:start}.connections{justify-content:flex-start}.krampus-actions{display:grid;grid-template-columns:1fr 1fr}.krampus-actions button{width:100%;min-width:0;min-height:48px}.button-grid{display:grid;grid-template-columns:1fr 1fr}.button-grid button{min-height:44px}.hint-upload{grid-template-columns:1fr}.hint-row{align-items:stretch;flex-direction:column}.hint-row>div{display:grid;grid-template-columns:repeat(3,1fr)}.terminal div{grid-template-columns:50px 38px minmax(0,1fr);gap:5px}.control-card{padding:15px}}
   `]
 })
 export class KrampusComponent implements OnDestroy {
   private http=inject(HttpClient);
-  private sanitizer=inject(DomSanitizer);
   private poll?:Subscription;
   roomId=signal(""); roomName=signal(""); status=signal<KrampusStatus|null>(null);
   sensors=signal<Record<string,unknown>>({}); logLines=signal<LogLine[]>([]);
@@ -193,16 +157,15 @@ export class KrampusComponent implements OnDestroy {
   agentOnline=signal(false); lastUpdated=signal<Date|null>(null);
   recording=signal(false); voiceStatus=signal("Нажмите и удерживайте кнопку, чтобы говорить в комнате.");
   voiceHints=signal<VoiceHint[]>([]); hintName=signal(""); hintFile=signal<File|null>(null); hintFileName=signal("");
-  doorbellCalls=signal<DoorbellCall[]>([]); doorbellStream=signal(""); doorbellVideoError=signal(""); doorbellVideoLoading=signal(false);
-  helpCameras=signal<HelpCamera[]>([]); helpCameraId=signal(""); savingHelpCamera=signal(false);
+  doorbellCalls=signal<DoorbellCall[]>([]);
   serialPort=signal("/dev/ttyUSB0"); savingSerial=signal(false);
-  roomCameras=signal<RoomCamera[]>([]); cameraPlayers=signal<Record<string,CameraPlayer>>({}); camerasLoading=signal(false); focusedCameraId=signal<string|null>(null);
-  activeCameraId=signal<string|null>(null); cameraControlErrors=signal<Record<string,string>>({}); private activePtz=new Set<string>();
   activeSession=signal<GameSession|null>(null); roomGameId=signal<string|null>(null); sessionMinutes=signal(60); sessionBusy=signal(false); now=signal(Date.now());
   readonly atmosphere=ATMOSPHERE; readonly mechanisms=MECHANISMS; readonly oven=OVEN;
   toggleStates=signal<Partial<Record<ToggleKey,boolean>>>({});
   private voiceSocket?:Socket;
   private doorbellSocket?:Socket;
+  private talkPending=false;
+  private talkHeld=false;
   private recorder?:MediaRecorder;
   private microphone?:MediaStream;
   private lastDoorbellId="";
@@ -217,40 +180,11 @@ export class KrampusComponent implements OnDestroy {
         const room=rooms.find(r=>/krampus/i.test(r.name));
         this.loading.set(false);
         if(!room){ this.roomId.set(""); return; }
-        this.roomId.set(room.id); this.roomName.set(room.location_name?`${room.name} · ${room.location_name}`:room.name); this.loadHints(); this.loadHelpButton(); this.loadRoomCameras(); this.loadRoomGame(); this.connectDoorbell(); this.startPolling();
+        this.roomId.set(room.id); this.roomName.set(room.location_name?`${room.name} · ${room.location_name}`:room.name); this.loadHints(); this.loadRoomGame(); this.connectDoorbell(); this.startPolling();
       },
       error:error=>{ this.loading.set(false); this.error.set(this.message(error,"Не удалось загрузить комнаты.")); }
     });
   }
-  loadRoomCameras(){
-    this.camerasLoading.set(true);
-    this.http.get<RoomCamera[]>("/api/cameras").subscribe({
-      next:cameras=>{
-        const roomName=this.roomName().split(" · ")[0];
-        const matches=cameras.filter(camera=>camera.room_id===this.roomId()||camera.room_name===roomName||/krampus/i.test(camera.room_name||""));
-        this.roomCameras.set(matches); this.camerasLoading.set(false);
-        if(!matches.some(camera=>camera.id===this.activeCameraId())) this.activeCameraId.set(matches.find(camera=>camera.provider==="TUYA")?.id||matches[0]?.id||null);
-        for(const camera of matches) this.openCamera(camera);
-      },
-      error:()=>{ this.camerasLoading.set(false); this.error.set("Не удалось загрузить камеры комнаты."); }
-    });
-  }
-  visibleCameras(){ const focused=this.focusedCameraId(); return focused?this.roomCameras().filter(camera=>camera.id===focused):this.roomCameras(); }
-  focusCamera(id:string){ this.focusedCameraId.set(this.focusedCameraId()===id?null:id); }
-  selectCamera(camera:RoomCamera){ this.stopAllPtz();this.activeCameraId.set(camera.id); }
-  @HostListener("document:keydown",["$event"]) keyDown(event:KeyboardEvent){const direction=({ArrowUp:"UP",ArrowRight:"RIGHT",ArrowDown:"DOWN",ArrowLeft:"LEFT"} as const)[event.key as "ArrowUp"|"ArrowRight"|"ArrowDown"|"ArrowLeft"];if(!direction||event.repeat||this.isEditing(event.target))return;const camera=this.roomCameras().find(item=>item.id===this.activeCameraId()&&item.provider==="TUYA");if(!camera)return;event.preventDefault();this.activePtz.add(camera.id);this.controlCamera(camera,{action:"ptz",direction});}
-  @HostListener("document:keyup",["$event"]) keyUp(event:KeyboardEvent){if(!event.key.startsWith("Arrow")||this.isEditing(event.target))return;const camera=this.roomCameras().find(item=>item.id===this.activeCameraId());if(camera){event.preventDefault();this.stopPtz(camera);}}
-  @HostListener("window:blur") stopAllPtz(){for(const id of [...this.activePtz]){const camera=this.roomCameras().find(item=>item.id===id);if(camera)this.stopPtz(camera);}}
-  stopPtz(camera:RoomCamera){if(!this.activePtz.delete(camera.id))return;this.controlCamera(camera,{action:"ptz",direction:"STOP"});}
-  private isEditing(target:EventTarget|null){return target instanceof HTMLInputElement||target instanceof HTMLTextAreaElement||target instanceof HTMLSelectElement||(target instanceof HTMLElement&&target.isContentEditable);}
-  private controlCamera(camera:RoomCamera,body:unknown){this.cameraControlErrors.update(current=>{const next={...current};delete next[camera.id];return next});this.http.post(`/api/cameras/${camera.id}/control`,body).subscribe({error:({error})=>this.cameraControlErrors.update(current=>({...current,[camera.id]:error?.message||"Команда не поддерживается этой камерой"}))});}
-  openCamera(camera:RoomCamera,transport:"webrtc"|"hls"="webrtc"){
-    const query=transport==="hls"?"?transport=hls":"";
-    this.http.get<{endpoint?:string;mode:"hls"|"player"|"webrtc"}>(`/api/cameras/${camera.id}/stream${query}`).subscribe({
-      next:player=>this.cameraPlayers.update(current=>({...current,[camera.id]:{...player,safeEndpoint:player.mode==="player"?this.sanitizer.bypassSecurityTrustResourceUrl(player.endpoint!):undefined}}))
-    });
-  }
-  fallbackCamera(camera:RoomCamera){ this.cameraPlayers.update(current=>{const next={...current};delete next[camera.id];return next});this.openCamera(camera,"hls"); }
   loadRoomGame(){ this.http.get<Game[]>("/api/games").subscribe({next:games=>this.roomGameId.set(games.find(game=>game.room_id===this.roomId())?.id||null)}); }
   startSession(){
     if(this.sessionBusy()||this.activeSession()) return;
@@ -273,21 +207,6 @@ export class KrampusComponent implements OnDestroy {
       if(call.room_id!==this.roomId()) return;
       this.doorbellCalls.update(items=>[call,...items.filter(item=>item.id!==call.id)].slice(0,20));
       if(call.id!==this.lastDoorbellId){ this.lastDoorbellId=call.id; this.playDoorbellAlert(); }
-    });
-  }
-
-  loadHelpButton(){
-    this.http.get<HelpButtonConfig>(`/api/rooms/${this.roomId()}/help-button`).subscribe({
-      next:config=>{ this.helpCameras.set(config.cameras); this.helpCameraId.set(config.cameraId||""); },
-      error:error=>this.error.set(this.message(error,"Не удалось загрузить настройку кнопки помощи."))
-    });
-  }
-  saveHelpCamera(){
-    if(!this.helpCameraId()||this.savingHelpCamera()) return;
-    this.savingHelpCamera.set(true);
-    this.http.patch<{cameraName:string}>(`/api/rooms/${this.roomId()}/help-button`,{cameraId:this.helpCameraId()}).subscribe({
-      next:result=>{ this.savingHelpCamera.set(false); this.notice.set(`Кнопкой помощи выбрано устройство «${result.cameraName}».`); },
-      error:error=>{ this.savingHelpCamera.set(false); this.error.set(this.message(error,"Не удалось сохранить кнопку помощи.")); }
     });
   }
 
@@ -323,16 +242,9 @@ export class KrampusComponent implements OnDestroy {
     });
   }
   activeDoorbellCall(){ return this.doorbellCalls().find(call=>call.status==="RINGING")||null; }
-  openDoorbellVideo(call:DoorbellCall){
-    this.doorbellVideoLoading.set(true); this.doorbellVideoError.set(""); this.doorbellStream.set("");
-    this.http.get<{endpoint:string}>(`/api/cameras/${call.camera_id}/stream?transport=hls`).subscribe({
-      next:result=>{ this.doorbellVideoLoading.set(false); this.doorbellStream.set(result.endpoint); },
-      error:()=>{ this.doorbellVideoLoading.set(false); this.doorbellVideoError.set("Doorbell сейчас не отдаёт видео. Проверьте питание, Wi‑Fi и изображение в приложении Smart Life."); }
-    });
-  }
   acknowledgeDoorbell(call:DoorbellCall){
     this.http.patch(`/api/rooms/${this.roomId()}/doorbell-calls/${call.id}/acknowledge`,{}).subscribe({
-      next:()=>{ this.doorbellCalls.update(items=>items.map(item=>item.id===call.id?{...item,status:"ACKNOWLEDGED",acknowledged_at:new Date().toISOString()}:item)); this.doorbellStream.set(""); this.notice.set("Вызов Doorbell принят."); },
+      next:()=>{ this.doorbellCalls.update(items=>items.map(item=>item.id===call.id?{...item,status:"ACKNOWLEDGED",acknowledged_at:new Date().toISOString()}:item)); this.notice.set("Вызов Doorbell принят."); },
       error:error=>this.error.set(this.message(error,"Не удалось подтвердить вызов."))
     });
   }
@@ -440,10 +352,12 @@ export class KrampusComponent implements OnDestroy {
   }
   async startTalking(event:Event){
     event.preventDefault();
-    if(this.recording()||this.busy()||!this.roomId()) return;
+    if(this.talkPending||this.voiceSocket||this.recording()||this.busy()||!this.roomId()) return;
+    this.talkHeld=true;this.talkPending=true;
     try {
       this.voiceStatus.set("Подключение микрофона…");
       this.microphone=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+      if(!this.talkHeld){this.closeVoice();return;}
       const supported=["audio/webm;codecs=opus","audio/webm","audio/ogg;codecs=opus","audio/ogg"].find(type=>MediaRecorder.isTypeSupported(type));
       if(!supported) throw new Error("VOICE_FORMAT_UNSUPPORTED");
       const token=sessionStorage.getItem("access_token");
@@ -457,6 +371,7 @@ export class KrampusComponent implements OnDestroy {
           result?.success?resolve():reject(new Error(result?.error||"VOICE_START_FAILED"));
         });
       });
+      if(!this.talkHeld){this.closeVoice();return;}
       this.recorder=new MediaRecorder(this.microphone,{mimeType:supported,audioBitsPerSecond:64000});
       this.recorder.ondataavailable=event=>{
         if(event.data.size) void event.data.arrayBuffer().then(data=>this.voiceSocket?.emit("chunk",data));
@@ -469,9 +384,10 @@ export class KrampusComponent implements OnDestroy {
       this.closeVoice();
       const code=error instanceof Error?error.message:"";
       this.voiceStatus.set(code==="NotAllowedError"?"Нет разрешения на использование микрофона.":`Голосовая связь недоступна${code?` (${code})`:""}.`);
-    }
+    }finally{this.talkPending=false;}
   }
   stopTalking(){
+    this.talkHeld=false;
     if(!this.recording()) return;
     this.recording.set(false); this.voiceStatus.set("Завершение передачи…");
     if(this.recorder?.state!=="inactive") this.recorder?.stop(); else this.closeVoice();
@@ -510,5 +426,5 @@ export class KrampusComponent implements OnDestroy {
   sensorValue(value:unknown){const state=this.booleanState(value);return state===true?"Правильно":state===false?"Не сработал":String(value??"—"); }
   sensorLabel(key:string){ return key.replaceAll("_"," ").replace(/\b\w/g,char=>char.toUpperCase()); }
   logTime(line:LogLine){ const date=line.at?new Date(line.at):null; return date&&!Number.isNaN(date.getTime())?date.toLocaleTimeString("ru-RU",{hour12:false}):"—"; }
-  ngOnDestroy(){ this.stopAllPtz(); this.poll?.unsubscribe(); if(this.clockTimer)clearInterval(this.clockTimer); this.doorbellSocket?.disconnect(); this.closeVoice(); }
+  ngOnDestroy(){ this.talkHeld=false; this.poll?.unsubscribe(); if(this.clockTimer)clearInterval(this.clockTimer); this.doorbellSocket?.disconnect(); this.closeVoice(); }
 }
