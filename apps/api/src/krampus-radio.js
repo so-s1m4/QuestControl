@@ -1,6 +1,6 @@
 import voiceProfile from "./krampus-voice.json" with {type:"json"};
 import { access, readFile } from "node:fs/promises";
-import {tableItems,tableReading,tableReadingKey,tableAdvice} from "./krampus-table.js";
+import {tableItems,tableReading,tableReadingKey,tableAdvice,tableReport,reportedTableHint} from "./krampus-table.js";
 import {sensorValue,matchingRule,hintReading} from "./krampus-sensor-hints.js";
 import {observeKrampus} from "./krampus-progress.js";
 import {inferTopic,isFollowUp,nextObservationHint} from "./krampus-dialogue.js";
@@ -36,7 +36,6 @@ export function classify(text,book=[]){
 const {clarification}=voiceProfile;
 const normalize=text=>text.toLowerCase().replaceAll("ё","е").replaceAll("ß","ss").trim();
 const tokens=text=>normalize(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-const answerFillers=new Set("а у нас там на с это да в я вижу der die das es mit auf dem den ja sind an there the on with it has yes they are".split(" "));
 function personInjury(text){
   // An injury described on a player must not activate the bear-mouth clue.
   if(!/горл|глотк|rachen|hals|throat/iu.test(text))return false;
@@ -107,14 +106,19 @@ async function resolveTopic(text,book,previous){
     }
   }
   const words=tokens(focused);
-  if(previous?.asked&&words.length<=6){
-    const details=words.filter(w=>!answerFillers.has(w));
+  const inventory=tableReport(focused,previous?.puzzle);
+  const table=inventory&&book.cards.find(c=>c.id==="ritual-table");
+  if(table)return {card:table,inventory,reason:"Команда перечислила предметы на столе."};
+  if(previous?.asked&&!/[?]/u.test(focused)&&!words.some(w=>["не","нет","not","no","nicht","kein","keine","или","oder","or"].includes(w))){
     const choices=book.cards.flatMap(card=>(card.observations??[]).filter(row=>row.contextOnly&&row.ask&&
-      Object.values(row.ask).includes(previous.asked)&&details.length&&details.every(w=>row.replies?.some(clue=>w.startsWith(normalize(clue))))).map(row=>({card,row})));
+      Object.values(row.ask).includes(previous.asked)&&words.some(w=>row.replies?.some(clue=>w.startsWith(normalize(clue))))).map(row=>({card,row})));
     if(choices.length===1)return {...choices[0],reason:"Команда ответила на предыдущий уточняющий вопрос."};
   }
   const matches=questionTopic(focused,book.cards);
-  if(matches.length)return {card:selectTopic(matches,focused)};
+  if(matches.length){
+    const selected=selectTopic(matches,focused);
+    return {card:selected??(matches.length>1&&!words.some(w=>["или","oder","or"].includes(w))?matches.find(c=>c.id===previous?.puzzle):undefined)};
+  }
   const contextual=book.cards.filter(card=>observations(card,words).some(row=>row.contextOnly));
   if(contextual.length){
     const card=contextual.find(c=>c.id===(previous?.puzzle??book.puzzle));
@@ -150,18 +154,20 @@ const live=`FROM krampus_radio_draft d JOIN sessions s ON s.id=d.session_id AND 
  WHERE d.id=$1 AND s.status='RUNNING' AND d.expires>now()`;
 export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,io,verifyOperator,radioSecret=crypto.randomBytes(32)}){
   const sign=value=>crypto.createHmac("sha256",radioSecret).update(value).digest("hex");
-  function demoTurn(book,card,level,observation){
-    const data=[book.cards.indexOf(card),level,observation,Date.now()].join(".");
+  function demoTurn(book,card,level,observation,inventory=0){
+    const data=[book.cards.indexOf(card),level,observation,Date.now(),inventory].join(".");
     return data+"."+sign(["demo",book.game_id,book.revision,data].join("/"));
   }
   function previousDemoTurn(book,token){
     if(!token)return null;
-    const [index,level,observation,at,signature]=token.split(".");
-    const data=[index,level,observation,at].join(".");
+    const parts=token.split(".");
+    const signature=parts.pop();
+    const data=parts.join(".");
+    const [index,level,observation,at,inventory]=parts;
     if(signature!==sign(["demo",book.game_id,book.revision,data].join("/"))||Date.now()-Number(at)>300000)return null;
     const card=book.cards[Number(index)];
     if(card&&level==="-1")return {asked:card.observations?.[Number(observation)]?.ask?.ru};
-    return card?{puzzle:card.id,level:Number(level),observation:Number(observation)}:null;
+    return card?{puzzle:card.id,level:Number(level),observation:Number(observation),inventory:Number(inventory)||0}:null;
   }
   const one=async(sql,args)=>(await db.query(sql,args)).rows[0];
   const wrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){
@@ -372,18 +378,19 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const kind=classify(text,book.cards);
       if(kind==="fault" || (kind==="help"&&!ordinaryHelp(text,book.cards)))
         return res.json({text,language,kind,answer:null});
-      if(!language || !text.trim() || unclear)return res.json({text,language,kind:"unclear",answer:null});
+      if(!language || !text.trim() || unclear)return res.json({text,language,kind:"unclear",answer:null,context:previousDemoTurn(book,previous)?previous:null});
       const prior=previousDemoTurn(book,previous);
-      const {card,followUp,prompt,anchor,row}=await resolveTopic(text,book,prior);
+      const {card,followUp,prompt,anchor,row,inventory}=await resolveTopic(text,book,prior);
       const same=card&&prior?.puzzle===card.id;
       const reports=card?reportedObservations(card,text):[];
       if(card&&row)reports.unshift(row);
-      const level=Math.max(same?Math.min(2,prior.level+1):0,observedLevel(reports));
+      const level=Math.max(same?Math.min(2,prior.level+(followUp?1:0)):0,observedLevel(reports));
+      const mentioned=(same?prior.inventory:0)|(inventory??0);
       const report=reports.find(row=>row.next);
       const observation=report?card.observations.indexOf(report):same?prior.observation:-1;
       let answer=prompt?.[language]??clarification[language];
       if(report)answer=report.next[language]??answer;
-      else if(card?.id==="ritual-table")answer=tableAdvice(null,card,book.cards,language).answer;
+      else if(card?.id==="ritual-table")answer=mentioned?reportedTableHint(mentioned,language,card,level):tableAdvice(null,card,book.cards,language).answer;
       else if(card&&!(followUp&&prior?.level===2)){
         answer=observation>=0?nextObservationHint(card,observation,language,level,answer):card.levels[language]?.[level]??answer;
       }
@@ -391,7 +398,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const audio=await generatedClip(answer,language,book.voice).then(bytes=>"data:audio/mpeg;base64,"+bytes.toString("base64")).catch(()=>null);
       const hint=card&&answer!==clarification[language];
       res.json({text,language,audio,kind:hint?"hint":"clarification",answer,
-        context:hint?demoTurn(book,card,report?0:level,observation):anchor&&row?demoTurn(book,anchor,-1,anchor.observations.indexOf(row)):null});
+        context:hint?demoTurn(book,card,report?0:level,observation,mentioned):anchor&&row?demoTurn(book,anchor,-1,anchor.observations.indexOf(row)):prior?previous:null});
     }finally{demoBusy=false;}
   }));
   app.post("/krampus-radio/question",wrap(async(req,res)=>{
@@ -438,13 +445,13 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     const kind=classify(v.question,c.cards);
     if(kind==="fault" || (kind==="help"&&!ordinaryHelp(v.question,c.cards)))fail("Нужно вмешательство оператора");
     let card;
-    let reading,reason,previous,followUp,prompt,row;
+    let reading,reason,previous,followUp,prompt,row,inventory;
     if(v.questionKey){
       if(c.question?.key!==v.questionKey)fail("Вопрос команды изменился");
       if(["en","ru","de"].includes(c.question.language))c.language=c.question.language;
       previous=await one(`SELECT puzzle,level,dialogue_observation,table_reading,CASE WHEN puzzle IS NULL THEN answer END AS asked FROM krampus_radio_draft WHERE session_id=$1 AND epoch=$2 AND revision=$3
         AND started_at>now()-interval '5 minutes' ORDER BY started_at DESC LIMIT 1`,[c.id,c.epoch,c.revision]);
-      ({card,followUp,reason,prompt,row}=await resolveTopic(v.question,c,previous));
+      ({card,followUp,reason,prompt,row,inventory}=await resolveTopic(v.question,c,previous));
       if(!card&&followUp&&!previous&&c.puzzle){
         card=c.cards.find(x=>x.id===c.puzzle);
         reason=c.automatic?"Использован текущий этап игры.":"Использован этап, выбранный оператором.";
@@ -474,6 +481,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
         card=advice.card;
         if(bits&&card.placementHint)fixedAnswer=card.placementHint[c.language];
       }
+      else if(!bits&&inventory)fixedAnswer=reportedTableHint(inventory,c.language,card,0);
       else if(bits||card.id==="ritual-table"&&!row?.next&&!reportedObservations(card,v.question).some(row=>row.next))fixedAnswer=advice.answer;
     }
     const index=matchingRule(card,sample);

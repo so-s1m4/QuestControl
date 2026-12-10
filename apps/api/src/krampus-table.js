@@ -1,11 +1,36 @@
 // The Arduino publishes the five reed switches in this order. LOW means occupied.
 export const tableItems=[
-  {card:"crystal",ru:"кристалл",de:"Kristall"},
-  {card:"book",ru:"книга",de:"Buch"},
-  {card:"cup",ru:"кубок",de:"Kelch"},
-  {card:"knife",ru:"нож",de:"Messer"},
-  {card:"ankh",ru:"анкх",de:"Ankh"}
+  {card:"crystal",ru:"кристалл",de:"Kristall",en:"crystal",words:/^(?:кристалл?(?:а|у|ом|ы)?|crystals?|kristall(?:e|en)?)$/u},
+  {card:"book",ru:"книга",de:"Buch",en:"book",words:/^(?:книг(?:а|и|у|е|ой)|books?|buch|bücher)$/u},
+  {card:"cup",ru:"кубок",de:"Kelch",en:"goblet",words:/^(?:куб(?:ок|к[аиуе])|чаш[ауи]|goblets?|cups?|chalices?|kelch(?:e|en)?|pokal)$/u},
+  {card:"knife",ru:"нож",de:"Messer",en:"knife",words:/^(?:нож(?:и|а|ом)?|knife|knives|messer)$/u},
+  {card:"ankh",ru:"анкх",de:"Ankh",en:"ankh",words:/^(?:анкх(?:а|ом)?|крест(?:ик|а)?|ankh|cross|kreuz)$/u}
 ];
+
+// Only a list or affirmative inventory statement supplies evidence. A question
+// about a missing prop must still go through ordinary puzzle resolution.
+const inventoryWords=new Set(("а и ещё еще также вот там здесь уже пока только точно кажется мы я у нас меня на столе стол лежит лежат стоят стоит есть вижу видим нашли поставили положили " +
+  "and also another one a an the there here on table ritual we i can see have found put placed already now only is are " +
+  "und auch noch ein eine einen einem das der die den dem auf am tisch ritualtisch liegt liegen steht stehen haben wir ich sehe sehen hier schon nur gefunden").split(" "));
+
+export function tableReport(text,previousPuzzle){
+  const words=text.toLowerCase().match(/[\p{L}]+/gu)??[];
+  if(text.includes("?")||!(previousPuzzle==="ritual-table"||words.some(w=>["столе","table","tisch","ritualtisch"].includes(w))))return 0;
+  let mask=0;
+  for(const word of words){
+    const index=tableItems.findIndex(item=>item.words.test(word));
+    if(index>=0)mask|=1<<index;
+    else if(!inventoryWords.has(word))return 0;
+  }
+  return mask;
+}
+
+export function reportedTableHint(mask,language,card,level){
+  const items=tableItems.filter((_,i)=>mask&(1<<i)).map(item=>
+    item.card==="ankh"?{ru:"крест",de:"Kreuz",en:"cross"}[language]:item[language]).join(", ");
+  const lead={ru:"Вы назвали",de:"Ihr habt diese Gegenstände genannt",en:"You mentioned"}[language];
+  return lead+": "+items+". "+(card.levels[language]?.[level]??card.levels[language]?.[0]??"");
+}
 
 // Bind an approval to both the raw reading and the assignment of items to slots.
 export function tableReadingKey(bits){

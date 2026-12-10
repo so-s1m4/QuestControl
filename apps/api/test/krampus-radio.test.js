@@ -34,7 +34,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/071-krampus-puzzle-scenes.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/072-krampus-observed-light.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
-  const app=express();app.use(express.json({limit:"4mb"}));
+  const app=express();app.set("trust proxy","loopback");app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
   const origin="http://127.0.0.1:"+server.address().port;
   const sockets=new Server(server);const deliveries=[];let online=true;let tableValues;let staleSensors=false;let sampleTime;
@@ -58,8 +58,8 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     attachRadio(sock,{AGENT_TOKEN:"test",AGENT_ID:"test-agent",ROOM_ID:room,VPS_URL:origin,AUDIO_PLAYER:"ffplay"},()=>false);
   }
   const base="/rooms/"+room+"/krampus-radio";
-  async function call(path,body,expected=200){
-    const res=await fetch(origin+"/api"+path,{method:body?"POST":"GET",headers:{"Content-Type":"application/json"},body:body&&JSON.stringify(body)});
+  async function call(path,body,expected=200,headers={}){
+    const res=await fetch(origin+"/api"+path,{method:body?"POST":"GET",headers:{"Content-Type":"application/json",...headers},body:body&&JSON.stringify(body)});
     const result=await res.json();assert.equal(res.status,expected,JSON.stringify(result));return result;
   }
   await t.test("the German demo serves the chosen take byte for byte",async()=>{
@@ -100,6 +100,25 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       assert.equal((await demo()).answer,null);
       transcript={text:"остановите игру",unclear:false};
       assert.equal((await demo()).kind,"help");
+      const turn=(text,language,previous)=>{
+        transcript={text,language,unclear:false};
+        return call("/krampus-radio/demo/question",{data:"YQ==",previous},200,{"X-Forwarded-For":"192.0.2.3"});
+      };
+      const table=await turn("Чего не хватает на столе?","ru");
+      assert.match(table.answer,/Какие предметы/);
+      const list=await turn("У нас там уже лежат книга, кристалл и кубок","ru",table.context);
+      assert.match(list.answer,/кристалл, книга, кубок/);
+      assert.doesNotMatch(list.answer,/кот[её]л|анкх|нож/);
+      const extra=await turn("Und noch ein Messer","de",list.context);
+      assert.match(extra.answer,/Kristall, Buch, Kelch, Messer/);
+      transcript={text:"",language:"de",unclear:true};
+      const noise=await call("/krampus-radio/demo/question",{data:"YQ==",previous:extra.context},200,{"X-Forwarded-For":"192.0.2.3"});
+      assert.equal(noise.answer,null);
+      const followTable=await turn("What now?","en",noise.context);
+      assert.match(followTable.answer,/crystal, book, goblet, knife/);
+      assert.doesNotMatch(followTable.answer,/ankh/i);
+      const changed=await turn("Was machen wir mit der Maske?","de",followTable.context);
+      assert.match(changed.answer,/Masken/);
       assert.deepEqual(deliveries,[]);
       assert.equal((await pg.query("SELECT * FROM krampus_radio_state")).rows.length,0);
     }finally{
@@ -258,6 +277,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     await pg.query("UPDATE krampus_radio_draft SET started_at=now() WHERE id=$1",[pending.id]);
     assert.equal((await ask("Mit Buchstaben")).topicId,"knife");
     assert.equal((await ask("С цифрами")).topicId,"cup");
+    assert.equal((await ask("Мы присмотрелись и теперь хорошо видно, что там именно цифры")).topicId,"cup");
     assert.equal((await ask("А как двигать руны?")).topicId,"tiles");
     await pg.query("DELETE FROM krampus_radio_draft WHERE id=$1",[pending.id]);
   });
