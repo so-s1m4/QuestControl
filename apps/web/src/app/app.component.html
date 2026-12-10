@@ -1,0 +1,196 @@
+@if (showLogout()) {
+  @if (isCameraViewer()) {
+    <div class="camera-account-actions">
+      <button type="button" class="shell-action" (click)="logout()">Выйти</button>
+    </div>
+  } @else {
+    @if (locationScope.locations().length) {
+      <div class="shell-location">
+        <label class="location-control">
+          <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'pin' }" />
+          <select aria-label="Рабочая локация" [ngModel]="locationScope.locationId()" (ngModelChange)="locationScope.select($event)">
+            <option value="">Все локации</option>
+            @for (location of locationScope.locations(); track location.id) {
+              <option [value]="location.id">{{ location.name }}</option>
+            }
+          </select>
+          <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'down' }" />
+        </label>
+      </div>
+    }
+
+    <nav class="shell-rail" aria-label="Основная навигация">
+      <div class="rail-block">
+        <a class="rail-control" routerLink="/" routerLinkActive="current" [routerLinkActiveOptions]="exactRoute"
+          ariaCurrentWhenActive="page" aria-label="Домой" title="Домой">
+          <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'home' }" />
+        </a>
+      </div>
+      <div class="rail-block">
+        @for (link of workLinks(); track link.path) {
+          <a class="rail-control" [routerLink]="link.path" routerLinkActive="current" ariaCurrentWhenActive="page"
+            [attr.aria-label]="link.label" [title]="link.label">
+            <ng-container *ngTemplateOutlet="glyph; context: { $implicit: link.icon }" />
+          </a>
+        }
+      </div>
+      <div class="rail-block">
+        <a class="rail-control" routerLink="/rooms" [class.current]="roomsActive()"
+          [attr.aria-current]="roomsActive() ? 'location' : null" aria-label="Комнаты" title="Комнаты">
+          <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'door' }" />
+        </a>
+        @if (isAdmin()) {
+          <a class="rail-control" routerLink="/sessions" routerLinkActive="current"
+            ariaCurrentWhenActive="page" aria-label="Сессии" title="Сессии">
+            <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'play' }" />
+          </a>
+        }
+      </div>
+      <div class="rail-block">
+        <button type="button" class="rail-control" [class.current]="adminActive()" aria-label="Администрация"
+          title="Администрация" popovertarget="shell-admin">
+          <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'gear' }" />
+        </button>
+      </div>
+      <div class="rail-block">
+        <button type="button" class="rail-control" (click)="toggleTheme()"
+          [attr.aria-label]="darkMode() ? 'Светлая тема' : 'Тёмная тема'"
+          [title]="darkMode() ? 'Светлая тема' : 'Тёмная тема'">
+          <ng-container *ngTemplateOutlet="glyph; context: { $implicit: darkMode() ? 'sun' : 'moon' }" />
+        </button>
+        <button type="button" class="rail-control" aria-label="Профиль" title="Профиль" popovertarget="shell-profile">
+          <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'person' }" />
+        </button>
+      </div>
+    </nav>
+
+    <nav class="shell-popover admin-popover" id="shell-admin" popover="auto"
+      aria-label="Администрация" (toggle)="trackDesktopMenu($event)">
+      @if (isAdmin()) {
+        <div class="shell-group"><ng-container *ngTemplateOutlet="sectionLinks; context: { $implicit: teamLinks }" /></div>
+      }
+      <div class="shell-group"><ng-container *ngTemplateOutlet="sectionLinks; context: { $implicit: siteLinks() }" /></div>
+      <div class="shell-group"><ng-container *ngTemplateOutlet="sectionLinks; context: { $implicit: recordsLinks() }" /></div>
+    </nav>
+    <div class="shell-popover profile-popover" id="shell-profile" popover="auto"
+      role="group" aria-label="Профиль" (toggle)="trackDesktopMenu($event)">
+      <div class="shell-group"><ng-container *ngTemplateOutlet="profileActions" /></div>
+    </div>
+
+    <nav class="shell-dock" [class.menu-open]="moreOpen()" aria-label="Основная навигация">
+      <a routerLink="/" routerLinkActive="current" [routerLinkActiveOptions]="exactRoute" ariaCurrentWhenActive="page">
+        <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'home' }" />
+        <span>Домой</span>
+      </a>
+      @for (link of workLinks(); track link.path) {
+        <a [routerLink]="link.path" routerLinkActive="current" ariaCurrentWhenActive="page">
+          <ng-container *ngTemplateOutlet="glyph; context: { $implicit: link.icon }" />
+          <span>{{ link.label }}</span>
+        </a>
+      }
+      <button type="button" class="shell-action" [class.current]="moreActive() || moreOpen()" aria-haspopup="dialog"
+        aria-controls="shell-more" [attr.aria-expanded]="moreOpen()" (click)="openMore()">
+        <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'more' }" />
+        <span>Прочее</span>
+      </button>
+    </nav>
+
+    <dialog #moreDialog class="shell-sheet" id="shell-more" aria-labelledby="shell-more-title"
+      (click)="$event.target === moreDialog && closeMore()" (close)="moreOpen.set(false); resetSheetDrag()">
+      <div class="sheet-inner">
+        <div class="sheet-grab" aria-hidden="true" (pointerdown)="startSheetDrag($event)"
+          (pointermove)="moveSheetDrag($event)" (pointerup)="finishSheetDrag()" (pointercancel)="resetSheetDrag()">
+          <span></span>
+        </div>
+        <header class="sheet-heading">
+          <h2 id="shell-more-title">Прочее</h2>
+          <button type="button" class="shell-action" aria-label="Закрыть" (click)="closeMore()" autofocus>
+            <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'close' }" />
+          </button>
+        </header>
+        <div class="sheet-groups">
+          <div class="shell-group">
+            <a class="shell-row" routerLink="/rooms" routerLinkActive="current" ariaCurrentWhenActive="page" (click)="closeMore()">
+              <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'door' }" />Комнаты
+              <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'right' }" />
+            </a>
+            @if (isAdmin()) {
+              <a class="shell-row" routerLink="/sessions" routerLinkActive="current" ariaCurrentWhenActive="page" (click)="closeMore()">
+                <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'play' }" />Сессии
+                <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'right' }" />
+              </a>
+            }
+          </div>
+          <div class="shell-group"><ng-container *ngTemplateOutlet="sectionLinks; context: { $implicit: recordsLinks(), mobile: true }" /></div>
+          <div class="shell-group"><ng-container *ngTemplateOutlet="sectionLinks; context: { $implicit: mobileSiteLinks(), mobile: true }" /></div>
+          <div class="shell-group">
+            <button type="button" class="shell-row" [attr.aria-expanded]="mobileProfileOpen()" aria-controls="mobile-profile"
+              (click)="mobileProfileOpen.update(open => !open)">
+              <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'person' }" />Профиль
+              <ng-container *ngTemplateOutlet="glyph; context: { $implicit: mobileProfileOpen() ? 'down' : 'right' }" />
+            </button>
+            <div id="mobile-profile" [hidden]="!mobileProfileOpen()">
+              <ng-container *ngTemplateOutlet="profileActions" />
+            </div>
+          </div>
+          <div class="sheet-options">
+            <button type="button" class="shell-action" (click)="toggleTheme()">{{ darkMode() ? 'Светлая тема' : 'Тёмная тема' }}</button>
+            @if (!isStandalone()) {
+              <button type="button" class="shell-action" (click)="installApp()">Установить приложение</button>
+            }
+          </div>
+        </div>
+      </div>
+    </dialog>
+  }
+}
+<router-outlet />
+
+<ng-template #sectionLinks let-links let-mobile="mobile">
+  @for (link of links; track link.path) {
+    <a class="shell-row" [routerLink]="link.path" routerLinkActive="current" ariaCurrentWhenActive="page"
+      (click)="mobile ? closeMore() : closeDesktopMenu()">
+      <ng-container *ngTemplateOutlet="glyph; context: { $implicit: link.icon }" />
+      {{ link.label }}
+      @if (mobile) { <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'right' }" /> }
+    </a>
+  }
+</ng-template>
+
+<ng-template #profileActions>
+  <button type="button" class="shell-row" (click)="changePassword()">
+    <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'key' }" />Сменить пароль
+  </button>
+  <button type="button" class="shell-row sign-out" (click)="logout()">
+    <ng-container *ngTemplateOutlet="glyph; context: { $implicit: 'exit' }" />Выйти
+  </button>
+</ng-template>
+
+<ng-template #glyph let-icon>
+  <svg class="shell-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+    @switch (icon) {
+      @case ("home") { <path d="m3 11 9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" /> }
+      @case ("calendar") { <rect x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v4m10-4v4M3 10h18m-13 5h.01m4 0h.01m4 0h.01" /> }
+      @case ("clock") { <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /> }
+      @case ("door") { <path d="M6 21V4h12v17M3 21h18m-7-8h.01" /> }
+      @case ("gear") { <path d="m10 3-.8 2.3-2 .9L5 5.4 3.4 8.2l1.5 1.8v2.3l-1.5 1.8L5 17l2.2-.8 2 1L10 20h4l.8-2.8 2-1 2.2.8 1.6-2.9-1.5-1.8V10l1.5-1.8L19 5.4l-2.2.8-2-.9L14 3z" /><circle cx="12" cy="11.5" r="3" /> }
+      @case ("person") { <circle cx="12" cy="8" r="3.5" /><path d="M5 21v-1a7 7 0 0 1 14 0v1" /> }
+      @case ("sun") { <circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /> }
+      @case ("moon") { <path d="M21 13.2A9 9 0 1 1 10.8 3 7 7 0 0 0 21 13.2z" /> }
+      @case ("team") { <circle cx="9" cy="8" r="3" /><path d="M3 20v-1a6 6 0 0 1 12 0v1m1-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 5" /> }
+      @case ("pin") { <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0z" /><circle cx="12" cy="10" r="2.5" /> }
+      @case ("link") { <path d="m10 14 4-4m-5 6-2 2a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m4-1 2-2a3.5 3.5 0 0 1 5 5l-4 4a3.5 3.5 0 0 1-5 0" /> }
+      @case ("file") { <path d="M6 3h8l4 4v14H6zm8 0v5h4M9 13h6m-6 4h6" /> }
+      @case ("check") { <rect x="5" y="5" width="14" height="16" rx="2" /><path d="M9 5V3h6v2m-6 8 2 2 4-4" /> }
+      @case ("box") { <path d="m3 8 9-5 9 5v8l-9 5-9-5zm0 0 9 5 9-5m-9 5v8" /> }
+      @case ("play") { <circle cx="12" cy="12" r="9" /><path d="m10 8 6 4-6 4z" /> }
+      @case ("key") { <circle cx="8" cy="10" r="4" /><path d="m11 13 8 8 3-3-3-3-2 2-2-2 2-2-3-3" /> }
+      @case ("exit") { <path d="M11 4H4v16h7m-2-8h12m-4-4 4 4-4 4" /> }
+      @case ("down") { <path d="m6 9 6 6 6-6" /> }
+      @case ("right") { <path d="m9 6 6 6-6 6" /> }
+      @case ("close") { <path d="m6 6 12 12M18 6 6 18" /> }
+      @case ("more") { <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /> }
+    }
+  </svg>
+</ng-template>

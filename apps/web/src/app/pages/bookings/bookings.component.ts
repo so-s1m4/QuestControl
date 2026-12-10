@@ -1,4 +1,4 @@
-import { Component, computed, DestroyRef, effect, inject, signal, untracked } from "@angular/core";
+import { Component, computed, DestroyRef, effect, ElementRef, inject, signal, untracked, viewChild } from "@angular/core";
 import { DatePipe, DecimalPipe, NgTemplateOutlet } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
@@ -103,7 +103,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
   selector: "app-bookings",
   standalone: true,
   imports: [FormsModule, RouterLink, DatePipe, DecimalPipe, NgTemplateOutlet],
-  template: ` <main>
+  template: ` <main [class.calendar-mode]="showCalendar()">
     <aside>
       <h1>Q <span>QUESTCONTROL</span></h1>
       <nav>
@@ -116,13 +116,13 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         ><a routerLink="/users">Пользователи</a>
       </nav>
     </aside>
-    <section>
-      @if (bookingFeeds().length) {
+    <section #bookingContent>
+      @let localBookings = bookingsForView();
+      @if (bookingFeeds().length && viewMode() === "list") {
         <div class="mobile-booking-controls">
           <label>Дата<input type="date" [(ngModel)]="externalDate" (ngModelChange)="loadExternal()" /></label>
+          <button type="button" class="back-calendar" (click)="openCalendar()">Календарь</button>
         </div>
-      }
-      @if (bookingFeeds().length && viewMode() === "list") {
         <div class="external-toolbar">
           <label>Дата<input
             type="date"
@@ -131,102 +131,103 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           /></label>
         </div>
       }
-      @if (externalError()) {
-        <p class="error">{{ externalError() }}</p>
-      }
-      @if (catalogError()) {
-        <p class="error">{{ catalogError() }}</p>
-      }
-      @if (noBookingFeeds()) {
-        <p class="muted" role="status">{{ allLocations() ? 'Для доступных локаций нет источников бронирований.' : 'Для выбранной локации нет доступного источника бронирований.' }}</p>
-      } @else if (!bookingFeeds().length && externalLoading()) {
-        <p class="muted" role="status">Загружаем бронирования…</p>
-      }
-      @if (bookingFeeds().length && viewMode() === "calendar") {
-        @for (message of calendarErrors(); track $index) {
-          <p class="error">{{ message }}</p>
-        }
-        <div class="calendar-card">
-          <div class="calendar-head">
-            <button
-              class="month-arrow"
-              aria-label="Предыдущий месяц"
-              (click)="changeMonth(-1)"
-            >
-              ‹
-            </button>
-            <div>
-              <h3>{{ monthTitle() }}</h3>
-              <span
-                >{{ monthBookingCount() }}
-                {{ bookingWord(monthBookingCount()) }}</span
-              >
-            </div>
-            <button class="today-button" (click)="goToday()">Сегодня</button
-            ><button
-              class="month-arrow"
-              aria-label="Следующий месяц"
-              (click)="changeMonth(1)"
-            >
-              ›
-            </button>
-          </div>
-          <div class="weekdays">
-            @for (day of weekDays; track day) {
-              <span>{{ day }}</span>
+      <div [class.calendar-viewport]="showCalendar()">
+        @if (externalError() || catalogError() || (showCalendar() && calendarErrors().length)) {
+          <div [class.calendar-notices]="showCalendar()" role="status">
+            @if (externalError()) { <p class="error">{{ externalError() }}</p> }
+            @if (catalogError()) { <p class="error">{{ catalogError() }}</p> }
+            @if (showCalendar()) {
+              @for (message of calendarErrors(); track $index) { <p class="error">{{ message }}</p> }
             }
           </div>
-          @if (calendarLoading()) {
-            <div class="calendar-loading">Загружаем бронирования за месяц…</div>
-          }
-          <div class="calendar-grid" [class.loading]="calendarLoading()">
-            @for (day of calendarDays(); track day.key) {
+        }
+        @if (noBookingFeeds()) {
+          <p class="muted" role="status">{{ allLocations() ? 'Для доступных локаций нет источников бронирований.' : 'Для выбранной локации нет доступного источника бронирований.' }}</p>
+        } @else if (!bookingFeeds().length && externalLoading()) {
+          <p class="muted" role="status">Загружаем бронирования…</p>
+        }
+        @if (showCalendar()) {
+          <div class="calendar-card">
+            <div class="calendar-head">
               <button
-                class="calendar-day"
-                [class.outside]="!day.currentMonth"
-                [class.today]="day.isToday"
-                [class.selected]="day.key === externalDate"
-                (click)="selectCalendarDay(day.key)"
+                class="month-arrow"
+                aria-label="Предыдущий месяц"
+                (click)="changeMonth(-1)"
               >
-                <span class="day-number">{{ day.date.getDate() }}</span>
-                @if (day.bookings.length) {
-                  <span class="day-count"
-                    >{{ day.bookings.length }}
-                    {{ bookingWord(day.bookings.length) }}</span
-                  ><span class="day-bookings">
-                    @for (
-                      booking of day.bookings.slice(0, 3);
-                      track booking.rowKey
-                    ) {
-                      <span class="mini-booking"
-                        ><b>{{ booking.startsAt || "Без времени" }}</b>
-                        {{ booking.customerName }}
-                        @if (allLocations()) { <small class="booking-location">{{ booking.locationName }}</small> }
-                        @if (booking.incomplete) { <small>Неполные данные</small> }
-                      </span
-                      >
-                    }
-                    @if (day.bookings.length > 3) {
-                      <small>+ ещё {{ day.bookings.length - 3 }}</small>
-                    }
-                  </span>
-                }
+                ‹
               </button>
+              <div>
+                <h3>{{ monthTitle() }}</h3>
+                <span
+                  >{{ monthBookingCount() }}
+                  {{ bookingWord(monthBookingCount()) }}</span
+                >
+              </div>
+              <button type="button" class="today-button" (click)="goToday()">Сегодня</button>
+              <button type="button" class="back-calendar mobile-list-button" (click)="setViewMode('list')">Список</button>
+              <button
+                class="month-arrow"
+                aria-label="Следующий месяц"
+                (click)="changeMonth(1)"
+              >
+                ›
+              </button>
+            </div>
+            <div class="weekdays">
+              @for (day of weekDays; track day) {
+                <span>{{ day }}</span>
+              }
+            </div>
+            @if (calendarLoading()) {
+              <div class="calendar-loading">Загружаем бронирования за месяц…</div>
             }
-          </div>
-        </div>
-        @if (undatedCalendarBookings().length) {
-          <h4 class="booking-group-title">Без даты</h4>
-          <div class="schedule external">
-            @for (booking of undatedCalendarBookings(); track booking.rowKey) {
-              <ng-container *ngTemplateOutlet="externalBookingCard; context: { $implicit: booking }"></ng-container>
-            }
+            <div class="calendar-grid" [class.loading]="calendarLoading()">
+              @for (day of calendarDays(); track day.key) {
+                <button
+                  class="calendar-day"
+                  [class.outside]="!day.currentMonth"
+                  [class.today]="day.isToday"
+                  [class.selected]="day.key === externalDate"
+                  [attr.aria-label]="(day.date | date: 'dd.MM.yyyy') + ', ' + day.bookings.length + ' ' + bookingWord(day.bookings.length)"
+                  (click)="selectCalendarDay(day.key)"
+                >
+                  <span class="day-summary">
+                    <span class="day-number">{{ day.date.getDate() }}</span>
+                    @if (day.bookings.length) { <span class="day-count">{{ day.bookings.length }}</span> }
+                  </span>
+                  @if (day.bookings.length) {
+                    <span class="day-bookings">
+                      @for (
+                        booking of day.bookings.slice(0, 3);
+                        track booking.rowKey
+                      ) {
+                        <span class="mini-booking"
+                          ><b>{{ booking.startsAt || "Без времени" }}</b>
+                          {{ booking.customerName }}
+                          @if (allLocations()) { <small class="booking-location">{{ booking.locationName }}</small> }
+                          @if (booking.incomplete) { <small>Неполные данные</small> }
+                        </span
+                        >
+                      }
+                    </span>
+                  }
+                </button>
+              }
+            </div>
           </div>
         }
+      </div>
+      @if (showCalendar() && undatedCalendarBookings().length) {
+        <h4 class="booking-group-title">Без даты</h4>
+        <div class="schedule external">
+          @for (booking of undatedCalendarBookings(); track booking.rowKey) {
+            <ng-container *ngTemplateOutlet="externalBookingCard; context: { $implicit: booking }"></ng-container>
+          }
+        </div>
       }
       @if (bookingFeeds().length && viewMode() === "list") {
         <div class="day-page-head">
-          <button class="back-calendar" (click)="viewMode.set('calendar')">
+          <button type="button" class="back-calendar" (click)="openCalendar()">
             ← К календарю
           </button>
           <div>
@@ -254,7 +255,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
             </div>
           }
         }
-        @if (!externalBookings().length && !externalLoading() && !externalLoadErrors().length && !catalogError() && !externalError()) {
+        @if (!externalBookings().length && !localBookings.length && !externalLoading() && !externalLoadErrors().length && !catalogError() && !externalError()) {
           <div class="schedule external">
             <div class="empty">
               <b>На эту дату бронирований нет</b>
@@ -441,55 +442,57 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       @if (error()) {
         <p class="error">{{ error() }}</p>
       }
-      <div class="schedule">
-        @for (b of bookings(); track b.id) {
-          <article>
-            <div class="date">
-              <b>{{ b.starts_at | date: "HH:mm" }}</b
-              ><span>{{ b.starts_at | date: "dd MMM" }}</span>
-            </div>
-            <div class="booking-main">
-              @if (allLocations()) { <small class="booking-location">{{ locationNames().get(b.location_id) || 'Неизвестная локация' }}</small> }
-              <strong>{{ b.customer_name }}</strong
-              ><span
-                >{{ b.room_name }} · {{ b.players }} игроков ·
-                {{ b.amount_cents / 100 }} {{ b.currency }}</span
-              >
-            </div>
-            <span class="pill">{{ b.payment_status }}</span>
-            <button class="confirmation" [class.confirmed]="b.confirmed" [disabled]="confirmingId() === b.id" (click)="toggleConfirmation(b)">{{ b.confirmed ? "Подтверждено" : "Не подтверждено" }}</button>
-            @if (b.session_id) {
-              <div class="session-actions">
-                <span class="pill live">{{ b.session_status }}</span>
-                @if (b.session_status === "RUNNING") {
-                  <button class="ghost" (click)="session(b, 'PAUSE')">
-                    Пауза
-                  </button>
-                }
-                @if (b.session_status === "PAUSED") {
-                  <button class="ghost" (click)="session(b, 'RESUME')">
-                    Продолжить
-                  </button>
-                }
-                @if (b.session_status !== "FINISHED") {
-                  <button class="danger" (click)="session(b, 'FINISH')">
-                    Завершить
-                  </button>
-                }
+      @if (localBookings.length) {
+        <div class="schedule">
+          @for (b of localBookings; track b.id) {
+            <article>
+              <div class="date">
+                <b>{{ b.starts_at | date: "HH:mm" }}</b
+                ><span>{{ b.starts_at | date: "dd MMM" }}</span>
               </div>
-            } @else {
-              <button
-                class="start-icon"
-                (click)="start(b)"
-                aria-label="Начать игру"
-                title="Начать игру"
-              >
-                ▶
-              </button>
-            }
-          </article>
-        }
-      </div>
+              <div class="booking-main">
+                @if (allLocations()) { <small class="booking-location">{{ locationNames().get(b.location_id) || 'Неизвестная локация' }}</small> }
+                <strong>{{ b.customer_name }}</strong
+                ><span
+                  >{{ b.room_name }} · {{ b.players }} игроков ·
+                  {{ b.amount_cents / 100 }} {{ b.currency }}</span
+                >
+              </div>
+              <span class="pill">{{ b.payment_status }}</span>
+              <button class="confirmation" [class.confirmed]="b.confirmed" [disabled]="confirmingId() === b.id" (click)="toggleConfirmation(b)">{{ b.confirmed ? "Подтверждено" : "Не подтверждено" }}</button>
+              @if (b.session_id) {
+                <div class="session-actions">
+                  <span class="pill live">{{ b.session_status }}</span>
+                  @if (b.session_status === "RUNNING") {
+                    <button class="ghost" (click)="session(b, 'PAUSE')">
+                      Пауза
+                    </button>
+                  }
+                  @if (b.session_status === "PAUSED") {
+                    <button class="ghost" (click)="session(b, 'RESUME')">
+                      Продолжить
+                    </button>
+                  }
+                  @if (b.session_status !== "FINISHED") {
+                    <button class="danger" (click)="session(b, 'FINISH')">
+                      Завершить
+                    </button>
+                  }
+                </div>
+              } @else {
+                <button
+                  class="start-icon"
+                  (click)="start(b)"
+                  aria-label="Начать игру"
+                  title="Начать игру"
+                >
+                  ▶
+                </button>
+              }
+            </article>
+          }
+        </div>
+      }
     </section>
   </main>
   @if (qrBooking(); as booking) {
@@ -530,7 +533,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
   `,
   styles: [
     `
-      .mobile-booking-controls { display: none; }
+      .mobile-booking-controls, .mobile-list-button { display: none; }
       .external-toolbar {
         display: flex;
         justify-content: flex-end;
@@ -614,9 +617,13 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         opacity: 0.35;
       }
       .calendar-day {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
         min-width: 0;
-        min-height: 132px;
-        padding: 10px;
+        min-height: 0;
+        overflow: hidden;
+        padding: 6px;
         border-right: 1px solid var(--line);
         border-bottom: 1px solid var(--line);
         border-radius: 0;
@@ -643,7 +650,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         place-items: center;
         width: 25px;
         height: 25px;
-        margin: -3px -3px 4px auto;
         border-radius: 50%;
         background: var(--primary);
         color: #fff;
@@ -652,27 +658,30 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         background: #f6f7ff;
         box-shadow: inset 0 0 0 2px #7c83ff;
       }
-      .day-number {
-        display: block;
-        margin-bottom: 7px;
-        text-align: right;
-        font-weight: 800;
+      .day-summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 25px;
       }
+      .day-number { font-weight: 800; }
       .day-count {
-        display: block;
-        margin-bottom: 6px;
-        color: var(--primary);
+        padding: 2px 6px;
+        border-radius: 999px;
+        background: var(--booking-accent-bg);
+        color: var(--booking-accent-ink);
         font-size: 10px;
         font-weight: 800;
       }
       .day-bookings {
         display: grid;
-        gap: 4px;
+        gap: 3px;
+        width: 100%;
       }
       .mini-booking {
         display: block;
         overflow: hidden;
-        padding: 5px 6px;
+        padding: 2px 5px;
         border-left: 3px solid #7c83ff;
         border-radius: 5px;
         background: #eef0ff;
@@ -1165,18 +1174,51 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         color: #344054;
         box-shadow: none;
       }
+      @media (min-width: 761px) {
+        .calendar-mode { min-height: 0; }
+        .calendar-mode > section { padding-block: 0; }
+        .calendar-viewport {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          height: calc(100dvh - var(--workspace-top-inset, 0px));
+          padding-block: 12px var(--rail-inset, 24px);
+        }
+        .calendar-notices {
+          max-height: min(96px, 18dvh);
+          overflow: auto;
+        }
+        .calendar-notices p { margin: 0 0 4px; }
+        .calendar-card {
+          display: grid;
+          grid-template-rows: auto auto minmax(0, 1fr);
+          flex: 1;
+          min-height: 0;
+          margin: 0;
+        }
+        .calendar-head { padding: clamp(6px, 1.5dvh, 14px) 16px; }
+        .weekdays { padding: 0; }
+        .weekdays span { padding: 5px 6px; text-align: left; }
+        .calendar-grid { grid-template-rows: repeat(6, minmax(0, 1fr)); }
+        .calendar-day {
+          container-type: size;
+          padding: clamp(3px, 0.8dvh, 8px);
+        }
+        @container (height < 116px) {
+          .mini-booking:nth-child(n + 3) { display: none; }
+        }
+        @container (height < 82px) {
+          .mini-booking:nth-child(n + 2) { display: none; }
+        }
+        @container (height < 54px) {
+          .day-bookings { display: none; }
+        }
+      }
       @media (max-width: 900px) {
         .external-toolbar {
           align-items: stretch;
           flex-direction: column;
           gap: 12px;
-        }
-        .calendar-card {
-          overflow-x: auto;
-        }
-        .weekdays,
-        .calendar-grid {
-          min-width: 760px;
         }
         .schedule article {
           grid-template-columns: 64px 1fr;
@@ -1206,12 +1248,15 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       }
       @media (max-width: 760px) {
         .external-toolbar,
-        .day-page-head { display: none; }
+        .day-page-head .back-calendar { display: none; }
         .mobile-booking-controls {
           position: sticky;
           z-index: 15;
           top: 0;
-          display: block;
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto;
+          gap: 10px;
+          align-items: end;
           width: 100%;
           max-width: 100%;
           overflow: hidden;
@@ -1233,6 +1278,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         .mobile-booking-controls input { display: block; width: 100%; min-width: 0; min-height: 44px; padding: 9px 10px; border-color: #d8dde7; background: #fff; font-size: 14px !important; text-transform: none; letter-spacing: 0; }
         .mobile-booking-controls input[type="date"] { width: 100%; appearance: none; -webkit-appearance: none; }
         .mobile-booking-controls input[type="date"]::-webkit-date-and-time-value { min-width: 0; text-align: left; }
+        .mobile-booking-controls .back-calendar, .mobile-list-button { min-height: 44px; }
         .qr-dialog {
           padding: 26px 18px 20px;
         }
@@ -1241,28 +1287,39 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         }
         .calendar-head {
           display: grid;
-          grid-template-columns: 42px minmax(0, 1fr) 42px;
+          grid-template-columns: 38px repeat(2, minmax(0, 1fr)) 38px;
+          gap: 8px;
           padding: 14px 10px;
         }
         .calendar-head > div {
-          grid-column: 2;
+          grid-column: 2 / span 2;
           grid-row: 1;
           min-width: 0;
           text-align: center;
         }
         .calendar-head .today-button {
-          grid-column: 1/-1;
+          grid-column: 1 / span 2;
           grid-row: 2;
-          width: 100%;
+        }
+        .mobile-list-button {
+          display: block;
+          grid-column: 3 / span 2;
+          grid-row: 2;
         }
         .calendar-head .month-arrow:last-child {
-          grid-column: 3;
+          grid-column: 4;
           grid-row: 1;
         }
+        .weekdays { padding: 0; }
+        .weekdays span { padding: 7px 0; text-align: center; }
+        .calendar-day { min-height: 48px; align-items: center; padding: 3px 0; }
+        .day-summary { flex-direction: column; justify-content: start; gap: 1px; }
+        .calendar-day:not(.today) .day-number { line-height: 25px; }
+        .day-count { padding-block: 0; }
+        .day-bookings { display: none; }
         .day-page-head {
           display: grid;
-          align-items: stretch;
-          grid-template-columns: 1fr;
+          grid-template-columns: minmax(0, 1fr) auto;
         }
         .day-total {
           justify-self: start;
@@ -1328,6 +1385,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
 export class BookingsComponent {
   private http = inject(HttpClient);
   private scope = inject(LocationScopeService);
+  private readonly bookingContent = viewChild<ElementRef<HTMLElement>>("bookingContent");
   private bookingsRequest?: Subscription;
   private calendarRequest?: Subscription;
   private externalRequest?: Subscription;
@@ -1397,6 +1455,7 @@ export class BookingsComponent {
       ? "list"
       : "calendar",
   );
+  readonly showCalendar = computed(() => this.viewMode() === "calendar" && this.bookingFeeds().length > 0);
   calendarMonth = signal(
     new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   );
@@ -1453,6 +1512,11 @@ export class BookingsComponent {
         error: () => this.error.set("Не удалось загрузить бронирования."),
       });
   }
+  bookingsForView() {
+    const bookings = this.bookings();
+    if (this.viewMode() !== "list" || !this.bookingFeeds().length) return bookings;
+    return bookings.filter(booking => this.localDate(new Date(booking.starts_at)) === this.externalDate);
+  }
   loadExternalClubs() {
     this.externalLoading.set(true);
     forkJoin({
@@ -1479,6 +1543,7 @@ export class BookingsComponent {
     }).format(this.calendarMonth());
   }
   selectedDateTitle() {
+    if (!this.externalDate) return "Выберите дату";
     return new Intl.DateTimeFormat("ru-RU", {
       weekday: "long",
       day: "numeric",
@@ -1527,6 +1592,14 @@ export class BookingsComponent {
     );
     this.loadCalendar();
   }
+  openCalendar() {
+    const date = this.externalDate;
+    if (date && date.slice(0, 7) !== this.localDate(this.calendarMonth()).slice(0, 7)) {
+      this.calendarMonth.set(new Date(`${date.slice(0, 7)}-01T12:00:00`));
+      this.loadCalendar();
+    }
+    this.setViewMode("calendar");
+  }
   goToday() {
     const now = new Date();
     this.calendarMonth.set(new Date(now.getFullYear(), now.getMonth(), 1));
@@ -1534,8 +1607,13 @@ export class BookingsComponent {
   }
   selectCalendarDay(date: string) {
     this.externalDate = date;
-    this.viewMode.set("list");
+    this.setViewMode("list");
     this.loadExternal();
+  }
+  setViewMode(mode: "calendar" | "list") {
+    this.viewMode.set(mode);
+    this.bookingContent()?.nativeElement.scrollTo(0, 0);
+    window.scrollTo(0, 0);
   }
   loadCalendar(feeds = this.bookingFeeds()) {
     this.calendarRequest?.unsubscribe();

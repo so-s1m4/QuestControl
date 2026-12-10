@@ -258,7 +258,7 @@ input:focus, select:focus { border-color: #7c83ff; box-shadow: 0 0 0 3px #7c83ff
     min-height: 0;
     overflow: hidden;
   }
-  body.management-shell app-root > .mobile-location ~ router-outlet + * {
+  body.management-shell app-root > .shell-location ~ router-outlet + * {
     --management-safe-top: 0px;
   }
   body.management-shell main:not(.checkin-page) {
@@ -481,74 +481,6 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section .empty {
   border-color: #343434;
   background: #101010;
 }
-html.dark-theme body.management-shell .mobile-menu-sheet {
-  background: #101010;
-  color: #f0f0ed;
-}
-html.dark-theme body.management-shell .mobile-menu-links :is(a,.menu-link-button) {
-  border-color: #303030;
-  background: #181818;
-  color: #efefec;
-}
-html.dark-theme body.management-shell .mobile-menu-links a.active {
-  border-color: #555;
-  background: #272727;
-}
-html.dark-theme body.management-shell .mobile-menu-sheet header button,
-html.dark-theme body.management-shell .mobile-account-actions .logout {
-  border-color: #383838;
-  background: #202020;
-  color: #dededb;
-}
-html.dark-theme body.management-shell .mobile-account-actions {
-  border-color: #303030;
-}
-
-/* Premium graphite skin for the authenticated workspace. */
-html.dark-theme body.management-shell app-root > .desktop-nav {
-  border-right: 1px solid #242424 !important;
-  background: linear-gradient(180deg,#0b0b0b 0%,#050505 100%) !important;
-  box-shadow: 18px 0 54px #00000045 !important;
-}
-html.dark-theme body.management-shell app-root .desktop-brand strong {
-  color: #f0f0ed !important;
-  text-shadow: 0 0 18px #ffffff1f !important;
-}
-html.dark-theme body.management-shell app-root .desktop-brand span { color: #8a8a86 !important; }
-html.dark-theme body.management-shell app-root .desktop-account-menu,
-html.dark-theme body.management-shell app-root .desktop-tools {
-  border-color: #292929 !important;
-  background: #ffffff05 !important;
-}
-html.dark-theme body.management-shell app-root .account-mark {
-  border: 1px solid #505050 !important;
-  background: linear-gradient(145deg,#292929,#111) !important;
-  box-shadow: inset 0 1px #ffffff18,0 7px 18px #0008 !important;
-}
-html.dark-theme body.management-shell app-root .account-copy small,
-html.dark-theme body.management-shell app-root .desktop-nav-title,
-html.dark-theme body.management-shell app-root .desktop-tools summary { color: #696965 !important; }
-html.dark-theme body.management-shell app-root .desktop-nav-links a { color: #797975 !important; }
-html.dark-theme body.management-shell app-root .desktop-nav-links a:hover {
-  background: #ffffff08 !important;
-  color: #cececa !important;
-}
-html.dark-theme body.management-shell app-root .desktop-nav-links a.active {
-  border: 1px solid #303030 !important;
-  background: linear-gradient(100deg,#242424,#151515) !important;
-  box-shadow: inset 2px 0 #ecece8,0 9px 24px #0005 !important;
-  color: #f6f6f3 !important;
-}
-html.dark-theme body.management-shell app-root .desktop-nav-links a.active::after {
-  background: #efefeb !important;
-  box-shadow: 0 0 11px #ffffff66 !important;
-}
-html.dark-theme body.management-shell app-root .nav-glyph { color: #70706c !important; }
-html.dark-theme body.management-shell app-root .desktop-nav-links a:hover .nav-glyph { color: #c5c5c1 !important; }
-html.dark-theme body.management-shell app-root .desktop-nav-links a.active .nav-glyph {
-  color: #efefeb !important;
-  filter: drop-shadow(0 0 5px #ffffff40) !important;
-}
 html.dark-theme body.management-shell main:not(.checkin-page) > section > header h2 {
   color: #f4f4f1 !important;
   letter-spacing: -.045em;
@@ -572,23 +504,6 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section textarea
   border-color: #777 !important;
   box-shadow: 0 0 0 3px #ffffff12 !important;
 }
-html.dark-theme body.management-shell app-root .mobile-nav-layer { background: #050505 !important; }
-html.dark-theme body.management-shell app-root .mobile-nav {
-  border-color: #303030 !important;
-  background: linear-gradient(145deg,#181818f7,#090909fa) !important;
-  box-shadow: 0 -14px 42px #0009,inset 0 1px #ffffff12 !important;
-}
-html.dark-theme body.management-shell app-root .mobile-nav :is(a,button) { color: #7d7d79 !important; }
-html.dark-theme body.management-shell app-root .mobile-nav :is(a.active,button.active) {
-  background: linear-gradient(145deg,#eeeeea,#bdbdb8) !important;
-  box-shadow: inset 0 1px #fff,0 8px 20px #0008 !important;
-  color: #0a0a0a !important;
-}
-html.dark-theme body.management-shell app-root .mobile-nav :is(a.active,button.active)::after {
-  background: #fff !important;
-  box-shadow: 0 0 8px #fff !important;
-}
-
 /* Remove the remaining legacy indigo surfaces from component-local styles. */
 html.dark-theme body.management-shell button {
   border: 1px solid #363636 !important;
@@ -885,8 +800,11 @@ app-bookings > main:not(.checkin-page) > section :is(.booking-main,.mini-booking
 }
 
 app-bookings > main:not(.checkin-page) > section .mini-booking small.booking-location {
+  overflow: hidden;
   padding: 0;
   background: transparent;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 app-bookings > main > section :is(.error,.checkin-errors) {
@@ -985,14 +903,13 @@ html.dark-theme body.management-shell app-krampus main > section .connection.onl
   color: #a6e7bf;
 }
 
-@media(min-width:1101px){
-  body.management-shell:has(app-overview) app-root>.desktop-nav{width:289px;padding:31px 17px 18px;font-family:Arial,sans-serif}
-  body.management-shell:has(app-overview) app-root .desktop-brand{margin:0 10px 18px;gap:6px}
-  body.management-shell:has(app-overview) app-root .desktop-nav .desktop-brand span{font-size:16px!important;letter-spacing:1.6px;font-weight:450!important}
-  body.management-shell:has(app-overview) app-root .desktop-location{margin-bottom:10px}
-  body.management-shell:has(app-overview) app-root .desktop-nav .desktop-nav-links a{font-size:17px!important;font-weight:400!important;min-height:47px}
-  body.management-shell:has(app-overview) app-root .desktop-nav-title{margin:24px 12px 8px;letter-spacing:0;text-transform:lowercase;font-size:13px;font-weight:400}
-  body.management-shell:has(app-overview) app-root .desktop-account-menu summary{min-height:44px}
-}
 
-html.dark-theme body.management-shell:has(app-overview) app-root .desktop-nav .desktop-nav-links a{color:#d2d2cf!important}
+@media (min-width: 761px) {
+  body.management-shell app-root:has(> .shell-rail) main:not(.checkin-page) > section {
+    --workspace-content-start: calc(2 * var(--rail-inset) + var(--rail-size) + env(safe-area-inset-left, 0px));
+    width: calc(100% - var(--workspace-content-start));
+    max-width: none;
+    margin-inline: var(--workspace-content-start) 0;
+    padding-inline: 0 calc(var(--rail-inset) + env(safe-area-inset-right, 0px));
+  }
+}
