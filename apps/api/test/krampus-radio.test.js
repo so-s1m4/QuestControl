@@ -32,6 +32,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/069-krampus-spoken-descriptions.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/070-krampus-bear-mouth.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/071-krampus-puzzle-scenes.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/072-krampus-observed-light.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -230,7 +231,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     for(const card of book)assert.ok(card.scene.split("\n").length>=4,card.id);
     const ask=question=>call(base+"/proposal",{...turn,question});
     for(const [id,q,match] of [
-      ["book","На столе возле книги горит луч звезды",/Книга уже на столе/],
+      ["book","На столе возле книги горит луч звезды",/других мест/],
       ["knife","Над головой огоньки, одни на потолке крупнее других",/карт|зв[её]зд/i],
       ["elements","У стены крутилки с римскими цифрами",/картин/i],
       ["tooth","Между клыками щель",/форм/],
