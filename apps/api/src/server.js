@@ -1,3 +1,4 @@
+import { registerKrampusPower } from "./krampus-power.js";
 import {startKrampusObserver} from "./krampus-progress.js";
 import {registerRadio} from "./krampus-radio.js";
 import {prepareRadioTopics} from "./krampus-dialogue.js";
@@ -3705,19 +3706,20 @@ app.post("/rooms/:id/command", auth, permit("devices:command"), async (req, res)
   });
 });
 
-async function roomAgentRequest(roomId, event, payload) {
+async function roomAgentRequest(roomId, event, payload, timeoutMs = 8000) {
   const agent = await db.query(
     "SELECT agent_id FROM devices WHERE room_id=$1 AND agent_id IS NOT NULL ORDER BY last_seen DESC NULLS LAST, id LIMIT 1",
     [roomId]
   );
   if (!agent.rowCount) return { success:false, error:"AGENT_NOT_CONFIGURED" };
   return new Promise(resolve => {
-    io.of("/agent").to(`agent:${agent.rows[0].agent_id}`).timeout(8000).emit(event, payload, (err, responses) => {
+    io.of("/agent").to(`agent:${agent.rows[0].agent_id}`).timeout(timeoutMs).emit(event, payload, (err, responses) => {
       resolve(err ? { success:false, error:"AGENT_TIMEOUT" } : responses?.[0] || { success:false, error:"EMPTY_AGENT_RESPONSE" });
     });
   });
 }
 
+registerKrampusPower({app,db,auth,permit,allowedRoom,roomAgentRequest,audit});
 registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,io,verifyOperator:async token=>(await jwtVerify(token,key(env.JWT_ACCESS_SECRET))).payload,radioSecret:env.JWT_ACCESS_SECRET});
 
 const krampusRead = z.enum(["status","sensors","logs"]);

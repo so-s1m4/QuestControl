@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+"""Root-owned helper invoked by two fixed systemd units on the Krampus Pi."""
+from pathlib import Path
+import subprocess
+import sys
+
+ports = Path("/sys/bus/usb/devices")
+if not Path("/proc/device-tree/model").read_bytes().startswith(b"Raspberry Pi 4 Model B"):
+    sys.exit("Unexpected Pi model")
+if sys.argv[1:] not in (["on"], ["off"]):
+    sys.exit("Expected on or off")
+if sys.argv[1] == "off":
+    for vendor in ports.glob("*/idVendor"):
+        dev = vendor.parent
+        if dev.name.startswith("usb") or (dev.name == "1-1" and vendor.read_text().strip() == "2109" and (dev/"idProduct").read_text().strip()=="3431"):
+            continue
+        if dev.name != "1-1.1" or vendor.read_text().strip() != "2341" or (dev/"idProduct").read_text().strip() != "0042":
+            sys.exit("Unexpected USB peripheral; sleep blocked")
+subprocess.run(["/usr/sbin/uhubctl", "-l", "1-1", "-a", sys.argv[1]], check=True)

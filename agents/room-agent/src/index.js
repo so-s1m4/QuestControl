@@ -1,7 +1,7 @@
 import "dotenv/config";
 import {attachRadio} from "./krampus-radio.js";
 import os from "node:os";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { io } from "socket.io-client";
 import { z } from "zod";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -149,6 +149,18 @@ socket.on("control-panel",async(message,ack)=>{
     if(typeof message.value!=="number"||message.value<control.min||message.value>control.max) throw new Error("SLIDER_VALUE_INVALID");
     return ack({success:true,result:await runSerialCommand(control.command.replaceAll("{value}",String(message.value)))});
   } catch(error) { ack({success:false,error:error.message}); }
+});
+socket.on("krampus-power", (message, ack) => {
+  if (message.roomId !== config.ROOM_ID || !["status","sleep","wake"].includes(message.action)) {
+    return ack({success:false,error:"POWER_ACTION_FORBIDDEN"});
+  }
+  execFile("/usr/bin/python3", ["/opt/krampus-power/power.py", message.action], {
+    env:{...process.env,PYTHONPATH:"/opt/krampus-power/lumisync"},timeout:45000,maxBuffer:16384
+  }, (error, output) => {
+    if (error) return ack({success:false,error:"Сервис питания недоступен на Raspberry Pi"});
+    try { ack({success:true,result:JSON.parse(output)}); }
+    catch { ack({success:false,error:"Некорректный ответ сервиса питания"}); }
+  });
 });
 socket.on("krampus",async(message,ack)=>{
   try {

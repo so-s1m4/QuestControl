@@ -36,6 +36,7 @@ export const routes: Routes = [
     canActivate: [authGuard],
   },
   { path: "krampus-radio", loadComponent:()=>import("./pages/krampus/radio-phone.component").then(m=>m.RadioPhoneComponent) },
+  { path: "krampus/power", loadComponent:()=>import("./pages/krampus/power.component").then(m=>m.KrampusPowerComponent), canActivate: [authGuard] },
   { path: "krampus", component: KrampusComponent, canActivate: [authGuard] },
   { path: "users", component: UsersComponent, canActivate: [authGuard] },
   { path: "bookings", component: BookingsComponent, canActivate: [authGuard] },

@@ -1,0 +1,5 @@
+[Unit]
+Description=Krampus USB power %i
+[Service]
+Type=oneshot
+ExecStart=/opt/krampus-power/usb-power %i
