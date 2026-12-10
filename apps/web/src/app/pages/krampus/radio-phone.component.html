@@ -5,10 +5,10 @@
   </div>
   @if(result();as reply){
     <section class="demo-result" aria-live="polite">
-      <h2>{{de()?'Das hat Krampus gehört':'Что услышал Крампус'}}</h2>
-      <p>{{reply.text || (de()?'Keine Sprache erkannt.':'Речь не распознана.')}}</p>
+      <h2>{{de()?'Das hat Krampus gehört':'Что услышал Крампус'}} @if(reply.language){ · {{reply.language==='en'?'English':reply.language==='de'?'Deutsch':'Русский'}}}</h2>
+      <p [attr.lang]="reply.language">{{reply.text || (de()?'Keine Sprache erkannt.':'Речь не распознана.')}}</p>
       <h2>{{de()?'Vorschlag von Krampus':'Что предлагает Крампус'}}</h2>
-      <p>{{reply.answer || (reply.kind==='unclear'?(de()?'Bitte stelle die Frage noch einmal.':'Повтори вопрос ещё раз.'):(de()?'Hier sollte die Spielleitung übernehmen. Im Demo wird niemand benachrichtigt.':'Здесь нужен оператор. В демо вызов оператору не отправляется.'))}}</p>
+      <p [attr.lang]="reply.language">{{reply.answer || demoFallback(reply.kind,reply.language)}}</p>
     </section>
   }
   <div class="controls">

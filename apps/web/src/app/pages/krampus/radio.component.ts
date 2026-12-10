@@ -35,15 +35,15 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <button (click)="addObservation()">Добавить описание игроков</button>
 @for(row of newCard.observations;track $index){
 <label>Как игроки описывают увиденное <input [ngModel]="row.clues.join(' | ')" (change)="setClues(row,$event)"></label>
-@if(row.next;as next){@for(lang of ['de','ru'];track lang){<label>После описанного действия · {{lang}} <input [(ngModel)]="next[lang]"></label>}}}
+@if(row.next;as next){@for(lang of ['de','ru','en'];track lang){<label>После описанного действия · {{lang}} <input [(ngModel)]="next[lang]"></label>}}}
 <label>Ключ датчика для автоматического выбора <input [(ngModel)]="sensorKey" placeholder="Например, mask"></label>
 @if(sensorKey){<label>Ожидаемое значение <input [(ngModel)]="sensorValue" placeholder="Например, 1"></label>}
-@for(lang of ['de','ru'];track lang){<fieldset><legend>{{lang}}</legend>@for(level of [0,1,2];track level){
+@for(lang of ['de','ru','en'];track lang){<fieldset><legend>{{lang}}</legend>@for(level of [0,1,2];track level){
 <label>{{['Намёк','Направление','Следующий шаг'][level]}} <input [(ngModel)]="newCard.levels[lang][level]"></label>
 <label>Запись <select [ngModel]="newCard.recordings?.[lang]?.[level]||''" (ngModelChange)="setRecording(lang,level,$event)">
 <option value="">Синтезировать по тексту</option>@for(h of hints;track h.id){<option [value]="h.id">{{h.name}}</option>}</select></label>}</fieldset>}
 @for(rule of newCard.sensorHints;track $index){<details><summary>{{rule.reason}}</summary>
-@for(lang of ['de','ru'];track lang){<fieldset><legend>{{lang}}</legend>@for(level of [0,1,2];track level){
+@for(lang of ['de','ru','en'];track lang){<fieldset><legend>{{lang}}</legend>@for(level of [0,1,2];track level){
 <label>{{['Намёк','Направление','Следующий шаг'][level]}} <input [(ngModel)]="rule.levels[lang][level]"></label>}</fieldset>}</details>}
 <button (click)="appendCard()">Внести в базу</button>}</fieldset><fieldset>
 
@@ -132,18 +132,25 @@ export class RadioComponent implements OnInit,OnDestroy{
   }
   selectCard(key:string){
     this.newCard=structuredClone(this.catalog.find(c=>c.id===key)||null);
+    if(this.newCard){
+      this.newCard.levels.en??=["","",""];
+      for(const rule of this.newCard.sensorHints??[])rule.levels.en??=["","",""];
+    }
     this.keywordText=this.newCard?.keywords.join(", ")||"";
     this.sensorKey=this.newCard?.sensor?.key||"";this.sensorValue=String(this.newCard?.sensor?.value??"");
   }
   addObservation(){if(this.newCard)(this.newCard.observations??=[]).push({clues:[]});}
   setClues(row:{clues:string[]},event:Event){row.clues=(event.target as HTMLInputElement).value.split("|").map(s=>s.trim()).filter(Boolean);}
-  addCard(){this.keywordText=this.sensorKey=this.sensorValue="";this.newCard={id:crypto.randomUUID(),name:"",signs:"",facts:"",difficulty:"",keywords:[],levels:{ru:["","",""],de:["","",""]}};}
+  addCard(){this.keywordText=this.sensorKey=this.sensorValue="";this.newCard={id:crypto.randomUUID(),name:"",signs:"",facts:"",difficulty:"",keywords:[],levels:{ru:["","",""],de:["","",""],en:["","",""]}};}
   setRecording(lang:string,level:number,value:string){
     if(!this.newCard)return;
-    this.newCard.recordings??={de:[null,null,null],ru:[null,null,null]};this.newCard.recordings[lang][level]=value||null;
+    this.newCard.recordings??={de:[null,null,null],ru:[null,null,null]};(this.newCard.recordings[lang]??=[null,null,null])[level]=value||null;
   }
   appendCard(){
     const c=this.newCard;if(!c)return;
+    for(const group of [c.levels,...(c.sensorHints??[]).map(rule=>rule.levels)]){
+      if(group.en?.every(line=>!line.trim()))delete group.en;
+    }
     if(c.observations)c.observations=c.observations.filter(row=>row.clues.length);
     c.keywords=this.keywordText.split(",").map(k=>k.trim()).filter(Boolean);
     if(this.sensorKey.trim()){

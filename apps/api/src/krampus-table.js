@@ -22,17 +22,17 @@ export function tableReading(response){
 export function tableAdvice(bits,card,book,lang){
   const de=lang==="de";
   if(!bits)return {reason:"Нет свежих показаний всех пяти мест стола.",
-    answer:de?"Welche Gegenstände liegen schon auf dem Tisch?":"Какие предметы уже лежат на столе?"};
+    answer:lang==="en"?"Which objects are already on the table?": de ?"Welche Gegenstände liegen schon auf dem Tisch?":"Какие предметы уже лежат на столе?"};
   const missing=tableItems.filter((_,i)=>bits[i]==="1");
   const count=5-missing.length;
   const reason="На своих местах: "+count+" из 5. "+(missing.length?"Ещё не на месте: "+missing.map(i=>i.ru).join(", ")+".":"");
   const target=tableItems.find(i=>i.card===card?.id);
-  if(target&&!missing.includes(target))return {reason,answer:de?"Der Platz für diesen Gegenstand ist bereits belegt.":"Место для этого предмета уже занято."};
+  if(target&&!missing.includes(target))return {reason,answer:lang==="en"?"The space for that object is already occupied.": de ?"Der Platz für diesen Gegenstand ist bereits belegt.":"Место для этого предмета уже занято."};
   if(target)return {reason,card};
-  if(!missing.length)return {reason,answer:de?"Alle fünf Plätze auf dem Tisch sind belegt.":"Все пять мест на столе заняты."};
+  if(!missing.length)return {reason,answer:lang==="en"?"All five spaces on the table are occupied.": de ?"Alle fünf Plätze auf dem Tisch sind belegt.":"Все пять мест на столе заняты."};
   if(missing.length===1){
     const next=book.find(c=>c.id===missing[0].card);
     if(next)return {reason,card:next};
   }
-  return {reason,answer:de?"Schaut euch die freien Plätze an. Welche Formen erkennt ihr wieder?":"Присмотритесь к свободным местам. Какие очертания вам уже знакомы?"};
+  return {reason,answer:lang==="en"?"Look closely at the empty spaces. Which outlines do you recognise?": de ?"Schaut euch die freien Plätze an. Welche Formen erkennt ihr wieder?":"Присмотритесь к свободным местам. Какие очертания вам уже знакомы?"};
 }

@@ -9,7 +9,15 @@ host:{"(window:blur)":"release()","(window:pagehide)":"release()"}})
 export class RadioPhoneComponent implements OnDestroy {
   private params=new URLSearchParams(location.hash.slice(1));
   readonly demo=!this.params.has("channel") && new URLSearchParams(location.search).get("demo")==="1";
-  result=signal<{text:string;kind:string;answer:string|null}|null>(null);
+  result=signal<{language?:string|null;text:string;kind:string;answer:string|null}|null>(null);
+  demoFallback(kind:string,language?:string|null){
+    const repeat=kind==="unclear";
+    switch(language??(this.de()?"de":"ru")){
+      case "en": return repeat?"Please repeat your question.":"Ask the game operator for help. This demo does not contact anyone.";
+      case "de": return repeat?"Bitte stelle die Frage noch einmal.":"Hier sollte die Spielleitung übernehmen. Im Demo wird niemand benachrichtigt.";
+      default: return repeat?"Повтори вопрос ещё раз.":"Здесь нужен оператор. В демо вызов оператору не отправляется.";
+    }
+  }
   readonly fullscreenAvailable=Boolean(document.fullscreenEnabled);
   async toggleFullscreen(){
     try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}
@@ -106,7 +114,7 @@ export class RadioPhoneComponent implements OnDestroy {
       let data="";
       for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode(...bytes.subarray(i,i+8192));
       const response=await fetch("/api/krampus-radio/demo/question",{method:"POST",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({language:this.de()?"de":"ru",data:btoa(data)}),
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({data:btoa(data)}),
         signal:AbortSignal.timeout(35000)});
       if(response.status===429){
         this.message.set(this.de()?"Demo belegt. Bitte gleich erneut versuchen.":"Демо занято. Попробуйте чуть позже.");

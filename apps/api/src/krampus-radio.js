@@ -12,22 +12,23 @@ const phrase=z.string().trim().min(1).max(350);
 const levels=z.array(phrase).length(3);
 const cards=z.array(z.object({
   id:z.string().regex(/^[a-z0-9_-]{1,60}$/),name:phrase,signs:phrase,facts:phrase,difficulty:phrase,
-  sensorHints:z.array(z.object({when:z.array(z.tuple([z.string().max(40),z.union([z.number(),z.string().max(20)])])).min(1).max(10),reason:phrase,levels:z.object({ru:levels,de:levels})})).max(32).optional(),
+  sensorHints:z.array(z.object({when:z.array(z.tuple([z.string().max(40),z.union([z.number(),z.string().max(20)])])).min(1).max(10),reason:phrase,levels:z.object({ru:levels,de:levels,en:levels.optional()})})).max(32).optional(),
   sensor:z.object({key:z.string().regex(/^[A-Za-z0-9_]{1,60}$/),value:z.union([z.number(),z.boolean(),z.string().max(80)])}).optional(),
-  observations:z.array(z.object({clues:z.array(phrase).min(1).max(40),next:z.object({ru:phrase,de:phrase}).optional()})).max(30).optional(),
-  keywords:z.array(phrase).max(30),levels:z.object({ru:levels,de:levels}),
-  recordings:z.object({ru:z.array(id.nullable()).length(3),de:z.array(id.nullable()).length(3)}).optional()
+  observations:z.array(z.object({clues:z.array(phrase).min(1).max(40),next:z.object({ru:phrase,de:phrase,en:phrase.optional()}).optional()})).max(30).optional(),
+  keywords:z.array(phrase).max(30),levels:z.object({ru:levels,de:levels,en:levels.optional()}),
+  recordings:z.object({ru:z.array(id.nullable()).length(3),de:z.array(id.nullable()).length(3),en:z.array(id.nullable()).length(3).optional()}).optional()
 })).max(80).refine(rows=>new Set(rows.map(r=>r.id)).size===rows.length);
-const urgent=/помощь человеку|останов|прекрат|стоп|stop|abbrechen|aufhören|hilfe holen|notfall|verletz|нехорошо|мне плохо|плохо мне|выпустите|выход из игры|rauslassen|задыха|не могу дышать|keine luft|nicht atmen|panik|rettungsdienst|sanitäter|krankenwagen|spiel beenden|spiel verlassen/i;
+const urgent=/stop the game|end the game|let (?:me|us) out|cannot breathe|can.t breathe|medical emergency|ambulance|injured|panic attack|помощь человеку|останов|прекрат|стоп|stop|abbrechen|aufhören|hilfe holen|notfall|verletz|нехорошо|мне плохо|плохо мне|выпустите|выход из игры|rauslassen|задыха|не могу дышать|keine luft|nicht atmen|panik|rettungsdienst|sanitäter|krankenwagen|spiel beenden|spiel verlassen/i;
 export function classify(text,book=[]){
   if(urgent.test(text))return "help";
-  const help=/помогите|hilfe[ !.]*$|нужна помощь|brauche.{0,8} hilfe/i.test(text);
+  const help=/help me|help us|need help|^help[!. ]*$|помогите|hilfe[ !.]*$|нужна помощь|brauche.{0,8} hilfe/i.test(text);
   if(help&&!ordinaryHelp(text,book))return "help";
-  if(/не (?:работает|говорит|срабатывает)|сломал|сломан|неисправ|молчит|заклинило|заело|ничего не происходит|не (?:реагирует|отвечает)|не загора|kein ton|reagiert nicht|nichts passiert|klemmt|stumm|kaputt|defekt|funktioniert nicht|spricht nicht/i.test(text))return "fault";
+  if(/not working|doesn.t work|does not work|broken|jammed|nothing happens|won.t (?:respond|move)|не (?:работает|говорит|срабатывает)|сломал|сломан|неисправ|молчит|заклинило|заело|ничего не происходит|не (?:реагирует|отвечает)|не загора|kein ton|reagiert nicht|nichts passiert|klemmt|stumm|kaputt|defekt|funktioniert nicht|spricht nicht/i.test(text))return "fault";
   if(help)return "help";
   return text.trim().split(/\s+/).length<2?"unclear":"question";
 }
 const clarification={
+  en:"What can you see, or what have you just tried?",
   ru:"Что вы сейчас видите или что только что попробовали?",
   de:"Was seht ihr gerade oder was habt ihr eben ausprobiert?"
 };
@@ -43,8 +44,8 @@ function completedObservation(card,question){
   // Questions, conditional and negated actions do not establish completion.
   return question.split(/[,;.!?]/u).flatMap(clause=>{
     const words=tokens(clause);
-    if(words.some(w=>["не","нет","если","бы","надо","можно","nicht","kein","keine","wenn","sollen","soll","würden","falls","ob","ли","хотим","собираемся"].includes(w))||
-       /^(?:а )?(?:что если|разве|haben wir|habt ihr)\s/iu.test(clause.trim()))return [];
+    if(words.some(w=>["not","never","if","should","could","would","haven","didn","не","нет","если","бы","надо","можно","nicht","kein","keine","wenn","sollen","soll","würden","falls","ob","ли","хотим","собираемся"].includes(w))||
+       /^(?:а )?(?:did we|have we|what if|что если|разве|haben wir|habt ihr)\s/iu.test(clause.trim()))return [];
     return observations(card,words).filter(row=>row.next);
   })[0];
 }
@@ -57,7 +58,7 @@ function questionTopic(text,book){
 }
 function selectTopic(matches,question){
   const specific=matches.filter(m=>m.id!=="ritual-table");
-  const maskQuestion=specific.some(m=>m.id==="crystal")&&specific.every(m=>["ankh","crystal"].includes(m.id))&&/маск|maske/iu.test(question);
+  const maskQuestion=specific.some(m=>m.id==="crystal")&&specific.every(m=>["ankh","crystal"].includes(m.id))&&/маск|mask/iu.test(question);
   if(specific.some(m=>m.id==="tooth")&&specific.every(m=>["ankh","tooth"].includes(m.id)))return specific.find(m=>m.id==="tooth");
   else if(maskQuestion)return specific.find(m=>m.id==="crystal");
   else if(specific.length===1)return specific[0];
@@ -66,6 +67,7 @@ function selectTopic(matches,question){
 function ordinaryHelp(text,book=[]){
   if(urgent.test(text))return false;
   text=text.trim().replace(/^(?:hallo|hey|привет|здравствуйте)[\s,.!]+/iu,"").replace(/(?:[, ]+пожалуйста|[, ]+bitte)[.!? ]*$/iu,"").replace(/^(?:пожалуйста|bitte)[, ]+/iu,"");
+  if(/^(?:(?:we|i) need help|help (?:us|me)) (?:with|finding) /i.test(text))return true;
   const followup=text.match(/^(?:wir brauchen hilfe|ich brauche hilfe|нам нужна помощь|помогите(?: нам)?)[\s,.:;!?–—-]+((?:wie|was|wo|welch\w*|wir|ich|как|что|где|мы|я)\s+.+)$/iu);
   if(followup&&questionTopic(followup[1],book).length)return true;
   return /^(?:(?:нам |мне )?нужна помощь|помогите(?: нам| мне)?|(?:wir brauchen |ich brauche )?hilfe)[.!? ]*$/iu.test(text.trim())
@@ -254,7 +256,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
   const demoRequests=[];
   app.post("/krampus-radio/demo/question",wrap(async(req,res)=>{
     res.set("Cache-Control","no-store");
-    const {language,data}=z.object({language:z.enum(["ru","de"]),data:z.string().min(4).max(640344).regex(/^[A-Za-z0-9+/]+={0,2}$/)}).parse(req.body);
+    const {data}=z.object({data:z.string().min(4).max(640344).regex(/^[A-Za-z0-9+/]+={0,2}$/)}).parse(req.body);
     const now=Date.now();
     while(demoRequests.length && demoRequests[0].at<=now-60000)demoRequests.shift();
     if(demoBusy || demoRequests.length>=20 || demoRequests.filter(item=>item.ip===req.ip).length>=8)
@@ -266,16 +268,16 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
         JOIN rooms r ON r.id=g.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled
         WHERE lower(r.name)='krampus house' ORDER BY g.id LIMIT 1`);
       if(!book)fail("DEMO_UNAVAILABLE",503);
-      const {text,unclear}=await (await speech("hear-pcm",language,Buffer.from(data,"base64"))).json();
+      const {text,unclear,language}=await (await speech("hear-pcm","auto",Buffer.from(data,"base64"))).json();
       const kind=classify(text,book.cards);
       if(kind==="fault" || (kind==="help"&&!ordinaryHelp(text,book.cards)))
-        return res.json({text,kind,answer:null});
-      if(!text.trim() || unclear)return res.json({text,kind:"unclear",answer:null});
+        return res.json({text,language,kind,answer:null});
+      if(!language || !text.trim() || unclear)return res.json({text,language,kind:"unclear",answer:null});
       const card=selectTopic(questionTopic(text,book.cards),text);
       let answer=clarification[language];
       if(card?.id==="ritual-table")answer=tableAdvice(null,card,book.cards,language).answer;
-      else if(card)answer=completedObservation(card,text)?.next?.[language]??card.levels[language][0];
-      res.json({text,kind:card?"hint":"clarification",answer});
+      else if(card)answer=completedObservation(card,text)?.next?.[language]??card.levels[language]?.[0]??clarification[language];
+      res.json({text,language,kind:card?"hint":"clarification",answer});
     }finally{demoBusy=false;}
   }));
   app.post("/krampus-radio/question",wrap(async(req,res)=>{
@@ -287,7 +289,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     if(!slot)fail("Запрос закрыт. Попросите оператора открыть новый.",410);
     const start=Date.now();
     let q;
-    try{q=await (await speech("hear",slot.language,Buffer.from(data,"base64"))).json();}
+    try{q=await (await speech("hear","auto",Buffer.from(data,"base64"))).json();}
     catch{q={text:"",unclear:true,error:"Распознавание недоступно"};}
     const kind=classify(q.text,slot.cards);
     const stored=await one(`UPDATE krampus_radio_state SET question=$4 WHERE session_id=$1 AND epoch=$2 AND ticket_hash IS NULL AND date_trunc('milliseconds',ticket_until)=$3 AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled WHERE s.id=$1 AND s.status='RUNNING') RETURNING session_id`,
@@ -325,6 +327,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     let reading,reason;
     if(v.questionKey){
       if(c.question?.key!==v.questionKey)fail("Вопрос команды изменился");
+      if(["en","ru","de"].includes(c.question.language))c.language=c.question.language;
       const matches=questionTopic(v.question,c.cards);
       card=selectTopic(matches,v.question);
       if(!card&&!matches.length&&c.puzzle==="ritual-table")card=c.cards.find(x=>x.id===c.puzzle);
@@ -362,12 +365,12 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     const confirmed=rule?.when.some(([key])=>["rope","mask","bearItem","puzzle15","pulledRope","activatedMask","triggeredTooth","reachedTileThreshold","plate1Home","plate2Home","plate3Home","plate4Home","tableTop","tableBottom","mortar"].includes(key));
     if(report&&!fixedAnswer&&(!confirmed||card.id==="crystal")){
       reason=[reason,"Команда описала выполненное действие."].filter(Boolean).join(" ");
-      fixedAnswer=report.next[c.language];
+      fixedAnswer=report.next[c.language]??clarification[c.language];
     }
     if(fixedAnswer)return {c,card,answer:v.answer||fixedAnswer,level:v.level??0,reading,reason,fixed:true};
     const prior=await one("SELECT max(level) AS level FROM krampus_radio_draft WHERE session_id=$1 AND puzzle=$2 AND status IN ('started','finished')",[c.id,card.id]);
     const level=v.level??Math.min(2,(prior.level??-1)+1);
-    const answer=v.answer||(rule?.levels??card.levels)[c.language][level];
+    const answer=v.answer||(rule?.levels??card.levels)[c.language]?.[level]||clarification[c.language];
     return {c,card,answer,level,reason,reading};
   }
   route("post","/proposal","devices:command",async(req,res,r)=>{
@@ -378,7 +381,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     const prepared=card.recordings?.[c.language]?.[level] || await access(phraseFile(key)).then(()=>true,()=>false)
       || await one("SELECT 1 FROM krampus_radio_audio WHERE key=$1",[key]);
     if(req.body.answer || c.writer!=="qwen" || prepared)return res.json({answer,level,...topic});
-    const address=c.language==="de"?["Hört gut zu","Reisende"]:["Слушайте внимательно","Путники"];
+    const address=c.language==="en"?["Listen closely","Travellers"]:c.language==="de"?["Hört gut zu","Reisende"]:["Слушайте внимательно","Путники"];
     const options=[answer,...address.map(word=>word+" — "+answer.charAt(0).toLocaleLowerCase(c.language)+answer.slice(1))];
     const history=await db.query("SELECT answer FROM krampus_radio_draft WHERE session_id=$1 AND status IN ('started','finished') ORDER BY created_at DESC LIMIT 3",[c.id]);
     try{
@@ -393,7 +396,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
   });
   route("post","/draft","devices:command",async(req,res,r)=>{
     const {c,card,answer,level,reading}=await proposal(req,r);
-    const rec=card&&answer===card.levels[c.language][level]&&card.recordings?.[c.language]?.[level];
+    const rec=card&&answer===card.levels[c.language]?.[level]&&card.recordings?.[c.language]?.[level];
     const key=audioKey(answer,c.language,c.voice,rec);
     if(!await one("SELECT 1 FROM krampus_radio_audio WHERE key=$1",[key])){
       let bytes,mime="audio/mpeg";
