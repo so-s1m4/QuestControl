@@ -20,6 +20,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   `);
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/061-krampus-radio.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/062-krampus-hint-writer.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/063-krampus-question-topic.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -56,6 +57,30 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await call("/krampus-radio/recording",{ticket:first.ticket},410);
   await call("/krampus-radio/recording",{ticket:next.ticket});
 
+  const questionKey=crypto.randomUUID();
+  await pg.query("UPDATE krampus_radio_state SET question=$1 WHERE session_id=$2",[JSON.stringify({key:questionKey}),session]);
+  const turn={session,epoch:1,questionKey};
+  for(const question of ["Нужна подсказка","Мы застряли","Помогите нам","Маска или решётка?","Wir brauchen Hilfe"]){
+    const p=await call(base+"/proposal",{...turn,question});
+    assert.equal(p.clarifying,true,question);assert.match(p.answer,/частью задания/);
+  }
+  for(const [question,topic] of [["С маской","crystal"],["Gitter","grid"],["Помогите с решёткой","grid"]]){
+    const p=await call(base+"/proposal",{...turn,question});assert.equal(p.topicId,topic);assert.equal(p.clarifying,false);
+  }
+  for(const question of ["Остановите игру","Помогите с маской, она не работает"])await call(base+"/proposal",{...turn,question},409);
+  await pg.query("UPDATE krampus_radio_state SET puzzle=null WHERE session_id=$1",[session]);
+  const clarificationDraft=await call(base+"/draft",{...turn,question:"Помогите, пожалуйста"});
+  assert.match(clarificationDraft.answer,/частью задания/);
+  assert.equal((await call(base+"/"+clarificationDraft.id+"/status")).status,"draft");
+  await pg.exec("UPDATE krampus_radio_book SET language='de'");
+  const german=await call(base+"/draft",{...turn,question:"Wir brauchen Hilfe"});
+  assert.match(german.answer,/Bei welchem Rätsel/);
+  await pg.exec("UPDATE krampus_radio_book SET language='ru'");
+  await pg.query("UPDATE krampus_radio_state SET puzzle='crystal' WHERE session_id=$1",[session]);
+  const scopeDraft=await call(base+"/draft",{...turn,question:"Gitter"});
+  assert.equal((await call(base+"/"+scopeDraft.id+"/status")).status,"draft");
+  await call(base+"/listen",{session});
+  assert.equal((await call(base+"/"+scopeDraft.id+"/status")).status,"expired");
   if(real){
     for(let i=0;i<2;i++){
       const {ticket}=await call(base+"/listen",{session});

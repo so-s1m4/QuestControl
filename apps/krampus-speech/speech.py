@@ -45,7 +45,7 @@ class Speech(BaseHTTPRequestHandler):
                         segments.extend(json.loads(rec.Result()).get("result", []))
                 segments.extend(json.loads(rec.FinalResult()).get("result", []))
                 body = json.dumps({"text": " ".join(w["word"] for w in segments),
-                                   "unclear": len(segments) < 2 or any(w["conf"] < .55 for w in segments)}).encode()
+                                   "unclear": not segments or any(w["conf"] < .55 for w in segments)}).encode()
                 mime = "application/json"
             elif op in ("speak", "frost") and size < 2400:
                 wav = run(["espeak-ng", "--stdout", "-v", lang, "-p", "16" if op == "frost" else "26", "-s", "138", "--stdin"], data)

@@ -38,22 +38,23 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <button (click)="appendCard()">Внести в базу</button>}</fieldset><fieldset>
 
 <button [disabled]="busy" (click)="save()">Сохранить</button></fieldset>}
-@if(book.enabled){<label>Текущая загадка <select [disabled]="busy||!session" [ngModel]="state?.puzzle||''" (ngModelChange)="stage($event)">
+@if(book.enabled){<label>Выбор загадки вручную <select [disabled]="busy||!session" [ngModel]="state?.puzzle||''" (ngModelChange)="stage($event)">
 <option value="">Этап неизвестен</option>@for(c of book.cards;track c.id){<option [value]="c.id">{{c.name}}</option>}</select></label>
-<p>{{card()? (state?.automatic?'Совпал признак датчика. ':'Этап подтвердил оператор. ')+card()?.signs : 'Выберите этап по ходу игры или уточните его у команды.'}}</p>
-<button class="primary" [disabled]="busy||!session" (click)="listen()">Слушать вопрос</button>
+<p>{{card()? (state?.automatic?'Совпал признак датчика. ':'Этап подтвердил оператор. ')+card()?.signs : 'Команда может начать с любой загадки.'}}</p>
+<button class="primary" [disabled]="busy||!session" (click)="listen()">{{clarifying && draft?.status==='finished'?'Слушать ответ команды':'Слушать вопрос'}}</button>
 <small>{{session?(book.microphone==='phone'?'Источник — телефон игроков':'Источник — микрофон устройства оператора'):'Для записи запустите игровую сессию'}}</small>
 @if(qr){<div class="pair">@if(book.microphone==='phone'){<img [src]="qr" alt="QR для телефона">}<div><a [href]="link" target="_blank" rel="noopener">Открыть рацию</a><p>{{phase==='recording'?'Идёт запись вопроса…':phase==='processing'?'Запись закончена. Распознаём…':'Телефон подключается один раз на игру. Для этого вопроса запись открыта на 3 минуты.'}}</p></div></div>}
 @if(questionKey){<label>Что услышала система<textarea [ngModel]="question" (ngModelChange)="correct($event)" rows="2"></textarea></label>
 @if(alert){<p role="alert" class="alert">{{alert}}</p>}
-@if(!card()){<p>К какой загадке относится вопрос? {{matches()}}</p>}
-<button [disabled]="busy||!card()||!question.trim()" (click)="prepare()">Подготовить подсказку</button>
+@if(topicName){<p>По словам команды — {{topicName}}</p>}
+@if(clarifying){<p>Тема неясна. Крампус может уточнить, над чем работает команда.</p>}
+<button [disabled]="busy||!question.trim()" (click)="prepare()">Подготовить подсказку</button>
 @if(answer){<label>Что услышат игроки<textarea [readonly]="!editing" [ngModel]="answer" (ngModelChange)="answer=$event" rows="3"></textarea></label>
 @if(audio){<audio [src]="audio" controls preload="auto"></audio><small>Предпрослушивание на устройстве оператора</small>}
 <div class="actions">
 <button class="send" [disabled]="busy||editing||!audio||draft?.status!=='draft'" (click)="send()">Отправить в комнату</button>
-<button [disabled]="busy||draft?.status!=='draft'||draft?.level===0" (click)="prepare((draft?.level||0)-1)">Мягче</button>
-<button [disabled]="busy||draft?.status!=='draft'||draft?.level===2" (click)="prepare((draft?.level||0)+1)">Конкретнее</button>
+<button [disabled]="busy||clarifying||draft?.status!=='draft'||draft?.level===0" (click)="prepare((draft?.level||0)-1)">Мягче</button>
+<button [disabled]="busy||clarifying||draft?.status!=='draft'||draft?.level===2" (click)="prepare((draft?.level||0)+1)">Конкретнее</button>
 <button [disabled]="busy||(!editing && draft?.status!=='draft')" (click)="edit()">{{editing?'Озвучить версию':'Редактировать'}}</button>
 <button [disabled]="busy||(!editing && draft?.status!=='draft')" (click)="reject()">Отклонить</button></div>}
 @if(draft){<p aria-live="polite">{{statusLabel()}}</p>@if(draft.accepted_at){<small>Агент принял · {{time(draft.accepted_at)}}</small>}@if(draft.started_at){<small>Начало · {{time(draft.started_at)}}</small>}@if(draft.finished_at){<small>Конец · {{time(draft.finished_at)}}</small>}}}
@@ -66,11 +67,11 @@ export class RadioComponent implements OnInit,OnDestroy{
   private timer?:ReturnType<typeof setTimeout>;private closed=false;private pollSession="";private generation=0;
   book:Book|null=null;state:State|null=null;draft:Draft|null=null;admin=false;settings=false;busy=false;editing=false;
   newCard:Card|null=null;catalog:Card[]=[];hints:{id:string;name:string}[]=[];sensorKey="";sensorValue="";keywordText="";phase="";
+  clarifying=false;topicName="";
   questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";
   get base(){return "/api/rooms/"+this.room+"/krampus-radio";}
   private post<T>(path:string,body:unknown){return firstValueFrom(this.http.post<T>(this.base+path,body));}
   card(){return this.book?.cards.find(c=>c.id===this.state?.puzzle);}
-  matches(){return this.book?.cards.filter(c=>c.keywords.some(k=>this.question.toLowerCase().includes(k))).map(c=>c.name).join(", ");}
   time(value:string){return new Date(value).toLocaleTimeString();}
   statusLabel(){return labels[this.draft?.status||""]||"";}
   async ngOnInit(){
@@ -79,7 +80,7 @@ export class RadioComponent implements OnInit,OnDestroy{
     void this.poll();
   }
   private async run(fn:()=>Promise<void>){if(this.busy)return;this.busy=true;this.error="";try{await fn();}catch(e:any){this.error=e.error?.error||e.message||"Нет соединения";}finally{this.busy=false;this.cd.markForCheck();}}
-  private clear(){this.generation++;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
+  private clear(){this.generation++;this.clarifying=false;this.topicName="";if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
   private async discard(){const old=this.draft;this.clear();if(old?.status==="draft")await this.post("/"+old.id+"/reject",{});}
   private async poll(){
     if(this.closed)return;
@@ -93,13 +94,9 @@ export class RadioComponent implements OnInit,OnDestroy{
         this.state=s;this.phase=s.question?.phase||"";
         if(s.question?.key&&s.question.key!==this.questionKey){
           this.clear();this.qr="";this.questionKey=s.question.key;this.question=s.question.text;
-          this.alert=({help:"Вызов помощи или просьба остановить игру. Свяжитесь с командой.",fault:"Возможна неисправность. Проверьте маску и связь с командой.",unclear:"Вопрос неразборчив. Уточните у команды."} as Record<string,string>)[s.question.kind]||"";
+          this.alert=({assistance:"Команда просит о помощи. Проверьте запрос перед отправкой.",help:"Вызов помощи или просьба остановить игру. Свяжитесь с командой.",fault:"Возможна неисправность. Проверьте маску и связь с командой.",unclear:"Вопрос неразборчив. Уточните у команды."} as Record<string,string>)[s.question.kind]||"";
           this.cd.markForCheck();
-          if(!this.alert&&this.card()){
-            const keywords=this.card()?.keywords||[];
-            if(keywords.length&&!keywords.some(k=>this.question.toLowerCase().includes(k.toLowerCase())))this.alert="Связь вопроса с этой загадкой неясна. Уточните у команды или подтвердите этап.";
-            else await this.prepare();
-          }
+          if(s.question.kind==="question"||s.question.kind==="assistance")await this.prepare();
         }
         const draft=this.draft;
         if(draft&&!["rejected","expired","finished","error"].includes(draft.status)){
@@ -147,11 +144,12 @@ export class RadioComponent implements OnInit,OnDestroy{
   correct(value:string){this.question=value;const old=this.draft;this.clear();this.alert="";if(old?.status==="draft")void this.post("/"+old.id+"/reject",{}).catch(()=>{});}
   prepare(level?:number,answer?:string){return this.run(async()=>{
     await this.discard();const version=this.generation;const sid=this.session;
-    const input={session:sid,epoch:this.state?.epoch,puzzle:this.state?.puzzle,question:this.question,level,answer};
-    const proposed=await this.post<{answer:string;level:number}>("/proposal",input);
+    const input={session:sid,epoch:this.state?.epoch,puzzle:this.state?.puzzle,question:this.question,questionKey:this.state?.question?.key,level,answer};
+    const proposed=await this.post<{answer:string;level:number;clarifying:boolean;topicId:string|null}>("/proposal",input);
     if(this.closed||this.generation!==version||this.session!==sid)return;
+    this.clarifying=proposed.clarifying;this.topicName=input.questionKey?(this.book?.cards.find(c=>c.id===proposed.topicId)?.name||""):"";
     this.answer=proposed.answer;this.cd.markForCheck();
-    const d=await this.post<Draft>("/draft",{...input,...proposed});
+    const d=await this.post<Draft>("/draft",{...input,level:proposed.level,answer:proposed.answer});
     const blob=await firstValueFrom(this.http.get(this.base+"/"+d.id+"/audio",{responseType:"blob"}));
     if(this.closed||this.generation!==version||this.session!==sid)return;
     this.answer=d.answer;this.audio=URL.createObjectURL(blob);this.draft=d;
