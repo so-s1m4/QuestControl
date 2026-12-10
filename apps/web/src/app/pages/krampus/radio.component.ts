@@ -6,7 +6,7 @@ import {io,Socket} from "socket.io-client";
 import QRCode from "qrcode";
 
 type SensorHint={reason:string;when:[string,string|number][];levels:Record<string,string[]>};
-type Card={observations?:{clues:string[];next?:Record<string,string>}[];sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
+type Card={observations?:{clues:string[];hintLevel?:number;next?:Record<string,string>}[];sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
 type Question={phase?:string;key:string;text:string;kind:string;ms:number};
 type State={actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
@@ -35,6 +35,8 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <button (click)="addObservation()">Добавить описание игроков</button>
 @for(row of newCard.observations;track $index){
 <label>Как игроки описывают увиденное <input [ngModel]="row.clues.join(' | ')" (change)="setClues(row,$event)"></label>
+@if(!row.next){<label>С какого намёка начать <select [ngModel]="row.hintLevel??0" (ngModelChange)="row.hintLevel=$event">
+<option [ngValue]="0">Лёгкий намёк</option><option [ngValue]="1">Направление действия</option><option [ngValue]="2">Конкретный шаг</option></select></label>}
 @if(row.next;as next){@for(lang of ['de','ru','en'];track lang){<label>После описанного действия · {{lang}} <input [(ngModel)]="next[lang]"></label>}}}
 <label>Ключ датчика для автоматического выбора <input [(ngModel)]="sensorKey" placeholder="Например, mask"></label>
 @if(sensorKey){<label>Ожидаемое значение <input [(ngModel)]="sensorValue" placeholder="Например, 1"></label>}

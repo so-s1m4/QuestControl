@@ -30,6 +30,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/067-krampus-observations.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/068-krampus-english.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/069-krampus-spoken-descriptions.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/070-krampus-bear-mouth.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -220,6 +221,31 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     }
   }
   await pg.exec("UPDATE krampus_radio_book SET language='ru'");
+  await t.test("a described opening advances the mouth hint without recording a pull",async()=>{
+    const ask=question=>call(base+"/proposal",{...turn,question});
+    for(const [language,question,expected] of [
+      ["ru","я вижу у него просто дырку горле",/нащупать/],
+      ["ru","У него в горле какое-то отверстие",/нащупать/],
+      ["de","Hinten im Rachen ist ein Loch",/tastet/],
+      ["en","I can see a hole in its throat",/feel/]
+    ]){
+      await pg.query("UPDATE krampus_radio_book SET language=$1",[language]);
+      const hint=await ask(question);
+      assert.equal(hint.topicId,"ankh");assert.equal(hint.level,1);assert.match(hint.answer,expected);
+      assert.doesNotMatch(hint.answer,/анкх|ankh|зуб|zahn|tooth/i);
+    }
+    await pg.exec("UPDATE krampus_radio_book SET language='ru'");
+    assert.equal((await ask("Я не вижу дырки в горле")).level,0);
+    assert.equal((await ask("У медведя дырка в челюсти")).topicId,"tooth");
+    assert.equal((await ask("В столе отверстие")).topicId,"ritual-table");
+    for(const text of ["У друга дырка в горле","There's a hole in my throat","Ich habe ein Loch in meinem Hals"])
+      assert.equal(classify(text),"help");
+    assert.match((await ask("В горле дырка. Мы уже потянули за верёвку.")).answer,/подставк/);
+    tableValues={game:1,rope:1};
+    assert.match((await ask("Я вижу дырку в горле")).answer,/подставк/);
+    // Keep this test's simulated pull out of subsequent independent fixtures.
+    tableValues={};await pg.query("DELETE FROM krampus_radio_action WHERE session_id=$1 AND action='pulledRope'",[session]);
+  });
   assert.doesNotMatch((await call(base+"/proposal",{...turn,question:"Мы ещё не потянули за шнур"})).reason||"",/описала выполненное/);
   tableValues={game:1,mask:1};
   const maskTurn={...turn,question:"Что делать с маской?"};

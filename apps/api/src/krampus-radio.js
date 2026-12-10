@@ -16,12 +16,13 @@ const cards=z.array(z.object({
   id:z.string().regex(/^[a-z0-9_-]{1,60}$/),name:phrase,signs:phrase,facts:phrase,difficulty:phrase,
   sensorHints:z.array(z.object({when:z.array(z.tuple([z.string().max(40),z.union([z.number(),z.string().max(20)])])).min(1).max(10),reason:phrase,levels:z.object({ru:levels,de:levels,en:levels.optional()})})).max(32).optional(),
   sensor:z.object({key:z.string().regex(/^[A-Za-z0-9_]{1,60}$/),value:z.union([z.number(),z.boolean(),z.string().max(80)])}).optional(),
-  observations:z.array(z.object({clues:z.array(phrase).min(1).max(40),next:z.object({ru:phrase,de:phrase,en:phrase.optional()}).optional()})).max(30).optional(),
+  observations:z.array(z.object({clues:z.array(phrase).min(1).max(40),hintLevel:z.number().int().min(0).max(2).optional(),next:z.object({ru:phrase,de:phrase,en:phrase.optional()}).optional()})).max(30).optional(),
   keywords:z.array(phrase).max(30),levels:z.object({ru:levels,de:levels,en:levels.optional()}),
   recordings:z.object({ru:z.array(id.nullable()).length(3),de:z.array(id.nullable()).length(3),en:z.array(id.nullable()).length(3).optional()}).optional()
 })).max(80).refine(rows=>new Set(rows.map(r=>r.id)).size===rows.length);
 const urgent=/stop the game|end the game|let (?:me|us) out|cannot breathe|can.t breathe|medical emergency|ambulance|injured|panic attack|помощь человеку|останов|прекрат|стоп|stop|abbrechen|aufhören|hilfe holen|notfall|verletz|нехорошо|мне плохо|плохо мне|выпустите|выход из игры|rauslassen|задыха|не мо(?:гу|жем) дышать|keine luft|nicht atmen|panik|rettungsdienst|sanitäter|krankenwagen|spiel beenden|spiel verlassen/i;
 export function classify(text,book=[]){
+  if(personInjury(text))return "help";
   if(urgent.test(text))return "help";
   const help=/help me|help us|need help|^help[!. ]*$|помогите|hilfe[ !.]*$|нужна помощь|brauche.{0,8} hilfe/i.test(text);
   if(help&&!ordinaryHelp(text,book))return "help";
@@ -32,21 +33,29 @@ export function classify(text,book=[]){
 const {clarification}=voiceProfile;
 const normalize=text=>text.toLowerCase().replaceAll("ё","е").replaceAll("ß","ss").trim();
 const tokens=text=>normalize(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+function personInjury(text){
+  // An injury described on a player must not activate the bear-mouth clue.
+  if(!/горл|глотк|rachen|hals|throat/iu.test(text))return false;
+  if(/кров|рана|ранен|blutet|verletzung|bleed|wound/iu.test(text))return true;
+  const hole=/дыр|отверсти|loch|öffnung|hole|opening/iu.test(text);
+  return hole && /у меня в горле|в мо[её]м горле|у (?:меня|игрока|человека|друга|подруги|реб[её]нка)\s+(?:дыр\S*|отверсти\S*)\s+(?:в\s+)?горл|(?:my|a player's|my friend's) throat|meinem (?:hals|rachen)|(?:hals|rachen) (?:eines spielers|meines freundes)/iu.test(text);
+}
 function observations(card,words){
   return (card.observations||[]).filter(row=>row.clues.some(clue=>{
     const parts=tokens(clue);
     return parts.length>0&&parts.every(part=>words.some(word=>word.startsWith(part)));
   }));
 }
-function completedObservation(card,question){
+function reportedObservations(card,question){
   // Questions, conditional and negated actions do not establish completion.
   return question.split(/[,;.!?]/u).flatMap(clause=>{
     const words=tokens(clause);
     if(words.some(w=>["not","never","if","should","could","would","haven","didn","не","нет","если","бы","надо","можно","nicht","kein","keine","wenn","sollen","soll","würden","falls","ob","ли","хотим","собираемся"].includes(w))||
        /^(?:а )?(?:did we|have we|what if|что если|разве|haben wir|habt ihr)\s/iu.test(clause.trim()))return [];
-    return observations(card,words).filter(row=>row.next);
-  })[0];
+    return observations(card,words);
+  });
 }
+const observedLevel=rows=>Math.max(0,...rows.map(row=>row.hintLevel??0));
 function questionTopic(text,book){
   const words=tokens(text);
   return book.filter(card=>observations(card,words).length>0||[...card.keywords,...card.name.split("·")].some(term=>{
@@ -76,7 +85,7 @@ async function resolveTopic(text,book,previous){
   return {};
 }
 function ordinaryHelp(text,book=[]){
-  if(urgent.test(text))return false;
+  if(urgent.test(text)||personInjury(text))return false;
   text=text.trim().replace(/^(?:hallo|hey|привет|здравствуйте)[\s,.!]+/iu,"").replace(/(?:[, ]+пожалуйста|[, ]+bitte)[.!? ]*$/iu,"").replace(/^(?:пожалуйста|bitte)[, ]+/iu,"");
   if(/^(?:(?:we|i) need help|help (?:us|me)) (?:with|finding) /i.test(text))return true;
   const followup=text.match(/^(?:wir brauchen hilfe|ich brauche hilfe|нам нужна помощь|помогите(?: нам)?)[\s,.:;!?–—-]+((?:wie|was|wo|welch\w*|wir|ich|как|что|где|мы|я)\s+.+)$/iu);
@@ -320,8 +329,9 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const prior=previousDemoTurn(book,previous);
       const {card,followUp}=await resolveTopic(text,book,prior);
       const same=card&&prior?.puzzle===card.id;
-      const level=same?Math.min(2,prior.level+1):0;
-      const report=card&&completedObservation(card,text);
+      const reports=card?reportedObservations(card,text):[];
+      const level=Math.max(same?Math.min(2,prior.level+1):0,observedLevel(reports));
+      const report=reports.find(row=>row.next);
       const observation=report?card.observations.indexOf(report):same?prior.observation:-1;
       let answer=clarification[language];
       if(report)answer=report.next[language]??answer;
@@ -428,7 +438,8 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     }
     reading=hintReading(card,sample,withTable);
     if(Object.hasOwn(req.body,"tableReading")&&req.body.tableReading!==reading)fail("Показания датчиков изменились. Подготовьте подсказку заново.");
-    const report=completedObservation(card,v.question);
+    const reports=reportedObservations(card,v.question);
+    const report=reports.find(row=>row.next);
     const confirmed=rule?.when.some(([key])=>["rope","mask","bearItem","puzzle15","pulledRope","activatedMask","triggeredTooth","reachedTileThreshold","plate1Home","plate2Home","plate3Home","plate4Home","tableTop","tableBottom","mortar"].includes(key));
     let observation=-1;
     if(report&&!fixedAnswer&&(!confirmed||card.id==="crystal")){
@@ -439,7 +450,9 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     if(fixedAnswer)return {c,card,answer:v.answer||fixedAnswer,level:v.level??0,reading,reason,fixed:true,observation};
     const prior=await one(`SELECT max(level) AS level FROM krampus_radio_draft WHERE session_id=$1 AND puzzle=$2
       AND epoch=$3 AND revision=$4 AND table_reading IS NOT DISTINCT FROM $5 AND started_at IS NOT NULL`,[c.id,card.id,c.epoch,c.revision,reading]);
-    const level=v.level??Math.min(2,(prior.level??-1)+1);
+    const floor=confirmed?0:observedLevel(reports);
+    const level=v.level??Math.max(floor,Math.min(2,(prior.level??-1)+1));
+    if(floor>0)reason=[reason,"Команда уже описала этот признак загадки."].filter(Boolean).join(" ");
     if(previous?.puzzle===card.id&&!confirmed&&Number.isInteger(previous.dialogue_observation)&&previous.dialogue_observation>=0){
       observation=previous.dialogue_observation;
       return {c,card,answer:v.answer||nextObservationHint(card,observation,c.language,level,clarification[c.language]),level,reason,reading,observation,fixed:true};
