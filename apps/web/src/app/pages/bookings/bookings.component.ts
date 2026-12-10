@@ -2,7 +2,7 @@ import { Component, computed, DestroyRef, effect, inject, signal, untracked } fr
 import { DatePipe, DecimalPipe, NgTemplateOutlet } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
-import { ActivatedRoute, Router, RouterLink } from "@angular/router";
+import { RouterLink } from "@angular/router";
 import QRCode from "qrcode";
 import { catchError, forkJoin, map, of, type Subscription } from "rxjs";
 import { LocationScopeService } from "../../core/location-scope.service";
@@ -122,52 +122,15 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           <label>Дата<input type="date" [(ngModel)]="externalDate" (ngModelChange)="loadExternal()" /></label>
         </div>
       }
-      <header>
-        <div>
-          <h2>Бронирования</h2>
-          <p>Расписание гостей из подключённых систем бронирования</p>
-        </div>
-        <div class="header-tools"><div class="view-switch">
-          <button
-            [class.active]="viewMode() === 'calendar'"
-            (click)="viewMode.set('calendar')"
-          >
-            Календарь</button
-          ><button
-            [class.active]="viewMode() === 'list'"
-            (click)="viewMode.set('list')"
-          >
-            Список
-          </button>
-        </div></div>
-      </header>
-      @if (isManagement()) {
-        <div class="archive-import" [class.mobile-open]="showArchiveImport()">
-          <strong>Импорт истории</strong>
-          <button class="archive-close" type="button" aria-label="Закрыть импорт истории" (click)="closeArchiveImport()">×</button
-          ><label>С<input type="date" [(ngModel)]="archiveFrom" /></label
-          ><label>По<input type="date" [(ngModel)]="archiveTo" /></label
-          ><button [disabled]="archiveLoading() || !archiveClubId()" (click)="importArchive()">
-            {{
-              archiveLoading() ? "Импортируем…" : "Импортировать период"
-            }}</button
-          ><span>{{ archiveNotice() || (allLocations() ? 'Выберите локацию для импорта истории.' : '') }}</span>
+      @if (bookingFeeds().length && viewMode() === "list") {
+        <div class="external-toolbar">
+          <label>Дата<input
+            type="date"
+            [(ngModel)]="externalDate"
+            (ngModelChange)="loadExternal()"
+          /></label>
         </div>
       }
-      <div class="external-toolbar">
-        <div>
-          <h3>Внешние бронирования</h3>
-          <span>Подтверждённые бронирования</span>
-        </div>
-        @if (bookingFeeds().length && viewMode() === "list") {
-          <label
-            >Дата<input
-              type="date"
-              [(ngModel)]="externalDate"
-              (ngModelChange)="loadExternal()"
-          /></label>
-        }
-      </div>
       @if (externalError()) {
         <p class="error">{{ externalError() }}</p>
       }
@@ -567,56 +530,13 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
   `,
   styles: [
     `
-      .view-switch {
-        display: flex;
-        padding: 4px;
-        background: #e9edf5;
-        border-radius: 11px;
-      }
-      .header-tools{display:flex;align-items:center;gap:10px}
       .mobile-booking-controls { display: none; }
-      .view-switch button {
-        padding: 8px 14px;
-        background: transparent;
-        color: #687386;
-        box-shadow: none;
-      }
-      .view-switch button.active {
-        background: #fff;
-        color: var(--ink);
-        box-shadow: 0 2px 8px #19213a15;
-      }
-      .archive-import {
-        display: flex;
-        align-items: end;
-        gap: 12px;
-        margin-top: 20px;
-        padding: 14px 16px;
-        background: #fff;
-        border: 1px solid var(--line);
-        border-radius: 12px;
-      }
-      .archive-import strong {
-        align-self: center;
-      }
-      .archive-import label {
-        max-width: 170px;
-      }
-      .archive-import span {
-        align-self: center;
-        color: var(--muted);
-      }
-      .archive-close { display: none; }
       .external-toolbar {
         display: flex;
-        justify-content: space-between;
+        justify-content: flex-end;
         align-items: end;
         margin-top: 24px;
       }
-      .external-toolbar h3 {
-        margin: 0;
-      }
-      .external-toolbar span,
       .muted {
         color: var(--muted);
       }
@@ -1246,7 +1166,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         box-shadow: none;
       }
       @media (max-width: 900px) {
-        .archive-import,
         .external-toolbar {
           align-items: stretch;
           flex-direction: column;
@@ -1286,7 +1205,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         }
       }
       @media (max-width: 760px) {
-        main > section > header,
         .external-toolbar,
         .day-page-head { display: none; }
         .mobile-booking-controls {
@@ -1315,46 +1233,11 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         .mobile-booking-controls input { display: block; width: 100%; min-width: 0; min-height: 44px; padding: 9px 10px; border-color: #d8dde7; background: #fff; font-size: 14px !important; text-transform: none; letter-spacing: 0; }
         .mobile-booking-controls input[type="date"] { width: 100%; appearance: none; -webkit-appearance: none; }
         .mobile-booking-controls input[type="date"]::-webkit-date-and-time-value { min-width: 0; text-align: left; }
-        .archive-import {
-          display: none;
-        }
-        .archive-import.mobile-open {
-          position: relative;
-          display: flex;
-          margin-top: 16px;
-          padding-top: 48px;
-        }
-        .archive-import.mobile-open strong {
-          position: absolute;
-          top: 18px;
-          left: 16px;
-        }
-        .archive-import.mobile-open .archive-close {
-          position: absolute;
-          top: 9px;
-          right: 9px;
-          display: grid;
-          width: 36px;
-          min-height: 36px;
-          padding: 0;
-          place-items: center;
-          border-radius: 50%;
-          background: #eef1f6;
-          box-shadow: none;
-          color: #344054;
-          font-size: 21px;
-        }
         .qr-dialog {
           padding: 26px 18px 20px;
         }
         .qr-actions {
           grid-template-columns: 1fr;
-        }
-        .archive-import {
-          width: 100%;
-        }
-        .archive-import button {
-          width: 100%;
         }
         .calendar-head {
           display: grid;
@@ -1444,8 +1327,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
 })
 export class BookingsComponent {
   private http = inject(HttpClient);
-  private route = inject(ActivatedRoute);
-  private router = inject(Router);
   private scope = inject(LocationScopeService);
   private bookingsRequest?: Subscription;
   private calendarRequest?: Subscription;
@@ -1473,10 +1354,6 @@ export class BookingsComponent {
   });
   readonly noBookingFeeds = computed(() => this.scope.ready() && !!this.catalog() && !this.bookingFeeds().length);
   readonly catalogError = computed(() => this.allLocations() || this.noBookingFeeds() ? this.catalog()?.error || "" : "");
-  readonly archiveClubId = computed(() => {
-    const feed = this.bookingFeeds()[0];
-    return !this.allLocations() && feed?.kind === "timeToGrow" ? feed.id : null;
-  });
   externalBookings = signal<ExternalBooking[]>([]);
   dailyBookingGroups = computed(() => {
     const scheduled: ExternalBooking[] = [];
@@ -1515,11 +1392,6 @@ export class BookingsComponent {
   externalDate = this.localDate(new Date());
   games = signal<Game[]>([]);
   selectedGames: Record<string, string> = {};
-  archiveFrom = "2026-04-01";
-  archiveTo = this.localDate(new Date());
-  archiveLoading = signal(false);
-  archiveNotice = signal("");
-  showArchiveImport = signal(false);
   viewMode = signal<"calendar" | "list">(
     typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches
       ? "list"
@@ -1534,7 +1406,6 @@ export class BookingsComponent {
   calendarErrors = signal<string[]>([]);
   weekDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
   constructor() {
-    this.route.queryParamMap.subscribe((params) => this.showArchiveImport.set(params.get("history") === "1"));
     effect(() => {
       if (!this.scope.ready()) return;
       const locationId = this.scope.locationId();
@@ -1562,10 +1433,6 @@ export class BookingsComponent {
     this.http
       .get<Game[]>("/api/games")
       .subscribe({ next: (games) => this.games.set(games) });
-  }
-  closeArchiveImport() {
-    this.showArchiveImport.set(false);
-    void this.router.navigate([], { relativeTo: this.route, queryParams: { history: null }, queryParamsHandling: "merge", replaceUrl: true });
   }
   private localDate(date: Date) {
     const offset = date.getTimezoneOffset() * 60_000;
@@ -2094,56 +1961,6 @@ export class BookingsComponent {
       next: ({confirmed}) => { this.bookings.update(items=>items.map(item=>item.id===booking.id?{...item,confirmed}:item)); this.confirmingId.set(null); },
       error: () => { this.confirmingId.set(null); this.error.set("Не удалось изменить подтверждение брони."); },
     });
-  }
-  importArchive() {
-    const clubId = this.archiveClubId();
-    if (!clubId || this.archiveFrom > this.archiveTo) return;
-    const dates: string[] = [];
-    for (
-      let date = new Date(`${this.archiveFrom}T00:00:00Z`),
-        end = new Date(`${this.archiveTo}T00:00:00Z`);
-      date <= end;
-      date = new Date(date.getTime() + 86_400_000)
-    )
-      dates.push(date.toISOString().slice(0, 10));
-    this.archiveLoading.set(true);
-    this.archiveNotice.set("");
-    this.http
-      .post<{
-        imported: number;
-        failedDates: { date: string }[];
-        failedBookings: { externalId: string }[];
-      }>("/api/time-to-grow/import", {
-        clubId,
-        dates,
-        createSessions: true,
-      })
-      .subscribe({
-        next: (result) => {
-          this.archiveLoading.set(false);
-          const failed =
-            result.failedDates.length + result.failedBookings.length;
-          this.archiveNotice.set(
-            `Импортировано броней: ${result.imported}${failed ? ` · ошибок: ${failed}` : ""}`,
-          );
-          this.load();
-        },
-        error: () => {
-          this.archiveLoading.set(false);
-          this.archiveNotice.set("Импорт не выполнен.");
-        },
-      });
-  }
-  isManagement() {
-    try {
-      return ["OWNER", "ADMIN"].includes(
-        JSON.parse(
-          atob((sessionStorage.getItem("access_token") || "").split(".")[1]),
-        ).role,
-      );
-    } catch {
-      return false;
-    }
   }
   start(b: Booking) {
     this.http
