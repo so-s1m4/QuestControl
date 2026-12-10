@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import subprocess
+from krampus_voice import render_voice
 import numpy as np
 from faster_whisper import WhisperModel
 from faster_whisper.tokenizer import Tokenizer
@@ -72,9 +73,7 @@ class Speech(BaseHTTPRequestHandler):
                 body = json.dumps(recognize(pcm, lang)).encode()
                 mime = "application/json"
             elif op in ("speak", "frost") and size < 2400:
-                wav = run(["espeak-ng", "--stdout", "-v", lang, "-p", "16" if op == "frost" else "26", "-s", "138", "--stdin"], data)
-                body = run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-af", "aecho=0.85:0.65:38:0.18",
-                            "-f", "mp3", "-b:a", "64k", "pipe:1"], wav)
+                body = render_voice(data.decode("utf-8"), lang, frost=op == "frost")
                 mime = "audio/mpeg"
             else:
                 return self.send_error(404)

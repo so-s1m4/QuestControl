@@ -14,3 +14,5 @@ h1::after{content:"";display:block;width:65%;height:3px;margin-top:5px;backgroun
 @media (orientation:landscape){.handset{background-position:center 36%}.controls{justify-self:end;align-self:flex-end;width:48%;padding-bottom:max(12px,env(safe-area-inset-bottom))}.ptt{width:clamp(72px,23dvh,120px)}.caption strong{font-size:20px}}
 .demo-result{box-sizing:border-box;align-self:center;width:min(92%,34rem);margin:1rem 0;padding:1rem 1.25rem;background:#061216ed;color:#fff4db;border:1px solid #aa7743;border-radius:1rem;overflow-wrap:anywhere}
 .demo-result h2{margin:0;color:#ffbb70;font:600 .85rem/1.35 system-ui}.demo-result p{margin:.25rem 0 1rem;font:500 1.05rem/1.4 system-ui}.demo-result p:last-child{margin-bottom:0}
+
+.demo-result audio{width:100%;margin-top:.65rem}

@@ -9,6 +9,7 @@
       <p [attr.lang]="reply.language">{{reply.text || (de()?'Keine Sprache erkannt.':'Речь не распознана.')}}</p>
       <h2>{{de()?'Vorschlag von Krampus':'Что предлагает Крампус'}}</h2>
       <p [attr.lang]="reply.language">{{reply.answer || demoFallback(reply.kind,reply.language)}}</p>
+      @if(reply.audio){<audio controls preload="none" [src]="reply.audio" [attr.aria-label]="de()?'Stimme von Krampus anhören':'Послушать голос Крампуса'"></audio>}
     </section>
   }
   <div class="controls">

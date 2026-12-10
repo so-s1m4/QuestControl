@@ -9,7 +9,7 @@ host:{"(window:blur)":"release()","(window:pagehide)":"release()"}})
 export class RadioPhoneComponent implements OnDestroy {
   private params=new URLSearchParams(location.hash.slice(1));
   readonly demo=!this.params.has("channel") && new URLSearchParams(location.search).get("demo")==="1";
-  result=signal<{language?:string|null;text:string;kind:string;answer:string|null}|null>(null);
+  result=signal<{audio?:string|null;language?:string|null;text:string;kind:string;answer:string|null}|null>(null);
   demoFallback(kind:string,language?:string|null){
     const repeat=kind==="unclear";
     switch(language??(this.de()?"de":"ru")){

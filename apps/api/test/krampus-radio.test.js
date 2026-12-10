@@ -68,6 +68,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       await pg.query("UPDATE sessions SET status='ENDED'");
       const demo=()=>call("/krampus-radio/demo/question",{language:"ru",data:"YQ=="});
       const hint=await demo();
+      assert.match(hint.audio,/^data:audio\/mpeg;base64,/);
       assert.equal(hint.text,transcript.text);
       assert.match(hint.answer,/подставке у медведя/i);
       transcript={text:"What should we do with the mask?",language:"en",unclear:false};
@@ -128,8 +129,8 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const lastItem=await call(base+"/proposal",tableTurn);
   assert.equal(lastItem.topicId,"ankh");assert.match(lastItem.answer,/медвед/);assert.match(lastItem.reason,/4 из 5/);
   const {createHash:hashAudio}=await import("node:crypto");
-  const itemKey=hashAudio("sha256").update(JSON.stringify([lastItem.answer,"ru","winter","espeak-winter-1",null])).digest("hex");
-  await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg')",[itemKey,Buffer.from("fixture")]);
+  const itemKey=hashAudio("sha256").update(JSON.stringify([lastItem.answer,"ru","winter","piper-krampus-1",null])).digest("hex");
+  await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[itemKey,Buffer.from("fixture")]);
   const guarded=await call(base+"/draft",{...tableTurn,tableReading:lastItem.tableReading,answer:lastItem.answer});
   tableValues.table4=0;
   await call(base+"/"+guarded.id+"/send",{},409);
@@ -183,8 +184,8 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const staleMask=await call(base+"/proposal",maskTurn);
   assert.match(staleMask.answer,/масок/);
   staleSensors=false;
-  const maskKey=hashAudio("sha256").update(JSON.stringify([mask.answer,"ru","winter","espeak-winter-1",null])).digest("hex");
-  await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg')",[maskKey,Buffer.from("fixture")]);
+  const maskKey=hashAudio("sha256").update(JSON.stringify([mask.answer,"ru","winter","piper-krampus-1",null])).digest("hex");
+  await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[maskKey,Buffer.from("fixture")]);
   const maskDraft=await call(base+"/draft",{...maskTurn,tableReading:mask.tableReading,answer:mask.answer});
   if(!real){
     tableValues.plate2Move=1;
@@ -276,8 +277,8 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const b=(await pg.query("SELECT cards FROM krampus_radio_book")).rows[0];
     const hint=b.cards[0].levels.ru[0];
     const {createHash}=await import("node:crypto");
-    const key=createHash("sha256").update(JSON.stringify([hint,"ru","winter","espeak-winter-1",null])).digest("hex");
-    await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg')",[key,Buffer.from("fixture")]);
+    const key=createHash("sha256").update(JSON.stringify([hint,"ru","winter","piper-krampus-1",null])).digest("hex");
+    await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[key,Buffer.from("fixture")]);
   }
   const input={session,puzzle:"crystal",epoch:1,question,level:0};
   const ts=performance.now(),d=await call(base+"/draft",input);
