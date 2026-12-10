@@ -52,7 +52,7 @@ function observations(card,words){
 }
 function reportedObservations(card,question){
   // Questions, conditional and negated actions do not establish completion.
-  return question.split(/[,;.!?]/u).flatMap(clause=>{
+  return question.split(/[,;.!?]|\s+(?:aber|but|но)\s+/iu).flatMap(clause=>{
     const words=tokens(clause);
     if(words.some(w=>["not","never","if","should","could","would","haven","didn","не","нет","если","бы","надо","можно","nicht","kein","keine","wenn","sollen","soll","würden","falls","ob","ли","хотим","собираемся"].includes(w))||
        /^(?:а )?(?:did we|have we|what if|что если|разве|haben wir|habt ihr)\s/iu.test(clause.trim()))return [];

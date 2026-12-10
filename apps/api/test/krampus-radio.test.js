@@ -33,6 +33,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/070-krampus-bear-mouth.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/071-krampus-puzzle-scenes.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/072-krampus-observed-light.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/074-krampus-constellation.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.set("trust proxy","loopback");app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -104,6 +105,10 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
         transcript={text,language,unclear:false};
         return call("/krampus-radio/demo/question",{data:"YQ==",previous},200,{"X-Forwarded-For":"192.0.2.3"});
       };
+      const stars=await turn("Их app пробиотен ред mit Sternenbilde Lösung aber ich verstehe nicht, was ich weitermachen muss.","de");
+      assert.match(stars.answer,/Sternkarte.*Habt ihr.*Buchstabenzylinder/);
+      const again=await turn("Wie geht es weiter?","de",stars.context);
+      assert.match(again.answer,/fünf größten Sterne/);
       const table=await turn("Чего не хватает на столе?","ru");
       assert.match(table.answer,/Какие предметы/);
       const list=await turn("У нас там уже лежат книга, кристалл и кубок","ru",table.context);
