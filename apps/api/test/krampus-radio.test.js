@@ -8,6 +8,7 @@ import { Server } from "socket.io";
 import { attachRadio } from "../../../agents/room-agent/src/krampus-radio.js";
 import {io as connectRadio} from "socket.io-client";
 import { registerRadio,classify } from "../src/krampus-radio.js";
+import { prepareRadioTopics } from "../src/krampus-dialogue.js";
 
 test("one approved recording survives duplicate delivery, expiry, stage and game changes",async t=>{
   const pg=new PGlite();t.after(()=>pg.close());
@@ -141,7 +142,11 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const turn={session,epoch:1,questionKey};
   await t.test("semantic matching can select a book topic but cannot compose a hint or override an alert",async()=>{
     const matcher=express();matcher.use(express.json());
-    let id="grid",calls=0;
+    let id="grid",calls=0,prepared;
+    matcher.post("/topics/prepare",(req,res)=>{
+      prepared=req.body.cards;
+      res.json({ready:true});
+    });
     matcher.post("/topic",(req,res)=>{
       calls++;
       assert.ok(req.body.cards.find(card=>card.id==="grid").examples.some(line=>line.includes("Eisen")));
@@ -151,6 +156,10 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const old=process.env.KRAMPUS_WRITER_URL;
     process.env.KRAMPUS_WRITER_URL="http://127.0.0.1:"+mock.address().port;
     try{
+      await pg.query("UPDATE krampus_radio_book SET writer='book' WHERE game_id=$1",[game]);
+      await prepareRadioTopics(pg);
+      assert.ok(prepared.find(card=>card.id==="grid").examples.some(line=>line.includes("Eisen")));
+      assert.ok(prepared.some(card=>card.id==="@continue"));
       const ask=()=>call(base+"/proposal",{...turn,question:"Uns versperren lauter Eisenstangen den Weg."});
       const hint=await ask();assert.equal(hint.topicId,"grid");assert.match(hint.reason,/по смыслу/);
       assert.doesNotMatch(hint.answer,/Unapproved/);
@@ -158,6 +167,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       await call(base+"/proposal",{...turn,question:"Die Maske gibt keinen Ton von sich."},409);
       assert.equal(calls,2);assert.deepEqual(deliveries,[]);
     }finally{
+      await pg.query("UPDATE krampus_radio_book SET writer='qwen' WHERE game_id=$1",[game]);
       if(old===undefined)delete process.env.KRAMPUS_WRITER_URL;else process.env.KRAMPUS_WRITER_URL=old;
       await new Promise(resolve=>mock.close(resolve));
     }

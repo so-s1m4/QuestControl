@@ -10,22 +10,40 @@ export function isFollowUp(text) {
   return followUps.some(pattern=>pattern.test(clean));
 }
 
-export async function inferTopic(text, book, previous) {
-  // Semantic similarity suggests a topic only. It cannot establish that an action took place.
+function topicDescriptions(book,withFollowUp) {
   const cards=book.map(card=>{
     const examples=(card.observations??[]).flatMap(row=>row.clues).filter(clue=>clue.trim().split(/\s+/).length>=5);
     return {id:card.id,examples:(examples.length?examples:[card.signs,card.difficulty]).slice(0,8)};
   });
-  if(previous)cards.push({id:"@continue",examples:[
+  if(withFollowUp)cards.push({id:"@continue",examples:[
     "Den Hinweis haben wir schon ausprobiert. Kannst du es genauer erklären?",
     "What do you mean by that last hint? We need another clue.",
     "Мы уже попробовали то, что ты сказал. Подскажи немного конкретнее."
   ]});
+  return cards;
+}
+
+function requestMatcher(route,body,timeout) {
+  return fetch((process.env.KRAMPUS_WRITER_URL||"http://krampus-writer:8083")+route,{
+    method:"POST",headers:{"content-type":"application/json"},signal:AbortSignal.timeout(timeout),
+    body:JSON.stringify(body)
+  });
+}
+
+export async function prepareRadioTopics(db) {
+  const {rows}=await db.query(`SELECT b.cards FROM krampus_radio_book b JOIN games g ON g.id=b.game_id
+    JOIN rooms r ON r.id=g.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled`);
+  for(const book of rows){
+    const response=await requestMatcher("/topics/prepare",{cards:topicDescriptions(book.cards,true)},20000);
+    if(!response.ok)throw Error("Topic preparation failed: "+response.status);
+    await response.json();
+  }
+}
+
+export async function inferTopic(text, book, previous) {
+  // Semantic similarity suggests a topic only. It cannot establish that an action took place.
   try {
-    const response=await fetch((process.env.KRAMPUS_WRITER_URL||"http://krampus-writer:8083")+"/topic",{
-      method:"POST",headers:{"content-type":"application/json"},signal:AbortSignal.timeout(2200),
-      body:JSON.stringify({question:text,cards})
-    });
+    const response=await requestMatcher("/topic",{question:text,cards:topicDescriptions(book,Boolean(previous))},6500);
     if(response.ok){
       const {id}=await response.json();
       if(previous&&id==="@continue")return {card:previous,followUp:true,reason:"Команда уточняет предыдущую подсказку."};

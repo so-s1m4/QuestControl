@@ -69,7 +69,7 @@ async function resolveTopic(text,book,previous){
   const matches=questionTopic(focused,book.cards);
   if(matches.length)return {card:selectTopic(matches,focused)};
   if(isFollowUp(text))return {card:book.cards.find(card=>card.id===previous?.puzzle),followUp:true,reason:"Команда продолжила предыдущий вопрос."};
-  if(book.writer!=="book"&&tokens(text).length>=3){
+  if(tokens(text).length>=3){
     const inferred=await inferTopic(focused,book.cards,book.cards.find(card=>card.id===previous?.puzzle));
     if(inferred)return inferred;
   }

@@ -18,9 +18,14 @@ class Writer(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = int(self.headers["Content-Length"])
-            if self.path not in ("/phrase", "/topic") or not 1 <= length <= 128000:
+            if self.path not in ("/phrase", "/topic", "/topics/prepare") or not 1 <= length <= 128000:
                 return self.send_error(400)
             request = json.loads(self.rfile.read(length))
+            if self.path == "/topics/prepare":
+                for card in request["cards"]:
+                    if card["examples"]:
+                        matcher.descriptions(tuple(card["examples"]))
+                return self.reply({"ready": True})
             if self.path == "/topic":
                 topic = matcher.match(request["question"], request["cards"])
                 return self.reply({"id": topic})

@@ -1,5 +1,6 @@
 import {startKrampusObserver} from "./krampus-progress.js";
 import {registerRadio} from "./krampus-radio.js";
+import {prepareRadioTopics} from "./krampus-dialogue.js";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -5029,6 +5030,12 @@ async function runTelegramNotifications() {
 }
 server.listen(env.PORT, "0.0.0.0", () => {
   startKrampusObserver(db,roomAgentRequest);
+  // The writer can finish loading after the API starts accepting room commands.
+  const warmRadio = attempts => prepareRadioTopics(db).catch(error => {
+    if(attempts>1)setTimeout(()=>void warmRadio(attempts-1),5000).unref();
+    else console.warn("Krampus topic preparation unavailable",error.message);
+  });
+  void warmRadio(4);
   console.log(`QuestControl API listening on ${env.PORT}`);
   void telegramBot.start();
   const flushCheckins=()=>checkinOutbox.runOnce().catch(error=>console.error("Check-in outbox scheduler failed",{code:error?.code||error?.name}));
