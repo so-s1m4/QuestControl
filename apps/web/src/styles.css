@@ -980,3 +980,13 @@ html.dark-theme body.management-shell app-bookings > main > section .booking-con
   color: var(--booking-accent-ink) !important;
   box-shadow: none !important;
 }
+
+html.dark-theme body.management-shell app-krampus main > section .session-timer button.danger-solid {
+  background: #882934 !important;
+  border-color: #bc5260 !important;
+  color: #fff !important;
+}
+html.dark-theme body.management-shell app-krampus main > section .connection.online {
+  background: #182c22;
+  color: #a6e7bf;
+}

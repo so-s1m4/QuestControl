@@ -44,8 +44,9 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
   <main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/krampus/power">Питание комнаты</a><a routerLink="/bookings">Бронирования</a><a class="sessions-nav" routerLink="/sessions">Сессии</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
   <section>
     <header><div><h2>Krampus House</h2></div>
-      <div class="connections"><span class="connection" [class.online]="agentOnline()">{{agentOnline()?"Agent online":"Agent offline"}}</span><span class="connection" [class.online]="arduinoOnline()">{{arduinoOnline()?"Arduino online":"Arduino offline"}}</span></div>
+      <div class="connections"><span class="connection" [class.online]="agentOnline()">{{agentOnline()?"Pi на связи":"Pi · нет связи"}}</span><span class="connection" [class.online]="arduinoOnline()">{{arduinoOnline()?"Arduino подключена":"Arduino · нет связи"}}</span></div>
     </header>
+    <nav class="room-tabs" aria-label="Разделы комнаты"><a routerLink="/krampus" aria-current="page">Управление игрой</a><a routerLink="/krampus/power">Питание комнаты</a></nav>
     @if(error()){<p class="error">{{error()}} <button class="inline" (click)="loadRoom()">Повторить</button></p>}
     @if(notice()){<p class="notice">{{notice()}}</p>}
     @if(activeDoorbellCall();as call){
@@ -61,64 +62,84 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
     }
     @if(loading()){<div class="empty"><b>Подключение к Krampus…</b><span>Ищем комнату и room-agent.</span></div>}
     @else if(!roomId()){<div class="empty"><b>Комната Krampus не настроена</b><span>Создайте комнату с «Krampus» в названии и привяжите устройство с agent_id.</span></div>}
-    @else{<div class="krampus-workspace"><div class="control-pane">
+    @else{
+      <div class="talk-strip">
+        <button class="room-talk" [class.recording]="recording()" [attr.aria-pressed]="recording()"
+          [disabled]="!roomId()" (pointerdown)="startTalking($event)" (pointerup)="stopTalking()" (pointercancel)="stopTalking()"
+          (lostpointercapture)="stopTalking()" (blur)="stopTalking()" (window:blur)="stopTalking()"
+          (keydown.space)="startTalking($event)" (keyup.space)="stopTalking()"
+          (keydown.enter)="startTalking($event)" (keyup.enter)="stopTalking()">
+          {{recording()?'Говорите · отпустите для завершения':'Удерживать и говорить'}}
+        </button>
+        <span role="status">{{voiceStatus()}}</span>
+      </div>
       <article class="session-timer" [class.running]="activeSession()?.status==='RUNNING'">
-        <div><span>ИГРОВАЯ СЕССИЯ</span><b>{{activeSession()?'Таймер запущен':'Новая игра'}}</b><small>{{activeSession()?roomName():'Запуск синхронизируется на всех устройствах'}}</small></div>
+        <div><span>ИГРОВАЯ СЕССИЯ</span><b>{{activeSession()?.status==='PAUSED'?'Пауза':activeSession()?'Игра идёт':'Новая игра'}}</b><small>{{activeSession()?roomName():'Запуск синхронизируется на всех устройствах'}}</small></div>
         <strong>{{timerText()}}</strong>
         @if(activeSession()){<button class="finish-session" [disabled]="sessionBusy()" (click)="finishSession()">{{sessionBusy()?'Завершаем…':'Завершить'}}</button>}
-        @else{<label><span>Минут</span><input type="number" min="5" max="240" step="5" [ngModel]="sessionMinutes()" (ngModelChange)="sessionMinutes.set(+$event)"></label><button class="start-session" [disabled]="sessionBusy()" (click)="startSession()">{{sessionBusy()?'Запускаем…':'▶ Запустить таймер'}}</button>}
+        @else{<label><span>Минут</span><input type="number" min="5" max="240" step="5" [ngModel]="sessionMinutes()" (ngModelChange)="sessionMinutes.set(+$event)"></label><button class="start-session" [disabled]="sessionBusy()" (click)="startSession()">{{sessionBusy()?'Запускаем…':'Начать игру'}}</button>}
+        <button class="danger-solid" [disabled]="busy()" (click)="command('ESTOP',true)">Аварийный стоп</button>
       </article>
 
-      <div class="krampus-actions"><button class="start" [disabled]="busy()" (click)="command('START')">START</button><button [disabled]="busy()" (click)="command('STATUS')">STATUS</button><button class="danger-solid" [disabled]="busy()" (click)="command('RESET',true)">RESET</button><button class="danger-solid" [disabled]="busy()" (click)="command('ESTOP',true)">ESTOP</button></div>
-      <div class="krampus-layout">
-        <article class="control-card">
-          <h3>Свет и атмосфера</h3>
-          <div class="control-section"><span class="section-label">Режим света</span><div class="button-grid"><button [disabled]="busy()" (click)="command('LIGHT UV')">UV</button><button [disabled]="busy()" (click)="command('LIGHT WHITE')">Белый</button><button [disabled]="busy()" (click)="command('LIGHT OK')">Игровой</button><button [disabled]="busy()" (click)="command('LIGHT OFF')">Выключить</button></div></div>
-          <div class="control-section"><span class="section-label">Разовые действия</span><div class="button-grid"><button [disabled]="busy()" (click)="command('MASK SOUND')">Звук маски</button><button class="secondary-danger" [disabled]="busy()" (click)="command('LIGHT RESET',true)">Сброс света</button></div></div>
+      <article class="manual-panel zone" aria-labelledby="manual-heading">
+        <div class="manual-head">
+          <h3 id="manual-heading">Управление комнатой</h3>
+          <label>Механизм <select [ngModel]="manualGroup()" (ngModelChange)="manualGroup.set($event)">
+            @for(group of manualGroups;track group.name){<option [ngValue]="group">{{group.name}}</option>}
+          </select></label>
+        </div>
+        <div class="button-grid">
+          @for(action of manualGroup().actions;track action[1]){
+            <button [disabled]="busy() || !agentOnline()" (click)="manualCommand(action)">{{action[0]}}</button>
+          }
+        </div>
+        @if(manualGroup()===manualGroups[0]){
+          <p aria-live="polite">{{lidStatus()}}</p>
+        }
+        @if(!agentOnline()){<small>Ожидаем связь с Raspberry Pi</small>}
+      </article>
+      <div class="mobile-panes"><button [attr.aria-pressed]="mobilePane()==='team'" (click)="mobilePane.set('team')">Команда @if(radio.questionKey && mobilePane()!=='team'){ · Вопрос}</button><button [attr.aria-pressed]="mobilePane()==='game'" (click)="mobilePane.set('game')">Ход игры</button></div>
+      @if(radio.state?.question?.kind==='help'){<p role="alert" class="help-call">Команда просит остановить игру или зовёт на помощь.</p>}
+      <div class="krampus-workspace" [class.show-team]="mobilePane()==='team'"><div class="control-pane">
+      <h3>Ход игры</h3>
+      @if(!freshSensors()){<p role="status">{{sensorTime() ? 'Данные устарели · '+(sensorTime()|date:'HH:mm:ss') : 'Ожидаем показания датчиков'}}</p>}
+      @for(zone of zones;track zone.name){
+        <article class="zone"><h4>{{zone.name}}</h4>
+        @for(key of zone.keys;track key){
+          <div class="reading"><span>{{sensorLabel(key)}}</span><b [class.detected]="freshSensors() && sensors()[key]!=null && sensorActive(key,sensors()[key])">{{sensors()[key]==null?'Нет данных':sensorValue(key,sensors()[key])}}</b></div>
+          @if(radio.observation(key,activeSession()?.id)){<small>{{radio.observation(key,activeSession()?.id)}}</small>}
+        }
+        @if(zone.name==='Крышка стола' && freshSensors() && sensors()['tableTop']===1 && sensors()['tableBottom']===1){<p role="alert">Противоречивые показания концевиков</p>}
+        @if(zone.name==='Крышка стола' && freshSensors() && sensors()['tableTop']===0 && sensors()['tableBottom']===0){<small>Крайнее положение не подтверждено</small>}
+        @if(zone.commands?.length){
+          <details><summary>Действия с механизмом</summary><div class="button-grid">
+            @for(action of zone.commands;track action[1]){<button [disabled]="busy()" (click)="command(action[1],action[1].includes('RESET'))">{{action[0]}}</button>}
+          </div></details>
+        }
+        @if(zone.puzzle && radio.book?.enabled && radio.book?.cards?.length && activeSession() && radio.hasCard(zone.puzzle)){<button [disabled]="radio.busy" (click)="radio.stage(zone.puzzle)">Выбрать тему вопроса</button>}
         </article>
-        <article class="control-card">
-          <h3>Механизмы</h3>
-          <div class="switch-list">
-            <div class="switch-row"><span><b>Дверь</b><small>{{toggleText('door','Закрыта','Открыта')}}</small></span><button class="switch" role="switch" [class.on]="toggleOn('door')" [attr.aria-checked]="toggleOn('door')" [disabled]="busy()" (click)="toggle('door','DOOR OPEN','DOOR CLOSE')"><i></i></button></div>
-            <div class="switch-row"><span><b>Стол</b><small>{{toggleText('table','Закрыт','Открыт')}}</small></span><button class="switch" role="switch" [class.on]="toggleOn('table')" [attr.aria-checked]="toggleOn('table')" [disabled]="busy()" (click)="toggle('table','TABLE OPEN','TABLE CLOSE')"><i></i></button></div>
-            <div class="switch-row"><span><b>Ножка стола</b><small>{{toggleText('tableLeg','Магнит включён · светодиод выключен','Магнит выключен · светодиод включён')}}</small></span><button class="switch" role="switch" [class.on]="toggleOn('tableLeg')" [attr.aria-checked]="toggleOn('tableLeg')" [disabled]="busy()" (click)="toggle('tableLeg','TABLE LEG OPEN','TABLE LEG CLOSE')"><i></i></button></div>
-          </div>
-          <div class="control-section"><span class="section-label">Медведь</span><div class="button-grid"><button [disabled]="busy()" (click)="command('BEAR OPEN')">Открыть</button><button [disabled]="busy()" (click)="command('BEAR CLOSE')">Закрыть</button><button [disabled]="busy()" (click)="command('BEAR SOUND')">Включить звук</button></div></div>
-          <div class="control-section"><span class="section-label">Пятнашки</span><div class="button-grid"><button [disabled]="busy()" (click)="command('PUZZLE SOLVE')">Решить пятнашки</button><button class="secondary-danger" [disabled]="busy()" (click)="command('PUZZLE RESET',true)">Сбросить пятнашки</button></div></div>
-        </article>
-        <article class="control-card">
-          <h3>Печка</h3>
-          <div class="switch-list">
-            <div class="switch-row"><span><b>Печка решена</b><small>{{toggleText('ovenUv','Не решена','Решена')}}</small></span><button class="switch" role="switch" [class.on]="toggleOn('ovenUv')" [attr.aria-checked]="toggleOn('ovenUv')" [disabled]="busy()" (click)="toggle('ovenUv','OVEN UV ON','OVEN UV OFF')"><i></i></button></div>
-            <div class="switch-row"><span><b>Движение печки</b><small>{{toggleText('ovenMove')}}</small></span><button class="switch" role="switch" [class.on]="toggleOn('ovenMove')" [attr.aria-checked]="toggleOn('ovenMove')" [disabled]="busy()" (click)="toggle('ovenMove','OVEN MOVE ON','OVEN MOVE OFF')"><i></i></button></div>
-          </div>
-        </article>
-        <article class="control-card"><h3>Звуки</h3><div class="button-grid"><button [disabled]="busy()" (click)="sound('play','alert.mp3')">ALERT</button><button [disabled]="busy()" (click)="sound('play','calling.mp3')">CALLING</button><button class="danger-solid" [disabled]="busy()" (click)="sound('stop')">STOP</button></div>
-        </article>
-      </div>
-      <div class="sensor-heading"><h3>Датчики</h3>@if(sensorEntries().length){<div class="sensor-summary"><span><b>{{sensorSummary().correct}}</b> активны</span><span><b>{{sensorSummary().incorrect}}</b> неактивны</span><span><b>{{sensorSummary().total}}</b> всего</span></div>}</div><div class="sensor-grid">@for(item of sensorEntries();track item[0]){<article><span>{{sensorLabel(item[0])}}</span><b [class.active]="sensorActive(item[0],item[1])">{{sensorValue(item[0],item[1])}}</b></article>}@empty{<div class="empty compact">Нет данных от датчиков</div>}</div>
-      <h3>Serial-консоль</h3><div class="terminal">@for(line of logLines();track $index){<div><time>{{logTime(line)}}</time><b>{{line.direction||"—"}}</b><code>{{line.line||""}}</code></div>}@empty{<span>Нет данных</span>}</div>
+      }
+      <details class="maintenance"><summary>Диагностика и порт Arduino</summary>      <div class="krampus-actions"><button class="start" [disabled]="busy()" (click)="command('START')">Старт контроллера</button><button [disabled]="busy()" (click)="command('STATUS')">Статус</button><button class="danger-solid" [disabled]="busy()" (click)="command('RESET',true)">Сброс</button></div>
+<div class="reading"><span>Резервный вход стола</span><b>{{sensors()['spareTable']==null?'Нет данных':sensorValue('spareTable',sensors()['spareTable'])}}</b></div><h3>Serial-консоль</h3><div class="terminal">@for(line of logLines();track $index){<div><time>{{logTime(line)}}</time><b>{{line.direction||"—"}}</b><code>{{line.line||""}}</code></div>}@empty{<span>Нет данных</span>}</div>
       <div class="service-settings">
         <article class="serial-settings">
           <div><span>ARDUINO SERIAL</span><h3>Порт подключения</h3><p>Для клонов чаще всего используется <code>/dev/ttyUSB0</code>, для оригинальных плат — <code>/dev/ttyACM0</code>.</p></div>
           <label><span>Путь устройства</span><input list="serial-ports" [ngModel]="serialPort()" (ngModelChange)="serialPort.set($event)" placeholder="/dev/ttyUSB0" autocomplete="off"><datalist id="serial-ports"><option value="/dev/ttyUSB0"><option value="/dev/ttyUSB1"><option value="/dev/ttyACM0"><option value="/dev/ttyACM1"></datalist></label>
           <button [disabled]="savingSerial()||!serialPort().trim()" (click)="saveSerialPort()">{{savingSerial()?"Подключение…":"Применить порт"}}</button>
         </article>
-      </div></div>
+      </div></details></div>
       <section class="communication" aria-label="Связь с командой">
         <h3>Связь с командой</h3>
-        <button class="room-talk" [class.recording]="recording()" [disabled]="busy()||!agentOnline()" (pointerdown)="startTalking($event)" (pointerup)="stopTalking()" (pointercancel)="stopTalking()" (pointerleave)="stopTalking()" (keydown.space)="startTalking($event)" (keyup.space)="stopTalking()">{{recording()?"Говорите…":"Говорить в колонку комнаты"}}</button>
-        <p aria-live="polite">{{voiceStatus()}}</p>
-      <app-krampus-radio [room]="roomId()" [session]="activeSession()?.id||''"/>
+      <app-krampus-radio #radio [room]="roomId()" [session]="activeSession()?.id||''"/>
           <div class="voice-hints">
-            <h4>Голосовые подсказки</h4>
-            <p>Загрузите готовую запись и отправляйте её игрокам одним нажатием.</p>
+            <h4>Готовые записи</h4>
+            <details class="upload-details"><summary>Добавить запись</summary>
             <div class="hint-upload">
               <label>Название<input maxlength="120" placeholder="Например: Посмотрите под столом" [ngModel]="hintName()" (ngModelChange)="hintName.set($event)"></label>
               <label class="file-picker">🎵 {{hintFileName()||"Выбрать аудиофайл"}}<input type="file" accept=".mp3,.wav,.ogg,.webm,.m4a,audio/mpeg,audio/wav,audio/ogg,audio/webm,audio/mp4" (change)="selectHintFile($event)"></label>
               <button [disabled]="busy()||!hintName().trim()||!hintFile()" (click)="uploadHint()">Добавить</button>
             </div>
-            <div class="hint-list">
+            </details><div class="hint-list">
               @for(hint of voiceHints();track hint.id){
                 <div class="hint-row">
                   <span><b>{{hint.name}}</b><small>{{hint.file_name}} · {{fileSize(hint.size_bytes)}}</small></span>
@@ -134,6 +155,7 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
       </section></div>
     }
   </section></main>`,
+  styleUrls:["./room-tabs.css"],
   styles:[`
   .connections{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}.connection{padding:8px 12px;border-radius:20px;background:#feecef;color:#ad2436}.connection.online{background:#e4f7ed;color:#137344}.notice{padding:12px 14px;border-radius:8px;background:#ecfdf3;color:#067647}.inline{padding:4px 8px;margin-left:8px;background:transparent;color:inherit;border:1px solid currentColor;box-shadow:none}
   .help-call{display:grid;grid-template-columns:1fr auto;gap:18px;margin:20px 0;padding:20px;border:2px solid #e43d50;border-radius:14px;background:linear-gradient(135deg,#fff1f2,#fff);box-shadow:0 12px 35px #b4231830}.help-call-copy{display:flex;align-items:center;gap:14px}.help-call-copy small{color:#b42318;font-size:10px;font-weight:900;letter-spacing:.12em}.help-call-copy h3{margin:3px 0;color:#8f1d2c;font-size:25px}.help-call-copy p{margin:0;color:#7a3440}.help-pulse{display:grid;place-items:center;width:52px;height:52px;border-radius:50%;background:#d92d42;color:#fff;font-size:30px;font-weight:900;animation:help-pulse 1.2s infinite}.help-call-actions{display:flex;align-items:center;gap:8px}.help-call-actions button{white-space:nowrap}.ack-button{background:#168653}@keyframes help-pulse{50%{box-shadow:0 0 0 12px #d92d4218}}
@@ -158,6 +180,16 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
   @media(max-width:800px){.serial-settings{grid-template-columns:1fr}.serial-settings button{width:100%}}
   @media(max-width:700px){.help-call{grid-template-columns:1fr}.help-call-actions{align-items:stretch;flex-direction:column}}
   @media(max-width:600px){.summary{grid-template-columns:1fr}.session-timer{grid-template-columns:1fr auto}.session-timer>div{grid-column:1/-1}.session-timer label{justify-self:start}.connections{justify-content:flex-start}.krampus-actions{display:grid;grid-template-columns:1fr 1fr}.krampus-actions button{width:100%;min-width:0;min-height:48px}.button-grid{display:grid;grid-template-columns:1fr 1fr}.button-grid button{min-height:44px}.hint-upload{grid-template-columns:1fr}.hint-row{align-items:stretch;flex-direction:column}.hint-row>div{display:grid;grid-template-columns:repeat(3,1fr)}.terminal div{grid-template-columns:50px 38px minmax(0,1fr);gap:5px}.control-card{padding:15px}}
+  .talk-strip{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:12px}.talk-strip button{min-height:44px}.talk-strip span{font-size:.875rem}.talk-strip span:empty{display:none}
+  :host-context(.dark-theme) .talk-strip{background:#171717;border-color:#393939}
+  @media(max-width:600px){.talk-strip{gap:4px;padding:8px 12px}.talk-strip button{width:100%}.talk-strip span{font-size:12px}}
+  .manual-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px}.manual-head h3,.manual-panel p{margin:0}.manual-head label{display:flex;align-items:center;gap:8px}.manual-panel p{margin-top:10px;font-size:.88rem}.manual-panel .button-grid button{margin:0;min-height:44px}
+  .mobile-panes{display:none}.zone{padding:16px 18px;border:1px solid var(--line);border-radius:12px;background:var(--surface);margin:0 0 12px}.zone h4{margin:0 0 8px;font-size:17px}.reading{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding:8px 0}.reading+.reading{border-top:1px solid var(--line)}.reading b{text-align:right;font-size:.88rem}.detected:before{content:"";display:inline-block;width:7px;height:7px;background:#48aa74;border-radius:100%;margin-right:6px}.zone small{display:block;margin:4px 0 10px}.control-pane>h3{margin-top:0}.zone button{margin-top:6px}.maintenance>summary{margin-bottom:8px}
+  @media(max-width:900px){.mobile-panes{display:flex;gap:8px;margin:12px 0}.mobile-panes button[aria-pressed=true]{text-decoration:underline;text-underline-offset:4px}.show-team .control-pane,.krampus-workspace:not(.show-team) .communication{display:none}.switch-row{flex-wrap:wrap}}
+  .maintenance,.upload-details{margin-top:16px}.maintenance summary,.upload-details summary{cursor:pointer;padding:12px 0;font-weight:650}
+  .krampus-actions{flex-wrap:wrap}.krampus-actions button{min-width:0}.krampus-actions button:last-child{margin-inline-start:auto}
+  @media(min-width:1050px){.session-timer{grid-template-columns:minmax(0,1fr) repeat(4,auto)}.session-timer strong{font-size:38px}}
+  @media(max-width:600px){.krampus-actions button:last-child{margin:0}.session-timer button{grid-column:1/-1}}
   `]
 })
 export class KrampusComponent implements OnDestroy {
@@ -167,7 +199,7 @@ export class KrampusComponent implements OnDestroy {
   sensors=signal<Record<string,unknown>>({}); logLines=signal<LogLine[]>([]);
   error=signal(""); notice=signal(""); loading=signal(true); busy=signal(false);
   agentOnline=signal(false); lastUpdated=signal<Date|null>(null);
-  recording=signal(false); voiceStatus=signal("Нажмите и удерживайте кнопку, чтобы говорить в комнате.");
+  recording=signal(false); voiceStatus=signal("Ваш голос → колонка комнаты");
   voiceHints=signal<VoiceHint[]>([]); hintName=signal(""); hintFile=signal<File|null>(null); hintFileName=signal("");
   doorbellCalls=signal<DoorbellCall[]>([]);
   serialPort=signal("/dev/ttyUSB0"); savingSerial=signal(false);
@@ -183,6 +215,45 @@ export class KrampusComponent implements OnDestroy {
   private lastDoorbellId="";
   private clockTimer?:ReturnType<typeof setInterval>;
 
+  readonly manualGroups=[
+    {name:"Стол",actions:[["Поднять крышку","TABLE OPEN"],["Опустить крышку","TABLE CLOSE"]]},
+    {name:"Ножка стола",actions:[["Отключить магнит","TABLE LEG OPEN"],["Включить магнит","TABLE LEG CLOSE"]]},
+    {name:"Дверь",actions:[["Открыть дверь","DOOR OPEN"],["Закрыть дверь","DOOR CLOSE"]]},
+    {name:"Медведь",actions:[["Открыть медведя","BEAR OPEN"],["Закрыть медведя","BEAR CLOSE"],["Звук медведя","BEAR SOUND"]]},
+    {name:"Маска",actions:[["Воспроизвести звук маски","MASK SOUND"]]},
+    {name:"Пятнашки",actions:[["Засчитать пятнашки","PUZZLE SOLVE"],["Сбросить пятнашки","PUZZLE RESET"]]},
+    {name:"Свет комнаты",actions:[["Ультрафиолет","LIGHT UV"],["Белый свет","LIGHT WHITE"],["Игровой свет","LIGHT OK"],["Выключить свет","LIGHT OFF"],["Сбросить свет","LIGHT RESET"]]},
+    {name:"Печка",actions:[["Включить УФ","OVEN UV ON"],["Выключить УФ","OVEN UV OFF"],["Включить движение","OVEN MOVE ON"],["Выключить движение","OVEN MOVE OFF"],["Включить свет","OVEN LIGHT ON"],["Выключить свет","OVEN LIGHT OFF"],["Включить туман","OVEN FOG ON"],["Выключить туман","OVEN FOG OFF"]]},
+    {name:"Звуки комнаты",actions:[["Сигнал тревоги","alert.mp3"],["Звук вызова","calling.mp3"],["Остановить звук","stop"]]}
+  ];
+  manualGroup=signal(this.manualGroups[0]);
+  manualCommand([label,value]:string[]){
+    if(value==="stop")return this.sound("stop");
+    if(value==="alert.mp3"||value==="calling.mp3")return this.sound("play",value);
+    if(value.endsWith("RESET")&&!confirm(label+"?"))return;
+    this.send(`/api/rooms/${this.roomId()}/krampus/command`,{command:"ADMIN "+value},"Отправлена команда «"+label+"».");
+  }
+  lidStatus(){
+    const {tableTop:top,tableBottom:bottom}=this.sensors();
+    if(!this.freshSensors() || (top!==0 && top!==1) || (bottom!==0 && bottom!==1))return "Нет свежих данных о положении крышки";
+    if(top===1 && bottom===1)return "Противоречивые показания концевиков";
+    if(top===1)return "Крышка в верхнем положении";
+    if(bottom===1)return "Крышка в нижнем положении";
+    return "Крайнее положение крышки не подтверждено";
+  }
+  mobilePane=signal<'team'|'game'>('team');
+  freshSensors=signal(false);
+  sensorTime=signal<Date|null>(null);
+  readonly zones:{name:string;keys:string[];puzzle?:string;commands?:string[][]}[]=[
+    {name:"Ритуальный стол",keys:Object.keys(tableLabels),puzzle:"ritual-table"},
+    {name:"Медведь",keys:["bearHead","ir","bearItem","rope"],puzzle:"ankh",commands:[["Открыть медведя","BEAR OPEN"],["Закрыть медведя","BEAR CLOSE"],["Звук медведя","BEAR SOUND"]]},
+    {name:"Маска",keys:["mask"],commands:[["Воспроизвести звук маски","MASK SOUND"]]},
+    {name:"Книга и поле с рунами",keys:["puzzle15"],puzzle:"tiles",commands:[["Засчитать пятнашки","PUZZLE SOLVE"],["Сбросить пятнашки","PUZZLE RESET"]]},
+    {name:"Крышка стола",keys:["tableTop","tableBottom"],puzzle:"lid",commands:[["Открыть стол","TABLE OPEN"],["Закрыть стол","TABLE CLOSE"],["Отключить магнит ножки","TABLE LEG OPEN"],["Включить магнит ножки","TABLE LEG CLOSE"]]},
+    {name:"Четыре диска",puzzle:"elements",keys:[1,2,3,4].flatMap(n=>["plate"+n+"Home","plate"+n+"Move"])},
+    {name:"Ступа",keys:["mortar"]},
+    {name:"Контроллер",keys:["start","game"]}
+  ];
   constructor(){ this.loadRoom(); this.clockTimer=setInterval(()=>this.now.set(Date.now()),1000); }
 
   loadRoom(){
@@ -235,13 +306,18 @@ export class KrampusComponent implements OnDestroy {
       sessions:safe<GameSession[]>(this.http.get<GameSession[]>("/api/sessions"))
     }))).subscribe(result=>{
       this.agentOnline.set(result.status.ok||result.sensors.ok||result.logs.ok);
+      if(!result.status.ok)this.status.set(null);
       if(result.status.ok) {
         this.status.set(result.status.value);
         const path=result.status.value.serial?.path;
         if(path&&!this.savingSerial()) this.serialPort.set(path);
       }
-      this.sensors.set(result.sensors.ok && result.sensors.value.stale===false ? result.sensors.value.values||{} : {});
-      if(result.status.ok||result.sensors.ok) this.syncToggleStates();
+      this.freshSensors.set(result.sensors.ok && result.sensors.value.stale===false && !!result.sensors.value.values);
+      if(result.sensors.ok && this.freshSensors()){
+        this.sensors.set(result.sensors.value.values||{});
+        this.sensorTime.set(new Date());
+      }
+      this.syncToggleStates();
       if(result.logs.ok) this.logLines.set((result.logs.value.lines||[]).slice(-150));
       if(result.sessions.ok) this.activeSession.set(result.sessions.value.find(session=>session.room_id===this.roomId()&&(session.status==="RUNNING"||session.status==="PAUSED"))||null);
       if(result.doorbell.ok){
@@ -275,13 +351,7 @@ export class KrampusComponent implements OnDestroy {
 
   command(value:string,confirmRequired=false){
     if(confirmRequired&&!confirm(value==="ESTOP"?"Аварийно остановить комнату?":"Сбросить состояние комнаты?")) return;
-    this.send(`/api/rooms/${this.roomId()}/krampus/command`,{command:`ADMIN ${value}`},`Команда ${value} выполнена.`);
-  }
-  toggle(key:ToggleKey,onCommand:string,offCommand:string){
-    const next=!this.toggleOn(key);
-    this.send(`/api/rooms/${this.roomId()}/krampus/command`,{command:`ADMIN ${next?onCommand:offCommand}`},`${next?"Включено":"Выключено"}: ${key}.`,()=>{
-      this.toggleStates.update(states=>({...states,[key]:next}));
-    });
+    this.send(`/api/rooms/${this.roomId()}/krampus/command`,{command:`ADMIN ${value}`},`Команда ${value} отправлена.`);
   }
   toggleOn(key:ToggleKey){ return this.toggleStates()[key]===true; }
   toggleText(key:ToggleKey,off="Выключено",on="Включено"){ return this.toggleStates()[key]===undefined?"Состояние не получено":this.toggleOn(key)?on:off; }
@@ -294,17 +364,17 @@ export class KrampusComponent implements OnDestroy {
         if(item&&typeof item==="object"&&!Array.isArray(item))visit(item,next);else flat.set(normalized,item);
       }
     };
-    visit(this.status());visit(this.sensors());
+    visit(this.status());if(this.freshSensors())visit(this.sensors());
     const aliases:Record<Exclude<ToggleKey,"bear">,string[]>={
       door:["dooropen","dooropened","doorstate"],table:["tableopen","tableopened","tablestate"],tableLeg:["tablelegopen","tablelegopened","tablelegstate"],
-      ovenUv:["ovenuv","ovenuvon","ovensolved","ovencomplete"],ovenLight:["ovenlight","ovenlighton"],ovenMove:["ovenmove","ovenmoving","ovenmoveon"],ovenFog:["ovenfog","ovenfogon"]
+      ovenUv:["ovenuv","ovenuvon"],ovenLight:["ovenlight","ovenlighton"],ovenMove:["ovenmove","ovenmoving","ovenmoveon"],ovenFog:["ovenfog","ovenfogon"]
     };
     const updates:Partial<Record<ToggleKey,boolean>>={};
     for(const [key,names] of Object.entries(aliases) as [Exclude<ToggleKey,"bear">,string[]][]){
       const entry=[...flat.entries()].find(([path])=>names.some(name=>path===name||path.endsWith(name)));
       const parsed=entry?this.booleanState(entry[1]):undefined;if(parsed!==undefined)updates[key]=parsed;
     }
-    if(Object.keys(updates).length)this.toggleStates.update(current=>({...current,...updates}));
+    this.toggleStates.set(updates);
   }
   private booleanState(value:unknown){if(value===true||value===1||value==="1")return true;if(value===false||value===0||value==="0")return false;if(typeof value==="string"){const normalized=value.trim().toLowerCase();if(["on","open","opened","active","solved","true","yes"].includes(normalized))return true;if(["off","closed","inactive","unsolved","false","no"].includes(normalized))return false;}return undefined;}
   sound(action:"play"|"stop",sound?:"alert.mp3"|"calling.mp3"){
@@ -364,7 +434,12 @@ export class KrampusComponent implements OnDestroy {
   }
   async startTalking(event:Event){
     event.preventDefault();
-    if(this.talkPending||this.voiceSocket||this.recording()||this.busy()||!this.roomId()) return;
+    if(this.talkPending||this.voiceSocket||this.recording()||!this.roomId()) return;
+    if(event instanceof KeyboardEvent && event.repeat)return;
+    if(event instanceof PointerEvent){
+      if(!event.isPrimary || event.button!==0)return;
+      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    }
     this.talkHeld=true;this.talkPending=true;
     try {
       this.voiceStatus.set("Подключение микрофона…");
@@ -394,7 +469,7 @@ export class KrampusComponent implements OnDestroy {
       this.recording.set(true); this.voiceStatus.set("Идёт передача голоса в комнату.");
     } catch(error){
       this.closeVoice();
-      const code=error instanceof Error?error.message:"";
+      const code=error instanceof DOMException?error.name:error instanceof Error?error.message:"";
       if(["EMPTY_AGENT_RESPONSE","AGENT_TIMEOUT","AGENT_OFFLINE"].includes(code)){
         this.voiceStatus.set("Колонка комнаты недоступна. Проверьте питание и сеть Raspberry Pi.");
         return;
@@ -413,7 +488,7 @@ export class KrampusComponent implements OnDestroy {
     this.voiceSocket?.disconnect(); this.voiceSocket=undefined;
     this.microphone?.getTracks().forEach(track=>track.stop()); this.microphone=undefined; this.recorder=undefined;
     this.recording.set(false);
-    if(!this.voiceStatus().includes("недоступна")&&!this.voiceStatus().includes("разрешения")) this.voiceStatus.set("Передача завершена. Удерживайте кнопку, чтобы говорить.");
+    if(!this.voiceStatus().includes("недоступна")&&!this.voiceStatus().includes("разрешения")) this.voiceStatus.set("Передача завершена · колонка комнаты");
   }
   private send(url:string,body:unknown,success:string,onSuccess?:()=>void){
     if(this.busy()||!this.roomId()) return;
@@ -433,11 +508,9 @@ export class KrampusComponent implements OnDestroy {
     });
   }
   private message(error:HttpErrorResponse,fallback:string){ return typeof error.error?.error==="string" ? `${fallback} (${error.error.error})` : fallback; }
-  arduinoOnline(){ return this.status()?.serial?.enabled===true; }
+  arduinoOnline(){ return this.agentOnline() && this.status()?.serial?.enabled===true; }
   gameState(){ return this.status()?.game?.state||String(this.status()?.["state"]||"—"); }
   serialPath(){ return this.status()?.serial?.path||"—"; }
-  sensorEntries(){ return Object.entries(this.sensors()).sort(([a],[b])=>a.localeCompare(b)); }
-  sensorSummary(){const entries=this.sensorEntries();const correct=entries.filter(([key,value])=>this.sensorActive(key,value)).length;return{correct,incorrect:entries.length-correct,total:entries.length};}
   sensorActive(key:string,value:unknown){ if(Object.hasOwn(tableLabels,key))return value===0; if(key==="puzzle15"&&typeof value==="number")return value<=428; if(key==="bearHead"&&typeof value==="number")return value>200; return this.booleanState(value)===true; }
   sensorValue(key:string,value:unknown){
     if(key==="puzzle15"&&typeof value==="number")return value<=428?"Порог сработал":"Выше порога";

@@ -20,26 +20,27 @@ interface PowerState {
       <a routerLink="/">Обзор</a><a routerLink="/krampus">Управление игрой</a>
       <a routerLink="/krampus/power" aria-current="page">Питание комнаты</a>
     </nav></aside><section>
-      <header><div><a routerLink="/krampus">Krampus House</a><h2>Питание комнаты</h2></div></header>
+      <header><div><h2>Krampus House</h2></div></header><nav class="room-tabs" aria-label="Разделы комнаты"><a routerLink="/krampus">Управление игрой</a><a routerLink="/krampus/power" aria-current="page">Питание комнаты</a></nav>
       @if (message()) { <p role="status">{{message()}}</p> }
       @if (state();as s) {
-        <article><h3>{{s.plug === false && s.usb === false ? 'Комната спит' : s.plug && s.usb ? 'Питание включено' : 'Состояние питания'}}</h3>
-          <dl><dt>Реквизит и игровой свет · LSC</dt><dd>{{label(s.plug)}}</dd>
-          <dt>Arduino · питание USB</dt><dd>{{label(s.usb)}}</dd></dl>
-          @if(s.error){<p role="alert">{{s.error}}</p>}
+        <div class="power-grid"><article><h3>{{s.plug === false && s.usb === false ? 'Комната спит' : s.plug && s.usb ? 'Питание включено' : s.usb === null || s.plug === null ? 'Нет полных данных' : 'Питание включено частично'}}</h3>
+          <p>Raspberry Pi остаётся под питанием в режиме сна.</p><dl><dt>Реквизит и игровой свет · LSC</dt><dd>{{label(s.plug)}}</dd>
+          <dt>Arduino · питание USB</dt><dd>{{label(s.usb)}}</dd><dt>Raspberry Pi · агент</dt><dd>{{s.usb!=null || s.plug!=null ? "На связи" : "Нет подтверждения"}}</dd></dl>
+          @if(s.error){<p role="alert">{{s.error}} {{lastConfirmed()}}</p>}
           @if(s.active){<p>Идёт игровая сессия. Сон доступен после завершения.</p>}
           <div class="actions">
-            <button (click)="change('sleep')" [disabled]="busy() || s.active || !!s.error || (s.plug===false && s.usb===false)">Перевести в сон</button>
-            <button (click)="change('wake')" [disabled]="busy() || !!s.error || (s.plug && s.usb)">Разбудить комнату</button>
+            @if(s.plug!==false || s.usb!==false){<button (click)="change('sleep')" [disabled]="busy() || s.active || !!s.error || (s.plug===false && s.usb===false)">Перевести в сон</button>}
+            @if(!s.plug || !s.usb){<button (click)="change('wake')" [disabled]="busy() || !!s.error || (s.plug && s.usb)">Разбудить комнату</button>}
           </div>
         </article>
         <article><h3>Автоматический сон</h3>
           <label><input type="checkbox" [checked]="s.automatic" [disabled]="busy()" (change)="automatic(!s.automatic)"> Через два часа простоя</label>
           @if(s.automatic){<p>{{s.idleSince ? 'Сон ожидается в ' + due(s.idleSince) : 'Ожидание подтверждённого простоя'}}</p>}
-        </article>
-      } @else {<p>Получаем состояние комнаты…</p>}
+        </article></div>
+      } @else if (readFailed()) {<p role="alert">Не удалось прочитать состояние питания. {{lastConfirmed()}}</p><button (click)="refresh()">Повторить</button>} @else {<p>Получаем состояние комнаты…</p>}
     </section></main>`,
-  styles:[`section{max-width:1000px}article{margin:18px 0;padding:24px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}h3{margin-top:0}dl{display:grid;grid-template-columns:1fr auto;gap:14px}dd{font-weight:700}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}button{padding:10px 16px;border:1px solid var(--line);border-radius:8px;cursor:pointer}button:disabled{opacity:.55;cursor:default}p[role=alert]{color:var(--danger)}label{display:flex;gap:10px;align-items:center}`]
+  styleUrls:["./room-tabs.css"],
+  styles:[`.power-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);align-items:start;gap:16px}.power-grid article{margin:0}.power-grid dl{padding-block:16px;border-block:1px solid var(--line)}.power-grid dd{margin:0}.power-grid input{width:20px;height:20px}.power-grid h3{font-size:22px}@media(max-width:850px){.power-grid{grid-template-columns:minmax(0,1fr)}}article{margin:18px 0;padding:24px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}h3{margin-top:0}dl{display:grid;grid-template-columns:1fr auto;gap:14px}dd{font-weight:700}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}button{padding:10px 16px;border:1px solid var(--line);border-radius:8px;cursor:pointer}button:disabled{opacity:.55;cursor:default}p[role=alert]{color:var(--danger)}label{display:flex;gap:10px;align-items:center}`]
 })
 export class KrampusPowerComponent {
   private http=inject(HttpClient);
@@ -48,6 +49,8 @@ export class KrampusPowerComponent {
   state=signal<PowerState|null>(null);
   busy=signal(false);
   message=signal("");
+  readFailed=signal(false);
+  lastConfirmed=signal("");
   private reading=false;
   private revision=0;
   constructor(){timer(0,20000).pipe(takeUntilDestroyed()).subscribe(()=>this.refresh());}
@@ -58,12 +61,12 @@ export class KrampusPowerComponent {
     const rev=this.revision;
     this.reading=true;
     this.http.get<PowerState>(this.url).pipe(takeUntilDestroyed(this.destroy)).subscribe({
-      next:s=>{this.reading=false;if(rev===this.revision)this.state.set(s);else this.refresh();},
-      error:()=>{this.reading=false;if(rev===this.revision){this.state.set(null);this.message.set("Не удалось прочитать состояние питания.");}}
+      next:s=>{this.reading=false;if(rev===this.revision){this.readFailed.set(false);this.state.set(s);if(!s.error)this.lastConfirmed.set("Последнее подтверждение · "+new Date().toLocaleTimeString("ru"));}else this.refresh();},
+      error:()=>{this.reading=false;if(rev===this.revision){this.state.set(null);this.readFailed.set(true);}}
     });
   }
   change(action:"sleep"|"wake"){
-    if(!confirm(action==="sleep"?"Отключить питание реквизита и USB-портов Arduino?":"Подать питание на реквизит и Arduino?"))return;
+    if(!confirm(action==="sleep"?"Выключить реквизит, игровой свет и USB-питание Arduino?":"Подать питание на реквизит и Arduino?"))return;
     this.send(action,{});
   }
   automatic(enabled:boolean){this.send("automatic",{enabled});}
