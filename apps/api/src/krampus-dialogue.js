@@ -1,4 +1,19 @@
+// Normalize only the matching input. The operator still sees the ASR transcript verbatim.
+const spokenGerman=new Map(Object.entries({
+  sternderl:"sternbild",sterndln:"sternbild",sterndal:"sternbild",sternln:"sternbild",
+  maskn:"maske",seiln:"seil",schnürl:"schnur",
+  zogn:"gezogen",gzogn:"gezogen",losglassen:"losgelassen",
+  gitterstaberl:"gitterstäbe",staberl:"stäbe",plattln:"plättchen",
+  aufm:"auf dem",aufn:"auf den",tischerl:"tisch",buchl:"buch",
+  ned:"nicht",net:"nicht",nix:"nichts",nimmer:"nicht mehr",wia:"wie",wos:"was",
+  samma:"sind wir",san:"sind",hamma:"haben wir",gemma:"gehen wir",jetza:"jetzt"
+}));
+export function matchingTranscript(text){
+  return text.replace(/[\p{L}]+/gu,w=>spokenGerman.get(w.toLowerCase())??w);
+}
+
 const followUps=[
+  /^(?:und |also |jo |ja )*(?:wie (?:gehts|geht s|geht es) (?:da |jetzt )*weiter|was (?:mach ma|machen wir) (?:jetzt|als nächstes)|(?:i|ich|wir|mir|ma) (?:kenn mi|kennen uns|wissen|weiß|wiss ma|kommen|komm) (?:da |jetzt |grad )*(?:nicht mehr|nicht) (?:aus|weiter))$/,
   /^(?:und |okay |also |gut )*(?:jetzt|dann|was (?:nun|jetzt|dann)|wie (?:geht s|gehts|geht es) (?:jetzt )?weiter)$/,
   /^(?:etwas genauer(?: bitte)?|(?:kannst (?:du )?(?:uns )?)?(?:einen )?genaueren (?:hinweis|tipp)(?: geben)?)$/,
   /^(?:das )?(?:haben wir|ham wir) (?:doch |schon |bereits )+(?:gemacht|probiert|versucht)$/,
@@ -6,7 +21,7 @@ const followUps=[
   /^(?:and |ok |okay |so )*(?:now what|what(?: s)? next|what now|then what|can you be more specific|we (?:already did|already tried) that)$/
 ];
 export function isFollowUp(text) {
-  const clean=text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
+  const clean=matchingTranscript(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
   return followUps.some(pattern=>pattern.test(clean));
 }
 

@@ -8,7 +8,7 @@ import { Server } from "socket.io";
 import { attachRadio } from "../../../agents/room-agent/src/krampus-radio.js";
 import {io as connectRadio} from "socket.io-client";
 import { registerRadio,classify } from "../src/krampus-radio.js";
-import { prepareRadioTopics } from "../src/krampus-dialogue.js";
+import { prepareRadioTopics,isFollowUp } from "../src/krampus-dialogue.js";
 
 test("one approved recording survives duplicate delivery, expiry, stage and game changes",async t=>{
   const pg=new PGlite();t.after(()=>pg.close());
@@ -249,6 +249,28 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     }
   }
   await pg.exec("UPDATE krampus_radio_book SET language='ru'");
+  await t.test("Austrian phrasing selects the scene and respects negation, follow-ups and alerts",async()=>{
+    await pg.query("UPDATE krampus_radio_book SET language='de'");
+    const ask=question=>call(base+"/proposal",{...turn,question});
+    for(const [question,id,expected] of [
+      ["Da oben san lauter Sternderl. Wos mach ma jetzt damit?","knife",/Sternkarte/],
+      ["Über uns san Sterndln, i kenn mi nimmer aus","knife",/Sternkarte/],
+      ["Mir ham die Sternkarte, aber i weiß ned weiter","knife",/Sternkarte/],
+      ["Wir ham am Seil zogn und dann losglassen","ankh",/Sockel/],
+      ["Grad hamma am Schnürl gzogn und losglassen","ankh",/Sockel/],
+      ["Bei der Maskn leuchten die Augen","crystal",/Maske|Zeichen|Augen/i],
+      ["Aufm Tisch liegt a Buch und a Kelch","ritual-table",/Buch, Kelch/],
+      ["Beim Gitter samma angstanden, wie kumm ma da raus?","grid",/Gitter|Stäbe/i]
+    ]){
+      const p=await ask(question);
+      assert.equal(p.topicId,id,question);assert.match(p.answer,expected,question);
+    }
+    assert.doesNotMatch((await ask("Mir ham ned am Seil zogn")).answer,/Sockel/);
+    for(const q of ["Und wia geht’s weiter?","I kenn mi nimmer aus","Wos mach ma jetzt?"])assert.equal(isFollowUp(q),true,q);
+    for(const q of ["Bitte hörts auf, i will aus dem Spiel raus","Ich will raus aus dem Raum"])assert.equal(classify(q),"help",q);
+    assert.equal(classify("Die Maskn sagt nix"),"fault");
+    await pg.query("UPDATE krampus_radio_book SET language='ru'");
+  });
   await t.test("all eleven scenes distinguish player shorthand and overlapping props",async()=>{
     const [{cards:book}]=(await pg.query("SELECT cards FROM krampus_radio_book WHERE game_id=$1",[game])).rows;
     assert.equal(book.length,11);

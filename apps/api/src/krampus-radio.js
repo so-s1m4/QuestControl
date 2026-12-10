@@ -3,7 +3,7 @@ import { access, readFile } from "node:fs/promises";
 import {tableItems,tableReading,tableReadingKey,tableAdvice,tableReport,reportedTableHint} from "./krampus-table.js";
 import {sensorValue,matchingRule,hintReading} from "./krampus-sensor-hints.js";
 import {observeKrampus} from "./krampus-progress.js";
-import {inferTopic,isFollowUp,nextObservationHint} from "./krampus-dialogue.js";
+import {matchingTranscript,inferTopic,isFollowUp,nextObservationHint} from "./krampus-dialogue.js";
 import crypto from "node:crypto";
 import { z } from "zod";
 
@@ -25,6 +25,8 @@ const cards=z.array(z.object({
 })).max(80).refine(rows=>new Set(rows.map(r=>r.id)).size===rows.length);
 const urgent=/stop the game|end the game|let (?:me|us) out|cannot breathe|can.t breathe|medical emergency|ambulance|injured|panic attack|помощь человеку|останов|прекрат|стоп|stop|abbrechen|aufhören|hilfe holen|notfall|verletz|нехорошо|мне плохо|плохо мне|выпустите|выход из игры|rauslassen|задыха|не мо(?:гу|жем) дышать|keine luft|nicht atmen|panik|rettungsdienst|sanitäter|krankenwagen|spiel beenden|spiel verlassen/i;
 export function classify(text,book=[]){
+  text=matchingTranscript(text);
+  if(/(?:i|ich|wir|mir) (?:will|wollen|wolln|möcht[e]?|möchten) (?:jetzt )?(?:aus (?:dem|m) (?:spiel|raum) (?:raus|aussi)|(?:raus|aussi) aus (?:dem|m) (?:spiel|raum))|(?:hörts|hört) (?:bitte )?auf.{0,30}(?:spiel|raus|aussi)/iu.test(text))return "help";
   if(personInjury(text))return "help";
   if(urgent.test(text))return "help";
   const help=/help me|help us|need help|^help[!. ]*$|помогите|hilfe[ !.]*$|нужна помощь|brauche.{0,8} hilfe/i.test(text);
@@ -52,7 +54,7 @@ function observations(card,words){
 }
 function reportedObservations(card,question){
   // Questions, conditional and negated actions do not establish completion.
-  return question.split(/[,;.!?]|\s+(?:aber|but|но)\s+/iu).flatMap(clause=>{
+  return matchingTranscript(question).split(/[,;.!?]|\s+(?:aber|but|но)\s+/iu).flatMap(clause=>{
     const words=tokens(clause);
     if(words.some(w=>["not","never","if","should","could","would","haven","didn","не","нет","если","бы","надо","можно","nicht","kein","keine","wenn","sollen","soll","würden","falls","ob","ли","хотим","собираемся"].includes(w))||
        /^(?:а )?(?:did we|have we|what if|что если|разве|haben wir|habt ihr)\s/iu.test(clause.trim()))return [];
@@ -94,6 +96,7 @@ function continuesObservedStep(card,preceding,question,mentioned){
     tokens(clue).some(term=>term.length>=3&&shared.some(word=>word.startsWith(term)))));
 }
 async function resolveTopic(text,book,previous){
+  text=matchingTranscript(text);
   const clauses=text.trim().split(/[.!?;]+|,\s*(?=(?:aber|а теперь|but now)\s)/iu).map(s=>s.trim()).filter(Boolean);
   const last=clauses.at(-1)||text;
   let focused=text;
