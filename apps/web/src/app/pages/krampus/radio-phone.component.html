@@ -1,8 +1,16 @@
 <div class="handset" [attr.lang]="de()?'de':'ru'">
   <div class="top">
     <h1>{{de()?'Krampus Funk':'Рация Крампуса'}}</h1>
-    <div class="connection"><i [class.connected]="online()" [class.air]="speaking()"></i>{{demo?(de()?'Mikrofontest':'Проба микрофона'):online()?(listening()?(de()?'Spielleitung online':'Оператор на связи'):(de()?'Verbunden':'На связи')):(de()?'Offline':'Нет связи')}}</div>
+    <div class="connection"><i [class.connected]="online()" [class.air]="speaking()"></i>{{demo?(de()?'Demo':'Демо'):online()?(listening()?(de()?'Spielleitung online':'Оператор на связи'):(de()?'Verbunden':'На связи')):(de()?'Offline':'Нет связи')}}</div>
   </div>
+  @if(result();as reply){
+    <section class="demo-result" aria-live="polite">
+      <h2>{{de()?'Das hat Krampus gehört':'Что услышал Крампус'}}</h2>
+      <p>{{reply.text || (de()?'Keine Sprache erkannt.':'Речь не распознана.')}}</p>
+      <h2>{{de()?'Vorschlag von Krampus':'Что предлагает Крампус'}}</h2>
+      <p>{{reply.answer || (reply.kind==='unclear'?(de()?'Bitte stelle die Frage noch einmal.':'Повтори вопрос ещё раз.'):(de()?'Hier sollte die Spielleitung übernehmen. Im Demo wird niemand benachrichtigt.':'Здесь нужен оператор. В демо вызов оператору не отправляется.'))}}</p>
+    </section>
+  }
   <div class="controls">
     @if(!mic()){
       <button class="ptt" [disabled]="(!online()&&!demo)||busy()" (click)="enable()" [attr.aria-label]="de()?'Mikrofon aktivieren':'Включить микрофон'"><ng-container *ngTemplateOutlet="micIcon"/></button>
@@ -13,8 +21,8 @@
         (keydown.space)="key($event)" (keyup.space)="release()" (keydown.enter)="key($event)" (keyup.enter)="release()"
         (contextmenu)="$event.preventDefault()"><ng-container *ngTemplateOutlet="micIcon"/></button>}
     <div class="caption" aria-live="polite">
-      <strong>{{speaking()?(de()?'Du sprichst …':'Говорите…'):busy()&&mic()?(de()?'Wird gesendet …':'Отправка…'):mic()?(de()?'Zum Sprechen halten':'Удерживай, чтобы говорить'):(de()?'Mikrofon aktivieren':'Включить микрофон')}}</strong>
-      <span>{{message() || (speaking()?(de()?'Zum Beenden loslassen.':'Отпусти, когда закончишь.'):demo?(de()?'Lokaler Test auf diesem Gerät.':'Проверка микрофона на этом телефоне.'):(de()?'Die Antwort hört ihr im Raum.':'Ответ прозвучит в комнате.'))}}</span>
+      <strong>{{speaking()?(de()?'Du sprichst …':'Говорите…'):busy()&&mic()?(demo?(de()?'Krampus hört zu …':'Крампус разбирает вопрос…'):(de()?'Wird gesendet …':'Отправка…')):mic()?(de()?'Zum Sprechen halten':'Удерживай, чтобы говорить'):(de()?'Mikrofon aktivieren':'Включить микрофон')}}</strong>
+      <span>{{message() || (speaking()?(de()?'Zum Beenden loslassen.':'Отпусти, когда закончишь.'):demo?(de()?'Sprich deine Frage. Nach dem Loslassen erscheint der Hinweis hier.':'Задай вопрос и отпусти кнопку. Подсказка появится здесь.'):(de()?'Die Antwort hört ihr im Raum.':'Ответ прозвучит в комнате.'))}}</span>
     </div>
   </div>
   @if(fullscreenAvailable){<button class="expand" (click)="toggleFullscreen()" [attr.aria-label]="de()?'Vollbild umschalten':'Переключить полный экран'">

@@ -9,7 +9,7 @@ host:{"(window:blur)":"release()","(window:pagehide)":"release()"}})
 export class RadioPhoneComponent implements OnDestroy {
   private params=new URLSearchParams(location.hash.slice(1));
   readonly demo=!this.params.has("channel") && new URLSearchParams(location.search).get("demo")==="1";
-  private heardVoice=false;
+  result=signal<{text:string;kind:string;answer:string|null}|null>(null);
   readonly fullscreenAvailable=Boolean(document.fullscreenEnabled);
   async toggleFullscreen(){
     try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}
@@ -17,6 +17,7 @@ export class RadioPhoneComponent implements OnDestroy {
   }
   de=signal(this.params.get("lang")!=="ru");online=signal(false);listening=signal(false);
   mic=signal(false);speaking=signal(false);busy=signal(false);message=signal("");
+  private demoFrames:ArrayBuffer[]=[];
   private socket?:Socket;private stream?:MediaStream;private audio?:AudioContext;private worklet?:AudioWorkletNode;
   private recorder?:MediaRecorder;private timer?:ReturnType<typeof setTimeout>;
   private closed=false;private ended=false;private pendingFrames:ArrayBuffer[]=[];private authorized=false;
@@ -47,7 +48,7 @@ export class RadioPhoneComponent implements OnDestroy {
       worklet.port.onmessage=e=>{
         if(!this.speaking())return;
         if(this.demo){
-          if(!this.heardVoice)this.heardVoice=new Int16Array(e.data).some(sample=>Math.abs(sample)>600);
+          if(this.demoFrames.length<469)this.demoFrames.push(e.data);
           return;
         }
         if(!this.socket?.connected)return;
@@ -64,8 +65,9 @@ export class RadioPhoneComponent implements OnDestroy {
     const socket=this.socket,stream=this.stream;
     if(!stream||this.speaking()||this.busy()||this.ended)return;
     if(this.demo){
-      this.heardVoice=false;void this.audio?.resume().catch(()=>{});
-      stream.getAudioTracks()[0].enabled=true;this.speaking.set(true);this.message.set("");
+      this.demoFrames=[];this.result.set(null);this.message.set("");
+      void this.audio?.resume().catch(()=>{});
+      stream.getAudioTracks()[0].enabled=true;this.speaking.set(true);
       this.timer=setTimeout(()=>this.release(),15000);return;
     }
     if(!socket?.connected)return;
@@ -96,14 +98,33 @@ export class RadioPhoneComponent implements OnDestroy {
       this.timer=setTimeout(()=>this.release(),15000);
     }catch{this.release();stream.getAudioTracks()[0].enabled=false;this.message.set(this.de()?'Aufnahme fehlgeschlagen.':'Ошибка записи.');}
   }
+  private async processDemo(chunks:ArrayBuffer[]){
+    try{
+      if(this.closed)return;
+      if(!chunks.length){this.result.set({text:"",kind:"unclear",answer:null});return;}
+      const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());
+      let data="";
+      for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode(...bytes.subarray(i,i+8192));
+      const response=await fetch("/api/krampus-radio/demo/question",{method:"POST",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({language:this.de()?"de":"ru",data:btoa(data)}),
+        signal:AbortSignal.timeout(35000)});
+      if(response.status===429){
+        this.message.set(this.de()?"Demo belegt. Bitte gleich erneut versuchen.":"Демо занято. Попробуйте чуть позже.");
+        return;
+      }
+      if(!response.ok)throw Error();
+      this.result.set(await response.json());
+    }catch{this.message.set(this.de()?"Spracherkennung nicht erreichbar. Bitte erneut versuchen.":"Распознавание недоступно. Попробуйте ещё раз.");}
+    finally{this.busy.set(false);}
+  }
   release(){
     if(!this.speaking())return;
     this.speaking.set(false);clearTimeout(this.timer);
+    this.busy.set(true);
     if(this.demo){
       this.stream?.getAudioTracks().forEach(t=>t.enabled=false);
-      this.message.set(this.heardVoice?(this.de()?"Mikrofonsignal erkannt.":"Микрофон уловил звук."):(this.de()?"Kein Ton erkannt.":"Звук не обнаружен."));return;
+      void this.processDemo(this.demoFrames);this.demoFrames=[];return;
     }
-    this.busy.set(true);
     if(this.recorder?.state==="recording")this.recorder.stop();
     this.stream?.getAudioTracks().forEach(t=>t.enabled=false);
   }

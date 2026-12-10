@@ -33,8 +33,13 @@ class Speech(BaseHTTPRequestHandler):
             if lang not in versions or not 0 < size <= 1500000:
                 return self.send_error(400)
             data = self.rfile.read(size)
-            if op == "hear":
-                pcm = run(["ffmpeg", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-t", "20",
+            if op in ("hear", "hear-pcm"):
+                if op == "hear-pcm":
+                    if size % 2 or size > 469 * 1024:
+                        return self.send_error(400)
+                    pcm = data
+                else:
+                    pcm = run(["ffmpeg", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-t", "20",
                            "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"], data)
                 pcm = trim_quiet_edges(pcm)
                 rec = KaldiRecognizer(models[lang], 16000)

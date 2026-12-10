@@ -55,6 +55,14 @@ function questionTopic(text,book){
     return key && (key.includes(" ")?normalize(text).includes(key):words.some(word=>word.startsWith(key)));
   }));
 }
+function selectTopic(matches,question){
+  const specific=matches.filter(m=>m.id!=="ritual-table");
+  const maskQuestion=specific.some(m=>m.id==="crystal")&&specific.every(m=>["ankh","crystal"].includes(m.id))&&/маск|maske/iu.test(question);
+  if(specific.some(m=>m.id==="tooth")&&specific.every(m=>["ankh","tooth"].includes(m.id)))return specific.find(m=>m.id==="tooth");
+  else if(maskQuestion)return specific.find(m=>m.id==="crystal");
+  else if(specific.length===1)return specific[0];
+  else if(matches.length===1)return matches[0];
+}
 function ordinaryHelp(text,book=[]){
   if(urgent.test(text))return false;
   text=text.trim().replace(/^(?:hallo|hey|привет|здравствуйте)[\s,.!]+/iu,"").replace(/(?:[, ]+пожалуйста|[, ]+bitte)[.!? ]*$/iu,"").replace(/^(?:пожалуйста|bitte)[, ]+/iu,"");
@@ -241,6 +249,35 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       FROM sessions s WHERE s.id=t.session_id AND s.status='RUNNING' AND ticket_hash=$1 AND ticket_until>now() RETURNING s.id`,[digest(ticket)]);
     if(!row)fail("Запрос закрыт",410);res.json({ok:true});
   }));
+  // The public demo only reads the hint book. Bound its use of the shared recognizer.
+  let demoBusy=false;
+  const demoRequests=[];
+  app.post("/krampus-radio/demo/question",wrap(async(req,res)=>{
+    res.set("Cache-Control","no-store");
+    const {language,data}=z.object({language:z.enum(["ru","de"]),data:z.string().min(4).max(640344).regex(/^[A-Za-z0-9+/]+={0,2}$/)}).parse(req.body);
+    const now=Date.now();
+    while(demoRequests.length && demoRequests[0].at<=now-60000)demoRequests.shift();
+    if(demoBusy || demoRequests.length>=20 || demoRequests.filter(item=>item.ip===req.ip).length>=8)
+      fail("DEMO_BUSY",429);
+    demoBusy=true;
+    demoRequests.push({ip:req.ip,at:now});
+    try{
+      const book=await one(`SELECT b.cards FROM krampus_radio_book b JOIN games g ON g.id=b.game_id
+        JOIN rooms r ON r.id=g.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled
+        WHERE lower(r.name)='krampus house' ORDER BY g.id LIMIT 1`);
+      if(!book)fail("DEMO_UNAVAILABLE",503);
+      const {text,unclear}=await (await speech("hear-pcm",language,Buffer.from(data,"base64"))).json();
+      const kind=classify(text,book.cards);
+      if(kind==="fault" || (kind==="help"&&!ordinaryHelp(text,book.cards)))
+        return res.json({text,kind,answer:null});
+      if(!text.trim() || unclear)return res.json({text,kind:"unclear",answer:null});
+      const card=selectTopic(questionTopic(text,book.cards),text);
+      let answer=clarification[language];
+      if(card?.id==="ritual-table")answer=tableAdvice(null,card,book.cards,language).answer;
+      else if(card)answer=completedObservation(card,text)?.next?.[language]??card.levels[language][0];
+      res.json({text,kind:card?"hint":"clarification",answer});
+    }finally{demoBusy=false;}
+  }));
   app.post("/krampus-radio/question",wrap(async(req,res)=>{
     const {ticket,data}=z.object({ticket:z.string().regex(/^[0-9a-f]{48}$/),data:z.string().min(4).max(2000000)}).parse(req.body);
     const slot=await one(`UPDATE krampus_radio_state t SET ticket_hash=null,question='{"phase":"processing"}' FROM sessions s JOIN rooms r ON r.id=s.room_id
@@ -289,12 +326,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     if(v.questionKey){
       if(c.question?.key!==v.questionKey)fail("Вопрос команды изменился");
       const matches=questionTopic(v.question,c.cards);
-      const specific=matches.filter(m=>m.id!=="ritual-table");
-      const maskQuestion=specific.some(m=>m.id==="crystal")&&specific.every(m=>["ankh","crystal"].includes(m.id))&&/маск|maske/iu.test(v.question);
-      if(specific.some(m=>m.id==="tooth")&&specific.every(m=>["ankh","tooth"].includes(m.id)))card=specific.find(m=>m.id==="tooth");
-      else if(maskQuestion)card=specific.find(m=>m.id==="crystal");
-      else if(specific.length===1)card=specific[0];
-      else if(matches.length===1)card=matches[0];
+      card=selectTopic(matches,v.question);
       if(!card&&!matches.length&&c.puzzle==="ritual-table")card=c.cards.find(x=>x.id===c.puzzle);
       if(!card)return {c,card:null,answer:v.answer||clarification[c.language],level:0};
     }else{

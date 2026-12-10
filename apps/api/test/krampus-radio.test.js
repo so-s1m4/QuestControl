@@ -55,6 +55,35 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const res=await fetch(origin+"/api"+path,{method:body?"POST":"GET",headers:{"Content-Type":"application/json"},body:body&&JSON.stringify(body)});
     const result=await res.json();assert.equal(res.status,expected,JSON.stringify(result));return result;
   }
+  await t.test("phone demo reads the book without a running game or room commands",async()=>{
+    const mock=express();
+    let transcript={text:"мы потянули за шнур и отпустили",unclear:false};
+    mock.post("/hear-pcm/ru",(_req,res)=>res.json(transcript));
+    const recognizer=mock.listen(0,"127.0.0.1");
+    await new Promise(resolve=>recognizer.once("listening",resolve));
+    const original=process.env.KRAMPUS_SPEECH_URL;
+    process.env.KRAMPUS_SPEECH_URL="http://127.0.0.1:"+recognizer.address().port;
+    try{
+      await pg.query("UPDATE sessions SET status='ENDED'");
+      const demo=()=>call("/krampus-radio/demo/question",{language:"ru",data:"YQ=="});
+      const hint=await demo();
+      assert.equal(hint.text,transcript.text);
+      assert.match(hint.answer,/подставке у медведя/i);
+      transcript={text:"что дальше",unclear:false};
+      assert.equal((await demo()).kind,"clarification");
+      transcript={text:"",unclear:true};
+      assert.equal((await demo()).answer,null);
+      transcript={text:"остановите игру",unclear:false};
+      assert.equal((await demo()).kind,"help");
+      assert.deepEqual(deliveries,[]);
+      assert.equal((await pg.query("SELECT * FROM krampus_radio_state")).rows.length,0);
+    }finally{
+      if(original===undefined)delete process.env.KRAMPUS_SPEECH_URL;
+      else process.env.KRAMPUS_SPEECH_URL=original;
+      await new Promise(resolve=>recognizer.close(resolve));
+      await pg.query("UPDATE sessions SET status='RUNNING'");
+    }
+  });
   await call(base+"/stage",{session,puzzle:"crystal"});
   const question="Что делать с маской?";
   const paired=await call(base+"/pair",{session});
