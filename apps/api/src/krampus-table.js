@@ -34,6 +34,5 @@ export function tableAdvice(bits,card,book,lang){
     const next=book.find(c=>c.id===missing[0].card);
     if(next)return {reason,card:next};
   }
-  const names=missing.map(i=>i[lang]).join(", ");
-  return {reason,answer:de?"Noch nicht an ihrem Platz: "+names+".":"Ещё не на своих местах: "+names+"."};
+  return {reason,answer:de?"Schaut euch die freien Plätze an. Welche Formen erkennt ihr wieder?":"Присмотритесь к свободным местам. Какие очертания вам уже знакомы?"};
 }

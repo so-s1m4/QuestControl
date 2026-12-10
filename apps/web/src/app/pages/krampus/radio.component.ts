@@ -6,7 +6,7 @@ import {io,Socket} from "socket.io-client";
 import QRCode from "qrcode";
 
 type SensorHint={reason:string;when:[string,string|number][];levels:Record<string,string[]>};
-type Card={sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
+type Card={observations?:{clues:string[];next?:Record<string,string>}[];sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
 type Question={phase?:string;key:string;text:string;kind:string;ms:number};
 type State={actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
@@ -32,6 +32,10 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <label>Признаки этапа <input [(ngModel)]="newCard.signs"></label><label>Допустимые факты <input [(ngModel)]="newCard.facts"></label>
 <label>Типичные затруднения <input [(ngModel)]="newCard.difficulty"></label>
 <label>Слова вопроса через запятую <input [(ngModel)]="keywordText"></label>
+<button (click)="addObservation()">Добавить описание игроков</button>
+@for(row of newCard.observations;track $index){
+<label>Как игроки описывают увиденное <input [ngModel]="row.clues.join(' | ')" (change)="setClues(row,$event)"></label>
+@if(row.next;as next){@for(lang of ['de','ru'];track lang){<label>После описанного действия · {{lang}} <input [(ngModel)]="next[lang]"></label>}}}
 <label>Ключ датчика для автоматического выбора <input [(ngModel)]="sensorKey" placeholder="Например, mask"></label>
 @if(sensorKey){<label>Ожидаемое значение <input [(ngModel)]="sensorValue" placeholder="Например, 1"></label>}
 @for(lang of ['de','ru'];track lang){<fieldset><legend>{{lang}}</legend>@for(level of [0,1,2];track level){
@@ -131,6 +135,8 @@ export class RadioComponent implements OnInit,OnDestroy{
     this.keywordText=this.newCard?.keywords.join(", ")||"";
     this.sensorKey=this.newCard?.sensor?.key||"";this.sensorValue=String(this.newCard?.sensor?.value??"");
   }
+  addObservation(){if(this.newCard)(this.newCard.observations??=[]).push({clues:[]});}
+  setClues(row:{clues:string[]},event:Event){row.clues=(event.target as HTMLInputElement).value.split("|").map(s=>s.trim()).filter(Boolean);}
   addCard(){this.keywordText=this.sensorKey=this.sensorValue="";this.newCard={id:crypto.randomUUID(),name:"",signs:"",facts:"",difficulty:"",keywords:[],levels:{ru:["","",""],de:["","",""]}};}
   setRecording(lang:string,level:number,value:string){
     if(!this.newCard)return;
@@ -138,6 +144,7 @@ export class RadioComponent implements OnInit,OnDestroy{
   }
   appendCard(){
     const c=this.newCard;if(!c)return;
+    if(c.observations)c.observations=c.observations.filter(row=>row.clues.length);
     c.keywords=this.keywordText.split(",").map(k=>k.trim()).filter(Boolean);
     if(this.sensorKey.trim()){
       let value:string|boolean|number=this.sensorValue.trim();

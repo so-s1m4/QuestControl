@@ -25,6 +25,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/064-krampus-ritual-table.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/065-krampus-mechanism-hints.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/066-krampus-action-history.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/067-krampus-observations.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -108,11 +109,40 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     tableValues[key]=0;
   }
   tableValues.table2=1;tableValues.table4=1;
-  assert.match((await call(base+"/proposal",tableTurn)).answer,/кубок, анкх/);
+  const freePlaces=await call(base+"/proposal",tableTurn);
+  assert.match(freePlaces.answer,/свободным местам/);assert.match(freePlaces.reason,/кубок, анкх/);
+  assert.doesNotMatch(freePlaces.answer,/кубок|анкх/i);
   delete tableValues.table0;
   assert.match((await call(base+"/proposal",tableTurn)).answer,/Какие предметы/);
+  tableValues={};
+  for(const [id,ru,de] of [
+    ["grid","Перед нами железные прутья","Vor uns sind eiserne Stäbe"],
+    ["ankh","Мы потянули за шнур и отпустили","Wir haben an der Schnur gezogen"],
+    ["crystal","У кого-то светятся глаза","Wir sehen leuchtende Augen"],
+    ["cup","Там вон жидкость бурлит","Da brodelt etwas"],
+    ["knife","На потолке светятся точки","Über uns sind Punkte an der Decke"],
+    ["book","Мы листали страницы","Wir haben die Seiten durchgeblättert"],
+    ["elements","На стенах висят круглые штуки","An der Wand hängen runde Dinger"],
+    ["tiles","Тут можно передвигать квадраты","Hier kann man Plättchen verschieben"],
+    ["lid","Стол сам открылся","Der Tisch ist aufgegangen"],
+    ["ritual-table","Остались пустые выемки","Hier sind noch freie Plätze"],
+    ["tooth","В челюсти дырка","Da ist eine Lücke im Gebiss"]
+  ]){
+    for(const [lang,question] of [["ru",ru],["de",de]]){
+      await pg.query("UPDATE krampus_radio_book SET language=$1",[lang]);
+      const p=await call(base+"/proposal",{...turn,question});
+      assert.equal(p.topicId,id,question);
+      assert.doesNotMatch(p.answer,/анкх|ankh|ритуальный нож|ritualmesser|книга теней|buch der schatten|ключ|schlüssel|кубок|kelch/iu,question);
+      if(id==="ankh"){assert.match(p.reason,/описала/);assert.match(p.answer,/подставк|Sockel/);}
+    }
+  }
+  await pg.exec("UPDATE krampus_radio_book SET language='ru'");
+  assert.doesNotMatch((await call(base+"/proposal",{...turn,question:"Мы ещё не потянули за шнур"})).reason||"",/описала выполненное/);
   tableValues={game:1,mask:1};
   const maskTurn={...turn,question:"Что делать с маской?"};
+  const heard=await call(base+"/proposal",{...turn,question:"Мы уже услышали слова у маски. А дальше?"});
+  assert.match(heard.answer,/сопоставить услышанные слова/);
+  assert.doesNotMatch(heard.answer,/прислушайтесь/iu);
   const mask=await call(base+"/proposal",maskTurn);
   assert.match(mask.answer,/Прислушайтесь/);
   staleSensors=true;
@@ -139,7 +169,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     ["Как решить пятнашки?",{puzzle15:429},/детали/],
     ["Что делать со ступой?",{mortar:1},/название/],
     ["Где зуб медведя?",{bearItem:1},/ножке стола/],
-    ["Что с верёвкой?",{rope:1},/подставки/],
+    ["Что с верёвкой?",{rope:1},/подставк/],
     ["Что с медведем?",{bearHead:201,ir:1},/пасти/],
     ["Что с крышкой?",{tableTop:1,tableBottom:0},/открылось/]
   ]){
@@ -175,7 +205,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   tableValues={};
   for(const question of ["Нужна подсказка","Мы застряли","Помогите нам","Маска или решётка?","Wir brauchen Hilfe"]){
     const p=await call(base+"/proposal",{...turn,question});
-    assert.equal(p.clarifying,true,question);assert.match(p.answer,/частью задания/);
+    assert.equal(p.clarifying,true,question);assert.match(p.answer,/сейчас видите/);
   }
   for(const [question,topic] of [["С маской","crystal"],["Gitter","grid"],["hallo wir brauchen hilfe, wie kommen wir aus dem gitter aus","grid"],["wir brauchen hilfe wie kommen wir aus dem gitter aus","grid"],["wie komme ich aus der gitter aus","grid"],["Помогите с решёткой","grid"]]){
     const p=await call(base+"/proposal",{...turn,question});assert.equal(p.topicId,topic);assert.equal(p.clarifying,false);
@@ -183,7 +213,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   for(const question of ["Hallo wir brauchen Hilfe, wie kommen wir aus dem Gitter aus, wir bekommen keine Luft","Hallo wir brauchen Hilfe, die Maske ist kaputt","Hallo wir brauchen Hilfe, wie kommt der Krankenwagen zum Gitter","Остановите игру","Помогите с маской, прекратите игру","Помогите с маской, она не работает"])await call(base+"/proposal",{...turn,question},409);
   await pg.query("UPDATE krampus_radio_state SET puzzle=null WHERE session_id=$1",[session]);
   const clarificationDraft=await call(base+"/draft",{...turn,question:"Помогите, пожалуйста"});
-  assert.match(clarificationDraft.answer,/частью задания/);
+  assert.match(clarificationDraft.answer,/сейчас видите/);
   assert.equal((await call(base+"/"+clarificationDraft.id+"/status")).status,"draft");
   await pg.exec("UPDATE krampus_radio_book SET language='de'");
   const gridQuestion="hallo wir brauchen hilfe, wie kommen wir aus dem gitter aus";
@@ -192,7 +222,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   assert.equal((await call(base+"/"+gridDraft.id+"/status")).status,"draft");
   assert.equal(deliveries.length,0);
   const german=await call(base+"/draft",{...turn,question:"Wir brauchen Hilfe"});
-  assert.match(german.answer,/Bei welchem Rätsel/);
+  assert.match(german.answer,/Was seht ihr/);
   await pg.exec("UPDATE krampus_radio_book SET language='ru'");
   await pg.query("UPDATE krampus_radio_state SET puzzle='crystal' WHERE session_id=$1",[session]);
   const scopeDraft=await call(base+"/draft",{...turn,question:"Gitter"});
