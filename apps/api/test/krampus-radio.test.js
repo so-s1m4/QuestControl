@@ -289,6 +289,8 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await t.test("all eleven scenes distinguish player shorthand and overlapping props",async()=>{
     const [{cards:book}]=(await pg.query("SELECT cards FROM krampus_radio_book WHERE game_id=$1",[game])).rows;
     for(const [text,expected] of [
+      ["Da oben sind lauter Stände. Was machen wir jetzt damit?",true],
+      ["Am Tisch sind lauter Stände.",false],["An der Decke sind Ständer.",false],
       ["An der Decke sind Stendln.",true],["Am Tisch liegt ein Stendel.",false],
       ["Da oben sind die Gitterstäbe neben den Stendeln.",false],["An der Decke sind keine Stendel.",false]
     ])assert.equal(Boolean(heardCeilingStars(text,book)),expected,text);

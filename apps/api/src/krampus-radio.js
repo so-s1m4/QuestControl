@@ -81,15 +81,17 @@ function tentativeScene(text,cards){
 // A clipped Austrian "Sternderl" can sound like "Stendel". Only interpret
 // it as stars when the same clause places them overhead and no other puzzle
 // is named. Leave the transcript intact for players and operators.
-const clippedStar=/^ster?nd[ea]?r?ln?$/u;
+function clippedStar(words){
+  return words.some(w=>/^ster?nd[ea]?r?ln?$/u.test(w))||
+    words.includes("stände")&&words.some(w=>["lauter","viele"].includes(w));
+}
 export function heardCeilingStars(text,cards){
-  const words=tokens(matchingTranscript(text));
-  if(!words.some(w=>clippedStar.test(w)))return null;
+  if(!clippedStar(tokens(text)))return null;
   if(questionTopic(text,cards).some(c=>c.id!=="knife"))return null;
   const overhead=text.split(/[,;.!?]/u).some(clause=>{
     const terms=tokens(clause);
     return terms.some(w=>["oben","decke","deckenhimmel"].includes(w))&&
-      terms.some(w=>clippedStar.test(w))&&
+      clippedStar(terms)&&
       !terms.some(w=>/^(?:nicht|kein(?:e|en|er|es)?|ohne)$/u.test(w));
   });
   return overhead?cards.find(c=>c.id==="knife"):null;
