@@ -1,22 +1,20 @@
 import {Component,OnDestroy,signal} from "@angular/core";
 import {io,Socket} from "socket.io-client";
 
-@Component({standalone:true,template:`
-<main><h1>Krampus · {{de()?'Funkgerät':'Рация'}}</h1>
-<p>{{de()?'Antworten hört ihr über den Lautsprecher im Raum.':'Ответ оператора прозвучит через колонку комнаты.'}}</p>
-@if(!mic()){
-<button [disabled]="!online()||busy()" (click)="enable()">{{de()?'Mikrofon aktivieren':'Включить микрофон'}}</button>
-}@else{
-<button class="talk" [class.active]="speaking()" [disabled]="!online()||busy()"
-  (pointerdown)="press($event)" (pointerup)="release()" (pointercancel)="release()" (lostpointercapture)="release()"
-  (keydown.space)="key($event)" (keyup.space)="release()" (keydown.enter)="key($event)" (keyup.enter)="release()"
-  (contextmenu)="$event.preventDefault()">{{speaking()?(de()?'Sprechen … loslassen zum Senden':'Говорите · отпустите для отправки'):(de()?'Zum Sprechen gedrückt halten':'Удерживайте, чтобы говорить')}}</button>}
-<small>{{online()?(listening()?(de()?'Spielleitung hört zu':'Оператор на связи'):(de()?'Funk verbunden · Fragen werden übertragen':'Рация подключена · вопросы передаются оператору')):(de()?'Keine Verbindung':'Нет связи')}}</small>
-<p aria-live="polite">{{message()}}</p></main>`,
-styles:[`main{margin:12vh auto;max-width:28rem;padding:24px}button{width:100%;padding:20px;border:0;border-radius:12px;background:#4058df;color:white;font-size:18px}.talk{min-height:110px;touch-action:none;user-select:none;-webkit-touch-callout:none}.active{background:#bd3042}small{display:block;margin-top:12px}`],
+import {NgTemplateOutlet} from "@angular/common";
+
+@Component({standalone:true,imports:[NgTemplateOutlet],templateUrl:"./radio-phone.component.html",
+styleUrl:"./radio-phone.component.css",
 host:{"(window:blur)":"release()","(window:pagehide)":"release()"}})
 export class RadioPhoneComponent implements OnDestroy {
   private params=new URLSearchParams(location.hash.slice(1));
+  readonly demo=!this.params.has("channel") && new URLSearchParams(location.search).get("demo")==="1";
+  private heardVoice=false;
+  readonly fullscreenAvailable=Boolean(document.fullscreenEnabled);
+  async toggleFullscreen(){
+    try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}
+    catch{this.message.set(this.de()?"Vollbild ist hier nicht verfügbar.":"Полный экран недоступен.");}
+  }
   de=signal(this.params.get("lang")!=="ru");online=signal(false);listening=signal(false);
   mic=signal(false);speaking=signal(false);busy=signal(false);message=signal("");
   private socket?:Socket;private stream?:MediaStream;private audio?:AudioContext;private worklet?:AudioWorkletNode;
@@ -24,6 +22,7 @@ export class RadioPhoneComponent implements OnDestroy {
   private closed=false;private ended=false;private pendingFrames:ArrayBuffer[]=[];private authorized=false;
   ngOnInit(){
     const channel=this.params.get("channel");
+    if(this.demo)return;
     if(!channel){this.message.set(this.de()?'QR-Code der Spielleitung scannen.':'Отсканируйте QR-код оператора.');return;}
     const socket=this.socket=io("/krampus-intercom",{transports:["websocket"],auth:{channel}});
     socket.on("ready",state=>{this.de.set(state.language==="de");this.online.set(true);this.message.set("");});
@@ -46,7 +45,12 @@ export class RadioPhoneComponent implements OnDestroy {
       ctx.createMediaStreamSource(stream).connect(worklet);
       worklet.connect(ctx.destination); // The processor writes no output samples.
       worklet.port.onmessage=e=>{
-        if(!this.speaking()||!this.socket?.connected)return;
+        if(!this.speaking())return;
+        if(this.demo){
+          if(!this.heardVoice)this.heardVoice=new Int16Array(e.data).some(sample=>Math.abs(sample)>600);
+          return;
+        }
+        if(!this.socket?.connected)return;
         if(this.authorized)this.socket.emit("pcm",e.data);
         else if(this.pendingFrames.length<100)this.pendingFrames.push(e.data);
       };
@@ -58,7 +62,13 @@ export class RadioPhoneComponent implements OnDestroy {
   press(e:PointerEvent){if(e.button!==0||!e.isPrimary)return;e.preventDefault();(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);this.start();}
   private start(){
     const socket=this.socket,stream=this.stream;
-    if(!socket?.connected||!stream||this.speaking()||this.busy()||this.ended)return;
+    if(!stream||this.speaking()||this.busy()||this.ended)return;
+    if(this.demo){
+      this.heardVoice=false;void this.audio?.resume().catch(()=>{});
+      stream.getAudioTracks()[0].enabled=true;this.speaking.set(true);this.message.set("");
+      this.timer=setTimeout(()=>this.release(),15000);return;
+    }
+    if(!socket?.connected)return;
     const chunks:Blob[]=[];this.pendingFrames=[];this.authorized=false;
     try{
       const rec=this.recorder=new MediaRecorder(stream);
@@ -88,7 +98,12 @@ export class RadioPhoneComponent implements OnDestroy {
   }
   release(){
     if(!this.speaking())return;
-    this.speaking.set(false);this.busy.set(true);clearTimeout(this.timer);
+    this.speaking.set(false);clearTimeout(this.timer);
+    if(this.demo){
+      this.stream?.getAudioTracks().forEach(t=>t.enabled=false);
+      this.message.set(this.heardVoice?(this.de()?"Mikrofonsignal erkannt.":"Микрофон уловил звук."):(this.de()?"Kein Ton erkannt.":"Звук не обнаружен."));return;
+    }
+    this.busy.set(true);
     if(this.recorder?.state==="recording")this.recorder.stop();
     this.stream?.getAudioTracks().forEach(t=>t.enabled=false);
   }

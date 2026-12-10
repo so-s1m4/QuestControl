@@ -1,0 +1,23 @@
+<div class="handset" [attr.lang]="de()?'de':'ru'">
+  <div class="top">
+    <h1>{{de()?'Krampus Funk':'Рация Крампуса'}}</h1>
+    <div class="connection"><i [class.connected]="online()" [class.air]="speaking()"></i>{{demo?(de()?'Mikrofontest':'Проба микрофона'):online()?(listening()?(de()?'Spielleitung online':'Оператор на связи'):(de()?'Verbunden':'На связи')):(de()?'Offline':'Нет связи')}}</div>
+  </div>
+  <div class="controls">
+    @if(!mic()){
+      <button class="ptt" [disabled]="(!online()&&!demo)||busy()" (click)="enable()" [attr.aria-label]="de()?'Mikrofon aktivieren':'Включить микрофон'"><ng-container *ngTemplateOutlet="micIcon"/></button>
+    }@else{
+      <button class="ptt" [class.air]="speaking()" [disabled]="(!online()&&!demo)||busy()" [attr.aria-pressed]="speaking()"
+        [attr.aria-label]="de()?'Zum Sprechen gedrückt halten':'Удерживайте, чтобы говорить'"
+        (pointerdown)="press($event)" (pointerup)="release()" (pointercancel)="release()" (lostpointercapture)="release()"
+        (keydown.space)="key($event)" (keyup.space)="release()" (keydown.enter)="key($event)" (keyup.enter)="release()"
+        (contextmenu)="$event.preventDefault()"><ng-container *ngTemplateOutlet="micIcon"/></button>}
+    <div class="caption" aria-live="polite">
+      <strong>{{speaking()?(de()?'Du sprichst …':'Говорите…'):busy()&&mic()?(de()?'Wird gesendet …':'Отправка…'):mic()?(de()?'Zum Sprechen halten':'Удерживай, чтобы говорить'):(de()?'Mikrofon aktivieren':'Включить микрофон')}}</strong>
+      <span>{{message() || (speaking()?(de()?'Zum Beenden loslassen.':'Отпусти, когда закончишь.'):demo?(de()?'Lokaler Test auf diesem Gerät.':'Проверка микрофона на этом телефоне.'):(de()?'Die Antwort hört ihr im Raum.':'Ответ прозвучит в комнате.'))}}</span>
+    </div>
+  </div>
+  @if(fullscreenAvailable){<button class="expand" (click)="toggleFullscreen()" [attr.aria-label]="de()?'Vollbild umschalten':'Переключить полный экран'">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>}
+</div>
+<ng-template #micIcon><svg class="mic" aria-hidden="true" viewBox="0 0 48 48" fill="none"><rect x="17" y="4" width="14" height="26" rx="7" fill="currentColor"/><path d="M10 22a14 14 0 0 0 28 0M24 36v8m-8 0h16" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg></ng-template>
