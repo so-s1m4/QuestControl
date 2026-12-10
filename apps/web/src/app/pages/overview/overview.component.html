@@ -1,0 +1,46 @@
+<main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a class="active" routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="sessions-nav" routerLink="/sessions">Сессии</a><a class="sessions-nav" routerLink="/work-schedules">Графики работы</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a><a routerLink="/telegram">Telegram</a><a class="reception-nav" routerLink="/reception/checkin">↗ Check-in гостей</a></nav></aside>
+<section>
+  <header><div><h2>Обзор смены</h2><p>{{scope.selectedLocation()?.name || 'Все локации'}} · {{fullDate(today)}}</p></div></header>
+  @if(data$ | async; as data){
+    @if(data === 'error'){
+      <div role="alert" class="sheet">Не удалось загрузить обзор. <button (click)="revision.set(revision()+1)">Повторить</button></div>
+    } @else {
+      <div class="day-grid">
+        <article class="sheet agenda">
+          <div class="sheet-head"><h3>Расписание на сегодня</h3><a routerLink="/bookings">Все брони →</a></div>
+          <div class="agenda-list">
+            @for(booking of data.bookings;track booking.id){
+              <div class="appointment">
+                <time>{{bookingTime(booking.starts_at)}}</time>
+                <div><strong>{{booking.room_name || 'Бронирование'}}</strong><small>{{booking.customer_name || 'Имя не указано'}} @if(booking.players!=null){ · Гостей {{booking.players}}}</small></div>
+                <span class="confirmation-state" [class.yes]="booking.confirmed">{{booking.confirmed?'Подтверждено':'Ожидает подтверждения'}}</span>
+              </div>
+            } @empty {<p class="quiet">На сегодня бронирований нет.</p>}
+          </div>
+
+        </article>
+        <div class="rail">
+          <article class="sheet"><h3>Моя смена</h3>
+            @for(shift of data.myShifts;track shift.id){
+              <div class="shift"><strong>{{shift.starts_at|date:'HH:mm'}} – {{shift.ends_at|date:'HH:mm'}}</strong><small>{{locationLabel(shift.location_name)}} @if(shift.responsibility){ · {{shift.responsibility}}}</small></div>
+            } @empty {<p class="quiet">Сегодня смены нет.</p>}
+            <div class="shift-links"><a class="record-time" routerLink="/work-schedules" [queryParams]="{time:'1'}">◷ Записать время</a><a routerLink="/work-schedules">▦ График</a></div>
+          </article>
+          <article class="sheet"><div class="sheet-head"><h3>Площадка</h3></div><small>{{scope.selectedLocation()?.name || "Все локации"}}</small>
+            <dl class="systems"><div><dt>Комнаты</dt><dd>{{data.rooms.length}}</dd></div><div><dt>Устройства онлайн</dt><dd>{{deviceCount(data,'ONLINE')}}</dd></div><div><dt>Устройства офлайн</dt><dd>{{deviceCount(data,'OFFLINE')}}</dd></div></dl><a class="rooms-link" routerLink="/rooms">Комнаты →</a>
+          </article>
+        </div>
+      </div>
+      <article class="sheet summary-band">
+        <div><h3>Итоги за 30 дней</h3><dl class="totals">
+          <div><dt>Брони</dt><dd>{{data.statistics.bookings_30d}}</dd></div><div><dt>Места</dt><dd>{{data.statistics.customers_30d}}</dd></div>
+          <div><dt>Игры</dt><dd>{{data.statistics.sessions_30d}}</dd></div><div><dt>Оборот</dt><dd>{{formatCurrency(data.statistics.revenue_cents_30d)}}</dd></div>
+        </dl></div>
+        <div class="activity"><h4>Брони за последние 7 дней</h4><div class="plot"><div class="axis" aria-hidden="true">@for(tick of [3,2,1,0];track tick){<span>{{axisStep(data.recentDays)*tick}}</span>}</div><div class="week">
+          @for(day of data.recentDays;track day.day){<div class="day"><div class="track"><i [style.height.%]="barHeight(day.bookings,data.recentDays)"><b>{{day.bookings}}</b></i></div><small>{{dayLabel(day.day)}}</small></div>}
+        </div></div></div>
+      </article>
+          <footer>Сегодня · {{data.bookings.length}} <span>На ближайшие 7 дней · {{data.statistics.upcoming_7d}}</span></footer>
+    }
+  } @else {<p role="status">Загружаем обзор…</p>}
+</section></main>

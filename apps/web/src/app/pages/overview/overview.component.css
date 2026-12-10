@@ -1,0 +1,78 @@
+:host { --rule:var(--line,#ddd); --muted:#606773; --panel:var(--surface,#fff); }
+:host-context(.dark-theme) { --rule:#333; --muted:#aeaeaa; --panel:#171717; }
+.day-grid,.summary-band { display:grid; grid-template-columns:minmax(0,1.8fr) minmax(245px,1fr); gap:18px; }
+.sheet { min-width:0; border:1px solid var(--rule); border-radius:14px; padding:22px; background:var(--panel); }
+.sheet h3,.sheet h4,.sheet dl,.sheet dd { margin:0; }
+.sheet h3 { font-size:1.24rem; letter-spacing:-.025em; }
+.sheet-head,.shift-links,footer { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.sheet a { color:inherit; font-size:.88rem; font-weight:650; text-underline-offset:4px; }
+.rail { display:grid; gap:16px; align-content:start; }
+.agenda { display:flex; flex-direction:column; }
+.agenda-list { max-height:460px; overflow:auto; margin:14px 0; }
+.appointment { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:14px; padding:16px 0; border-top:1px solid var(--rule); }
+.appointment time,.shift strong,.totals dd { font-variant-numeric:tabular-nums; }
+.appointment time { font-size:1.4rem; font-weight:730; }
+.appointment div { padding-left:14px; border-left:1px solid var(--rule); overflow-wrap:anywhere; }
+.sheet small { display:block; margin-top:3px; color:var(--muted); }
+.confirmation-state { font-size:.8rem; color:#875d15; }
+.confirmation-state.yes { color:#207043; }
+:host-context(.dark-theme) .confirmation-state { color:#e4ba74; }
+:host-context(.dark-theme) .confirmation-state.yes { color:#8ac99f; }
+footer { margin-top:auto; padding-top:14px; border-top:1px solid var(--rule); }
+footer,.quiet { color:var(--muted); font-size:.88rem; }
+.shift { margin-top:16px; }.shift strong { font-size:1.55rem; }
+.shift-links { justify-content:flex-start; margin-top:18px; }
+.record-time { padding:9px 13px; border:1px solid var(--rule); border-radius:8px; text-decoration:none; }
+.systems>div { display:flex; justify-content:space-between; gap:16px; margin-top:13px; }
+.systems dd,.totals dd { font-weight:750; }
+.summary-band { margin-top:18px; }.totals { display:flex; flex-wrap:wrap; gap:18px; padding-top:20px; }
+.totals>div { display:flex; flex-direction:column-reverse; gap:4px; padding-right:14px; border-right:1px solid var(--rule); }.totals>div:last-child { border:0; }
+.totals dd { font-size:clamp(1.3rem,2vw,2rem); }.totals dt { color:var(--muted); }
+.activity { padding-left:20px; border-left:1px solid var(--rule); }
+.week { display:flex; gap:8px; margin-top:10px; }.day { flex:1; text-align:center; font-size:.75rem; }.track { display:flex; align-items:flex-end; justify-content:center; height:42px; border-bottom:1px solid var(--rule); }.track i { width:64%; background:#649c7a; border-radius:3px 3px 0 0; }
+@media(max-width:1100px){.day-grid,.summary-band{grid-template-columns:1fr}.rail{grid-template-columns:repeat(2,minmax(0,1fr))}.activity{padding:14px 0 0;border:0;border-top:1px solid var(--rule)}}
+@media(max-width:650px){.rail{grid-template-columns:1fr}.sheet{padding:16px}.agenda-list{max-height:350px}.appointment{grid-template-columns:auto 1fr;gap:6px 12px}.confirmation-state{grid-column:2;padding-left:14px}.totals{display:grid;grid-template-columns:1fr 1fr}.totals>div{border:0}.day-grid,.summary-band{gap:12px}}
+.sheet,.sheet * {box-sizing:border-box}
+.rooms-link{display:block;border-top:1px solid var(--rule);padding-top:9px;margin-top:9px}
+.plot{display:flex;gap:8px;margin-top:18px}
+.axis{display:flex;flex-direction:column;justify-content:space-between;font-size:12px;padding-bottom:24px}
+.week{flex:1;margin:0;gap:3%}
+.track{height:clamp(72px,10vw,148px);position:relative;background:repeating-linear-gradient(to top,transparent 0 calc(33.333% - 1px),var(--rule) calc(33.333% - 1px) 33.333%);border-color:var(--rule)}
+.track i{position:relative;background:#5bb76b;width:70%}
+.track b{position:absolute;bottom:100%;left:0;right:0;font-size:14px;line-height:20px;font-weight:600;text-align:center}
+.day small{font-size:14px}
+@media(min-width:1101px){
+  :host main>section{width:calc(100% - 200px);max-width:none;margin-left:200px;padding:20px 15px 32px 20px}
+  :host section>header{margin:0 0 25px;height:88px;padding-left:7px;align-items:flex-start}
+  :host section>header h2{font-size:46px;line-height:56px;letter-spacing:-.03em}
+  :host section>header p{font-size:23px;line-height:29px;margin:2px 0 0}
+  .day-grid{grid-template-columns:minmax(0,2.01fr) minmax(0,1fr);gap:18px}
+  .sheet{border-radius:13px;padding:18px 22px}
+  .sheet h3{font-size:30px;line-height:38px;letter-spacing:-.035em}
+  .sheet a{font-size:19px;text-decoration:none}
+  .agenda{min-height:557px}
+  .agenda-list{margin:7px 0 0;max-height:465px}
+  .appointment{height:93px;gap:24px;padding:10px 0}
+  .appointment time{font-size:35px;font-weight:720}
+  .appointment div{padding-left:24px}
+  .appointment strong{display:block;font-size:29px;letter-spacing:-.02em;line-height:34px}
+  .appointment small,.shift small,.rail>.sheet>small{font-size:19px;line-height:25px}
+  .confirmation-state{font-size:18px}
+  .rail{gap:16px;grid-template-rows:minmax(249px,auto) minmax(292px,auto)}
+  .shift{margin-top:13px}.shift strong{font-size:40px;line-height:49px}.shift small{margin-top:4px}
+  .shift-links{margin-top:27px;gap:14px}.shift-links a{border:1px solid var(--rule);border-radius:11px;padding:12px 16px;font-weight:600;line-height:24px}
+  .systems>div{align-items:center;margin:0;border-bottom:1px solid var(--rule);min-height:45px;font-size:19px}
+  .systems{padding-top:8px}.systems dd{font-size:23px}.systems>div:last-child{border:0}
+  .summary-band{margin-top:21px;min-height:270px;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;padding:17px 24px 24px}
+  .activity{margin-top:6px;padding-left:26px}.activity h4{font-size:19px;font-weight:600}
+  .totals{padding-top:40px;gap:0;flex-wrap:nowrap;justify-content:space-between}
+  .totals>div{padding-right:clamp(8px,2vw,32px);align-self:flex-start}.totals dd{font-size:clamp(23px,2.6vw,40px);line-height:1.15;white-space:nowrap}.totals dt{font-size:20px}
+  footer{margin-top:20px}
+}
+@media(min-width:1101px){
+  .appointment{grid-template-columns:119px minmax(0,1fr) auto;gap:24px}
+  .appointment div{padding-left:24px}
+  .shift-links a:first-child{min-width:min(210px,100%);text-align:center}
+  .systems dt::before,.shift small::before{display:inline-block;width:25px;margin-right:12px;text-align:center}
+  .systems dt::before{content:"▥"}.systems div:nth-child(2) dt::before{content:"✓"}.systems div:nth-child(3) dt::before{content:"×"}.shift small::before{content:"⌖";margin-right:4px}
+}
