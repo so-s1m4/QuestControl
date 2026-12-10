@@ -78,6 +78,22 @@ function tentativeScene(text,cards){
     !row.contextOnly&&!row.next&&row.hintLevel===1&&row.clues.some(clue=>clueStrength(clue,words)>=2)));
   return candidates.length===1?candidates[0]:null;
 }
+// A clipped Austrian "Sternderl" can sound like "Stendel". Only interpret
+// it as stars when the same clause places them overhead and no other puzzle
+// is named. Leave the transcript intact for players and operators.
+const clippedStar=/^ster?nd[ea]?r?ln?$/u;
+export function heardCeilingStars(text,cards){
+  const words=tokens(matchingTranscript(text));
+  if(!words.some(w=>clippedStar.test(w)))return null;
+  if(questionTopic(text,cards).some(c=>c.id!=="knife"))return null;
+  const overhead=text.split(/[,;.!?]/u).some(clause=>{
+    const terms=tokens(clause);
+    return terms.some(w=>["oben","decke","deckenhimmel"].includes(w))&&
+      terms.some(w=>clippedStar.test(w))&&
+      !terms.some(w=>/^(?:nicht|kein(?:e|en|er|es)?|ohne)$/u.test(w));
+  });
+  return overhead?cards.find(c=>c.id==="knife"):null;
+}
 function selectTopic(matches,question){
   if(matches.length>1){
     if(tokens(question).some(w=>["или","oder","or"].includes(w)))return;
@@ -389,7 +405,8 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const kind=classify(text,book.cards);
       if(kind==="fault" || (kind==="help"&&!ordinaryHelp(text,book.cards)))
         return res.json({text,language,kind,answer:null});
-      const tentative=unclear&&language&&text.trim()?tentativeScene(text,book.cards):null;
+      const acousticGuess=language==="de"?heardCeilingStars(text,book.cards):null;
+      const tentative=acousticGuess||(unclear&&language&&text.trim()?tentativeScene(text,book.cards):null);
       if(!language || !text.trim() || (unclear&&!tentative))return res.json({text,language,kind:"unclear",answer:null,context:previousDemoTurn(book,previous)?previous:null});
       const prior=previousDemoTurn(book,previous);
       const {card,followUp,prompt,anchor,row,inventory}=tentative?{card:tentative}:await resolveTopic(text,book,prior);

@@ -7,7 +7,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { Server } from "socket.io";
 import { attachRadio } from "../../../agents/room-agent/src/krampus-radio.js";
 import {io as connectRadio} from "socket.io-client";
-import { registerRadio,classify } from "../src/krampus-radio.js";
+import { registerRadio,classify,heardCeilingStars } from "../src/krampus-radio.js";
 import { prepareRadioTopics,isFollowUp } from "../src/krampus-dialogue.js";
 
 test("one approved recording survives duplicate delivery, expiry, stage and game changes",async t=>{
@@ -112,6 +112,10 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       transcript={text:"Beim Gitter-Sama-Anstanden. Wie kommen wir da raus?",language:"de",unclear:true};
       const gate=await call("/krampus-radio/demo/question",{data:"YQ=="},200,{"X-Forwarded-For":"192.0.2.9"});
       assert.match(gate.answer,/Falls ich euch richtig verstanden habe.*(Gitter|Stäbe)/);
+      transcript={text:"Da oben sind lauter Stendel, was machm jetzt damit.",language:"de",unclear:false};
+      const clipped=await call("/krampus-radio/demo/question",{data:"YQ=="},200,{"X-Forwarded-For":"192.0.2.19"});
+      assert.equal(clipped.text,transcript.text);
+      assert.match(clipped.answer,/Falls ich euch richtig verstanden habe.*Sternkarte/);
       const stars=await turn("Их app пробиотен ред mit Sternenbilde Lösung aber ich verstehe nicht, was ich weitermachen muss.","de");
       assert.match(stars.answer,/Sternkarte.*Habt ihr.*Buchstabenzylinder/);
       const again=await turn("Wie geht es weiter?","de",stars.context);
@@ -284,6 +288,10 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   });
   await t.test("all eleven scenes distinguish player shorthand and overlapping props",async()=>{
     const [{cards:book}]=(await pg.query("SELECT cards FROM krampus_radio_book WHERE game_id=$1",[game])).rows;
+    for(const [text,expected] of [
+      ["An der Decke sind Stendln.",true],["Am Tisch liegt ein Stendel.",false],
+      ["Da oben sind die Gitterstäbe neben den Stendeln.",false],["An der Decke sind keine Stendel.",false]
+    ])assert.equal(Boolean(heardCeilingStars(text,book)),expected,text);
     assert.equal(book.length,11);
     for(const card of book)assert.ok(card.scene.split("\n").length>=4,card.id);
     const ask=question=>call(base+"/proposal",{...turn,question});
