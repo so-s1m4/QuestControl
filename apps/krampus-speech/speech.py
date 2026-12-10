@@ -99,7 +99,8 @@ def recognize(pcm, language):
         negation = {"nicht", "nichts", "nie", "kein", "keine", "keinen", "keinem", "keiner"}
         ambiguous = (bool(words & negation) != bool(alternative & negation) or
                      len(words & alternative) < .45 * max(len(words), len(alternative)))
-        if other_score > score:
+        # A weak recording must not acquire extra words from the character's example sentences.
+        if ambiguous or max(score, other_score) < -1 or other_score + .15 >= score:
             text, score, silence = other, other_score, other_silence
     if noisy and candidate and langid.classify(candidate)[0] == "de":
         common = lambda value: set(re.findall(r"\w+", value.casefold()))
