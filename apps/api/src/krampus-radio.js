@@ -84,10 +84,28 @@ function selectTopic(matches,question){
   else if(specific.length===1)return specific[0];
   else if(matches.length===1)return matches[0];
 }
+function continuesObservedStep(card,preceding,question,mentioned){
+  if(!card||!reportedObservations(card,preceding).some(row=>row.next||row.hintLevel))return false;
+  const words=tokens(question);
+  const names=mentioned.flatMap(c=>c.keywords).map(normalize);
+  // A shared prop such as "Runen" also appears in the mask card. Keep the concrete
+  // step the players just identified when they ask how to use that same prop.
+  const shared=words.filter(word=>word.length>=3&&names.some(name=>word.startsWith(name)));
+  return card.observations?.some(row=>!row.contextOnly&&row.clues.some(clue=>
+    tokens(clue).some(term=>term.length>=3&&shared.some(word=>word.startsWith(term)))));
+}
 async function resolveTopic(text,book,previous){
   const clauses=text.trim().split(/[.!?;]+|,\s*(?=(?:aber|а теперь|but now)\s)/iu).map(s=>s.trim()).filter(Boolean);
   const last=clauses.at(-1)||text;
-  const focused=clauses.length>1&&/^(?:(?:aber|und|а|and|but)\s+)?(?:was|wie|wo|welch\w*|what|how|where|что|как|где)\s/iu.test(last)&&questionTopic(last,book.cards).length?last:text;
+  let focused=text;
+  if(clauses.length>1&&/^(?:(?:aber|und|а|and|but)\s+)?(?:was|wie|wo|welch\w*|what|how|where|что|как|где)\s/iu.test(last)){
+    const mentioned=questionTopic(last,book.cards);
+    if(mentioned.length){
+      const step=selectTopic(questionTopic(text,book.cards),text);
+      const asksHow=/^(?:wie|how|как)\s/iu.test(last);
+      if(!asksHow||!continuesObservedStep(step,clauses.slice(0,-1).join(". "),last,mentioned))focused=last;
+    }
+  }
   const words=tokens(focused);
   if(previous?.asked&&words.length<=6){
     const details=words.filter(w=>!answerFillers.has(w));
