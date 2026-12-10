@@ -1,0 +1,126 @@
+import {Component,Input,OnInit,OnDestroy,ChangeDetectorRef,inject} from "@angular/core";
+import {FormsModule} from "@angular/forms";
+import {HttpClient} from "@angular/common/http";
+import {firstValueFrom} from "rxjs";
+import QRCode from "qrcode";
+
+type Card={id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>};
+type Book={microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
+type Question={phase?:string;key:string;text:string;kind:string;ms:number};
+type State={automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
+type Draft={id:string;answer:string;level:number;expires:string;status:string};
+const labels:Record<string,string>={draft:"Готова к подтверждению",queued:"Передаём агенту",accepted:"Агент принял команду",started:"Начато воспроизведение",finished:"Воспроизведение завершено",error:"Ошибка доставки или проигрывателя",unknown:"Нет подтверждения от проигрывателя",expired:"Команда устарела",rejected:"Отклонено"};
+
+@Component({selector:"app-krampus-radio",standalone:true,imports:[FormsModule],template:`
+@if(book && (book.enabled||admin)){
+<article><header><h3>Рация Крампуса</h3>@if(admin){<button (click)="settings=!settings">Настройки</button>}</header>
+@if(settings){<fieldset><legend>База игры</legend><label><input type="checkbox" [(ngModel)]="book.enabled"> Включить для локации</label>
+<label>Язык <select [(ngModel)]="book.language"><option value="de">Deutsch</option><option value="ru">Русский</option></select></label>
+<label>Срок отправки, секунд <input type="number" min="15" max="600" [(ngModel)]="book.ttl"></label>
+<label>Источник записи <select [(ngModel)]="book.microphone"><option value="phone">Телефон игроков</option><option value="operator">Устройство оператора</option></select></label>
+<label>Голос <select [(ngModel)]="book.voice"><option value="winter">Зимний Крампус</option><option value="frost">Морозный Крампус</option></select></label>
+<label>Выход Pi (пусто — устройство room-agent)<input [(ngModel)]="book.output_device"></label>
+<p>Распознавание Vosk small · язык модели соответствует языку игры. Формулировки берутся из трёх уровней карточки.</p>
+<button (click)="addCard()">Добавить загадку</button>
+@if(newCard){<label>Название <input [(ngModel)]="newCard.name"></label>
+<label>Признаки этапа <input [(ngModel)]="newCard.signs"></label><label>Допустимые факты <input [(ngModel)]="newCard.facts"></label>
+<label>Типичные затруднения <input [(ngModel)]="newCard.difficulty"></label>
+@for(lang of ['de','ru'];track lang){<fieldset><legend>{{lang}}</legend>@for(level of [0,1,2];track level){
+<label>{{['Намёк','Направление','Следующий шаг'][level]}} <input [(ngModel)]="newCard.levels[lang][level]"></label>}</fieldset>}
+<button (click)="appendCard()">Внести в базу</button>}</fieldset><fieldset>
+<label>Карточки загадок (JSON)<textarea rows="12" [(ngModel)]="bookText"></textarea></label>
+<button [disabled]="busy" (click)="save()">Сохранить</button></fieldset>}
+@if(book.enabled){<label>Текущая загадка <select [disabled]="busy||!session" [ngModel]="state?.puzzle||''" (ngModelChange)="stage($event)">
+<option value="">Этап неизвестен</option>@for(c of book.cards;track c.id){<option [value]="c.id">{{c.name}}</option>}</select></label>
+<p>{{card()? (state?.automatic?'Совпал признак датчика. ':'Этап подтвердил оператор. ')+card()?.signs : 'Выберите этап по ходу игры или уточните его у команды.'}}</p>
+<button class="primary" [disabled]="busy||!session" (click)="listen()">Слушать вопрос</button>
+<small>{{session?(book.microphone==='phone'?'Источник — телефон игроков':'Источник — микрофон устройства оператора'):'Для записи запустите игровую сессию'}}</small>
+@if(qr){<div class="pair">@if(book.microphone==='phone'){<img [src]="qr" alt="QR для телефона">}<div><a [href]="link" target="_blank" rel="noopener">Открыть рацию</a><p>{{phase==='recording'?'Идёт запись вопроса…':phase==='processing'?'Запись закончена. Распознаём…':'Нажмите запись на устройстве. Ссылка для одного вопроса, 3 минуты.'}}</p></div></div>}
+@if(questionKey){<label>Что услышала система<textarea [ngModel]="question" (ngModelChange)="correct($event)" rows="2"></textarea></label>
+@if(alert){<p role="alert" class="alert">{{alert}}</p>}
+@if(!card()){<p>К какой загадке относится вопрос? {{matches()}}</p>}
+<button [disabled]="busy||!card()||!question.trim()" (click)="prepare()">Подготовить подсказку</button>
+@if(answer){<label>Что услышат игроки<textarea [readonly]="!editing" [ngModel]="answer" (ngModelChange)="answer=$event" rows="3"></textarea></label>
+@if(audio){<audio [src]="audio" controls preload="auto"></audio><small>Предпрослушивание на устройстве оператора</small>}
+<div class="actions">
+<button class="send" [disabled]="busy||editing||!audio||draft?.status!=='draft'" (click)="send()">Отправить в комнату</button>
+<button [disabled]="busy||draft?.status!=='draft'||draft?.level===0" (click)="prepare((draft?.level||0)-1)">Мягче</button>
+<button [disabled]="busy||draft?.status!=='draft'||draft?.level===2" (click)="prepare((draft?.level||0)+1)">Конкретнее</button>
+<button [disabled]="busy||(!editing && draft?.status!=='draft')" (click)="edit()">{{editing?'Озвучить версию':'Редактировать'}}</button>
+<button [disabled]="busy||(!editing && draft?.status!=='draft')" (click)="reject()">Отклонить</button></div>}
+@if(draft){<p aria-live="polite">{{statusLabel()}}</p>}}
+}</article>}
+@if(error){<p role="alert" class="alert">{{error}}</p>}`,
+styles:[`article{margin:16px 0;padding:18px;background:white;border:1px solid #d8deea;border-radius:12px;color:#273248}header,.actions,.pair{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}h3{margin:0}label,small{display:block;margin:10px 0}textarea,select{width:100%;padding:9px;border:1px solid #cfd6e2;border-radius:8px}button{padding:9px;border:0;border-radius:7px;cursor:pointer}.primary{background:#4058df;color:white}.send{background:#137344;color:white}button:disabled{opacity:.5}p,small{font-size:13px}.alert{background:#fff0ef;padding:10px;color:#962e20}.pair img{width:138px}.pair div{flex:1}audio{max-width:100%}fieldset{margin:12px 0;border:1px solid #d8deea}`]})
+export class RadioComponent implements OnInit,OnDestroy{
+  @Input({required:true}) room="";@Input() session="";
+  private http=inject(HttpClient);private cd=inject(ChangeDetectorRef);
+  private timer?:ReturnType<typeof setTimeout>;private closed=false;private pollSession="";private generation=0;
+  book:Book|null=null;state:State|null=null;draft:Draft|null=null;admin=false;settings=false;busy=false;editing=false;
+  newCard:Card|null=null;phase="";
+  questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";bookText="";
+  get base(){return "/api/rooms/"+this.room+"/krampus-radio";}
+  private post<T>(path:string,body:unknown){return firstValueFrom(this.http.post<T>(this.base+path,body));}
+  card(){return this.book?.cards.find(c=>c.id===this.state?.puzzle);}
+  matches(){return this.book?.cards.filter(c=>c.keywords.some(k=>this.question.toLowerCase().includes(k))).map(c=>c.name).join(", ");}
+  statusLabel(){return labels[this.draft?.status||""]||"";}
+  async ngOnInit(){
+    try{this.admin=["OWNER","ADMIN"].includes(JSON.parse(atob((sessionStorage.getItem("access_token")||"").split(".")[1])).role);}catch{}
+    await this.run(async()=>{this.book=await firstValueFrom(this.http.get<Book|null>(this.base+"/book"));this.bookText=JSON.stringify(this.book?.cards,null,2);});
+    void this.poll();
+  }
+  private async run(fn:()=>Promise<void>){if(this.busy)return;this.busy=true;this.error="";try{await fn();}catch(e:any){this.error=e.error?.error||e.message||"Нет соединения";}finally{this.busy=false;this.cd.markForCheck();}}
+  private clear(){this.generation++;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
+  private async discard(){const old=this.draft;this.clear();if(old?.status==="draft")await this.post("/"+old.id+"/reject",{});}
+  private async poll(){
+    if(this.closed)return;
+    const sid=this.session;
+    if(this.pollSession!==sid){if(this.pollSession&&this.draft)this.error="Игра закончилась или сменилась. Предыдущая карточка закрыта.";this.pollSession=sid;this.clear();this.state=null;this.qr=this.questionKey=this.alert="";}
+    if(sid&&this.book?.enabled&&!this.busy){
+      try{
+        const s=await firstValueFrom(this.http.get<State>(this.base+"/session/"+sid));
+        if(this.closed||sid!==this.session||this.busy)return;
+        if(this.state&&this.state.epoch!==s.epoch){this.clear();this.error="Этап изменился. Предыдущая карточка закрыта."; }
+        this.state=s;this.phase=s.question?.phase||"";
+        if(s.question?.key&&s.question.key!==this.questionKey){
+          this.clear();this.qr="";this.questionKey=s.question.key;this.question=s.question.text;
+          this.alert=({help:"Вызов помощи или просьба остановить игру. Свяжитесь с командой.",fault:"Возможна неисправность. Проверьте маску и связь с командой.",unclear:"Вопрос неразборчив. Уточните у команды."} as Record<string,string>)[s.question.kind]||"";
+          if(!this.alert&&this.card()){
+            const keywords=this.card()?.keywords||[];
+            if(keywords.length&&!keywords.some(k=>this.question.toLowerCase().includes(k.toLowerCase())))this.alert="Связь вопроса с этой загадкой неясна. Уточните у команды или подтвердите этап.";
+            else await this.prepare();
+          }
+        }
+        const draft=this.draft;
+        if(draft&&!["rejected","expired","finished","error"].includes(draft.status)){
+          const result=await firstValueFrom(this.http.get<{status:string}>(this.base+"/"+draft.id+"/status"));
+          if(this.draft===draft)draft.status=result.status;
+        }
+      }catch{if(this.draft?.status==="draft")this.draft.status="expired";this.error="Нет актуального состояния сессии. Проверьте соединение.";}
+      finally{this.cd.markForCheck();this.schedule();}return;
+    }this.schedule();
+  }
+  private schedule(){if(!this.closed)this.timer=setTimeout(()=>void this.poll(),this.qr?850:2200);}
+  addCard(){this.newCard={id:crypto.randomUUID(),name:"",signs:"",facts:"",difficulty:"",keywords:[],levels:{ru:["","",""],de:["","",""]}};}
+  appendCard(){try{const rows=JSON.parse(this.bookText);rows.push(this.newCard);this.bookText=JSON.stringify(rows,null,2);this.newCard=null;}catch{this.error="Проверьте JSON базы";}}
+  save(){return this.run(async()=>{if(!this.book)return;await firstValueFrom(this.http.put(this.base+"/book",{...this.book,cards:JSON.parse(this.bookText)}));this.book=await firstValueFrom(this.http.get<Book>(this.base+"/book"));this.settings=false;this.clear();});}
+  stage(puzzle:string){return this.run(async()=>{await this.discard();await this.post("/stage",{session:this.session,puzzle:puzzle||null});this.state=await firstValueFrom(this.http.get<State>(this.base+"/session/"+this.session));this.qr="";});}
+  listen(){return this.run(async()=>{await this.discard();const a=await this.post<{ticket:string;language:string}>("/listen",{session:this.session});this.link=location.origin+"/krampus-radio#"+new URLSearchParams({key:a.ticket,lang:a.language});this.qr=await QRCode.toDataURL(this.link);this.questionKey=this.alert="";});}
+  correct(value:string){this.question=value;const old=this.draft;this.clear();this.alert="";if(old?.status==="draft")void this.post("/"+old.id+"/reject",{}).catch(()=>{});}
+  prepare(level?:number,answer?:string){return this.run(async()=>{
+    await this.discard();const version=this.generation;const sid=this.session;
+    const input={session:sid,epoch:this.state?.epoch,puzzle:this.state?.puzzle,question:this.question,level,answer};
+    const proposed=await this.post<{answer:string;level:number}>("/proposal",input);
+    if(this.closed||this.generation!==version||this.session!==sid)return;
+    this.answer=proposed.answer;this.cd.markForCheck();
+    const d=await this.post<Draft>("/draft",{...input,...proposed});
+    const blob=await firstValueFrom(this.http.get(this.base+"/"+d.id+"/audio",{responseType:"blob"}));
+    if(this.closed||this.generation!==version||this.session!==sid)return;
+    this.answer=d.answer;this.audio=URL.createObjectURL(blob);this.draft=d;
+  });}
+  edit(){if(this.editing)return this.prepare(this.draft?.level,this.answer);
+    return this.run(async()=>{if(this.draft)await this.post("/"+this.draft.id+"/reject",{});this.editing=true;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";});}
+  reject(){return this.run(async()=>{await this.discard();this.questionKey="";this.qr="";this.alert="";this.questionKey=this.state?.question?.key||"";this.alert="Подсказка отклонена";});}
+  send(){return this.run(async()=>{const d=this.draft;if(d?.status!=="draft"||this.editing||d.answer!==this.answer)return;d.status="queued";await this.post("/"+d.id+"/send",{});});}
+  ngOnDestroy(){this.closed=true;clearTimeout(this.timer);this.clear();}
+}

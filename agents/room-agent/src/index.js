@@ -1,4 +1,5 @@
 import "dotenv/config";
+import {attachRadio} from "./krampus-radio.js";
 import os from "node:os";
 import { spawn } from "node:child_process";
 import { io } from "socket.io-client";
@@ -167,8 +168,10 @@ socket.on("krampus",async(message,ack)=>{
     ack({success:true,result:await responseBody(response)});
   } catch(error) { ack({success:false,error:error.message}); }
 });
+const radioBusy=attachRadio(socket,config,()=>Boolean(voicePlayer||hintChunks));
 socket.on("voice",(message,ack=()=>{})=>{
   try {
+    if(radioBusy()) throw new Error("VOICE_BUSY");
     if(message.operation==="start") startVoice(message.contentType, message.recorded === true);
     else if(message.operation==="chunk") {
       const chunk=Buffer.isBuffer(message.data)?message.data:Buffer.from(message.data);

@@ -1,0 +1,190 @@
+import { readFile } from "node:fs/promises";
+import crypto from "node:crypto";
+import { z } from "zod";
+
+const digest=value=>crypto.createHash("sha256").update(value).digest("hex");
+const fail=(message,status=409)=>{throw Object.assign(new Error(message),{status});};
+const id=z.string().uuid();
+const phrase=z.string().trim().min(1).max(350);
+const levels=z.array(phrase).length(3);
+const cards=z.array(z.object({
+  id:z.string().regex(/^[a-z0-9_-]{1,60}$/),name:phrase,signs:phrase,facts:phrase,difficulty:phrase,
+  sensor:z.object({key:z.string().regex(/^[A-Za-z0-9_]{1,60}$/),value:z.union([z.number(),z.boolean(),z.string().max(80)])}).optional(),
+  keywords:z.array(phrase).max(30),levels:z.object({ru:levels,de:levels}),
+  recordings:z.object({ru:z.array(id.nullable()).length(3),de:z.array(id.nullable()).length(3)}).optional()
+})).max(80).refine(rows=>new Set(rows.map(r=>r.id)).size===rows.length);
+export function classify(text){
+  if(/помогите|помощь человеку|останов|прекрат|стоп|stop|abbrechen|aufhören|hilfe[ !.]*(?:$|holen)|notfall|verletz|нехорошо|мне плохо|плохо мне|выпустите|выход из игры|нужна помощь|brauche.{0,8} hilfe|rauslassen/i.test(text))return "help";
+  if(/не (?:работает|говорит|срабатывает)|сломал|неисправ|kaputt|defekt|funktioniert nicht|spricht nicht/i.test(text))return "fault";
+  return text.trim().split(/\s+/).length<2?"unclear":"question";
+}
+const root="/rooms/:id/krampus-radio";
+const live=`FROM krampus_radio_draft d JOIN sessions s ON s.id=d.session_id AND s.room_id=d.room_id
+ JOIN rooms r ON r.id=s.room_id AND r.location_id=d.location_id
+ JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled
+ JOIN krampus_radio_state t ON t.session_id=s.id AND t.epoch=d.epoch AND t.puzzle=d.puzzle
+ JOIN krampus_radio_book b ON b.game_id=s.game_id AND b.revision=d.revision
+ WHERE d.id=$1 AND s.status='RUNNING' AND d.expires>now()`;
+export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest}){
+  const one=async(sql,args)=>(await db.query(sql,args)).rows[0];
+  const wrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){
+    if(!e.status&&!e.issues)console.error("Krampus radio:",e.message);
+    res.status(e.status||(e.issues?400:503)).json({error:e.status?e.message:e.issues?"Проверьте поля карточки":"Сервис временно недоступен"});
+  }};
+  function route(method,path,permission,fn){
+    app[method](root+path,auth,permit(permission),wrap(async(req,res)=>{
+      const room=await allowedRoom(req,req.params.id);
+      if(!room)fail("Нет доступа к комнате",403);
+      await fn(req,res,room);
+    }));
+  }
+  async function context(room,sid,refresh=true){
+    const row=await one(`SELECT s.id,s.game_id,b.*,t.puzzle,t.epoch,t.question,t.automatic FROM sessions s
+      JOIN rooms r ON r.id=s.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled
+      JOIN krampus_radio_book b ON b.game_id=s.game_id LEFT JOIN krampus_radio_state t ON t.session_id=s.id
+      WHERE s.room_id=$1 AND s.id=$2 AND s.status='RUNNING'`,[room.id,id.parse(sid)]);
+    if(!row)fail("Сессия закончилась или рация выключена");
+    if(refresh && row.automatic!==false && row.cards.some(card=>card.sensor)){
+      const response=await roomAgentRequest(room.id,"krampus",{operation:"sensors"});
+      const values=response.success&&!response.result?.stale?response.result?.values:null;
+      const matches=row.cards.filter(card=>values&&card.sensor&&values[card.sensor.key]===card.sensor.value);
+      const puzzle=matches.length===1?matches[0].id:null;
+      if(puzzle!==row.puzzle){
+        await db.query(`INSERT INTO krampus_radio_state(session_id,puzzle,epoch) VALUES($1,$2,1)
+          ON CONFLICT(session_id) DO UPDATE SET puzzle=$2,epoch=krampus_radio_state.epoch+1,ticket_hash=null
+          WHERE krampus_radio_state.automatic AND krampus_radio_state.puzzle IS DISTINCT FROM $2`,[row.id,puzzle]);
+        return context(room,sid,false);
+      }
+    }
+    return row;
+  }
+  async function speech(op,lang,data){
+    const response=await fetch((process.env.KRAMPUS_SPEECH_URL||"http://krampus-speech:8082")+"/"+op+"/"+lang,
+      {method:"POST",body:data,signal:AbortSignal.timeout(25000)});
+    if(!response.ok)fail("Не удалось обработать звук",503);
+    return response;
+  }
+  route("get","/book","rooms:read",async(req,res,room)=>{
+    const book=await one(`SELECT b.*,l.enabled FROM games g JOIN krampus_radio_book b ON b.game_id=g.id
+      JOIN krampus_radio_location l ON l.location_id=$2 WHERE g.room_id=$1 ORDER BY g.id LIMIT 1`,[room.id,room.location_id]);
+    res.json(book||null);
+  });
+  route("put","/book","rooms:manage",async(req,res,room)=>{
+    const b=z.object({game_id:id,language:z.enum(["ru","de"]),ttl:z.number().int().min(15).max(600),
+      voice:z.enum(["winter","frost"]),microphone:z.enum(["phone","operator"]).default("phone"),output_device:z.string().max(120).default(""),cards,enabled:z.boolean(),revision:z.number().int()}).parse(req.body);
+    const saved=await one(`WITH changed AS (UPDATE krampus_radio_book b SET language=$3,ttl=$4,cards=$5,revision=revision+1,voice=$9,microphone=$10,output_device=$11
+      FROM games g WHERE b.game_id=$1 AND g.id=b.game_id AND g.room_id=$2 AND b.revision=$7 RETURNING b.game_id)
+      UPDATE krampus_radio_location SET enabled=$6 WHERE location_id=$8 AND EXISTS(SELECT 1 FROM changed) RETURNING enabled`,
+      [b.game_id,room.id,b.language,b.ttl,JSON.stringify(b.cards),b.enabled,b.revision,room.location_id,b.voice,b.microphone,b.output_device]);
+    if(!saved)fail("Настройки изменились, обновите страницу");res.json(saved);
+  });
+  route("get","/session/:sid","rooms:read",async(req,res,r)=>res.json(await context(r,req.params.sid)));
+  route("post","/stage","devices:command",async(req,res,r)=>{
+    const c=await context(r,req.body.session);
+    if(req.body.puzzle!==null&&!c.cards.some(x=>x.id===req.body.puzzle))fail("Неизвестная загадка");
+    await db.query(`INSERT INTO krampus_radio_state(session_id,puzzle,epoch,automatic) VALUES($1,$2,1,$2::text IS NULL)
+      ON CONFLICT(session_id) DO UPDATE SET puzzle=excluded.puzzle,automatic=excluded.automatic,epoch=krampus_radio_state.epoch+1,
+      ticket_hash=null,question=null`,[c.id,req.body.puzzle]);res.json({ok:true});
+  });
+  route("post","/listen","devices:command",async(req,res,r)=>{
+    const c=await context(r,req.body.session),ticket=crypto.randomBytes(24).toString("hex");
+    await db.query(`INSERT INTO krampus_radio_state(session_id,ticket_hash,ticket_until) VALUES($1,$2,now()+interval '3 minutes')
+      ON CONFLICT(session_id) DO UPDATE SET ticket_hash=excluded.ticket_hash,ticket_until=excluded.ticket_until,question=null`,[c.id,digest(ticket)]);
+    res.json({ticket,language:c.language});
+  });
+  app.post("/krampus-radio/recording",wrap(async(req,res)=>{
+    const ticket=z.string().regex(/^[0-9a-f]{48}$/).parse(req.body.ticket);
+    const row=await one(`UPDATE krampus_radio_state t SET question='{"phase":"recording"}'
+      FROM sessions s WHERE s.id=t.session_id AND s.status='RUNNING' AND ticket_hash=$1 AND ticket_until>now() RETURNING s.id`,[digest(ticket)]);
+    if(!row)fail("Запрос закрыт",410);res.json({ok:true});
+  }));
+  app.post("/krampus-radio/question",wrap(async(req,res)=>{
+    const {ticket,data}=z.object({ticket:z.string().regex(/^[0-9a-f]{48}$/),data:z.string().min(4).max(2000000)}).parse(req.body);
+    const slot=await one(`UPDATE krampus_radio_state t SET ticket_hash=null,question='{"phase":"processing"}' FROM sessions s JOIN rooms r ON r.id=s.room_id
+      JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled JOIN krampus_radio_book b ON b.game_id=s.game_id
+      WHERE s.id=t.session_id AND s.status='RUNNING' AND t.ticket_hash=$1 AND t.ticket_until>now()
+      RETURNING s.id,t.epoch,t.ticket_until,b.language`,[digest(ticket)]);
+    if(!slot)fail("Запрос закрыт. Попросите оператора открыть новый.",410);
+    const start=Date.now();
+    let q;
+    try{q=await (await speech("hear",slot.language,Buffer.from(data,"base64"))).json();}
+    catch{q={text:"",unclear:true,error:"Распознавание недоступно"};}
+    const kind=classify(q.text);
+    await db.query(`UPDATE krampus_radio_state SET question=$4 WHERE session_id=$1 AND epoch=$2 AND ticket_hash IS NULL AND date_trunc('milliseconds',ticket_until)=$3`,
+      [slot.id,slot.epoch,slot.ticket_until,JSON.stringify({...q,kind:kind==="question"&&q.unclear?"unclear":kind,ms:Date.now()-start,key:crypto.randomUUID()})]);
+    res.json({ok:true});
+  }));
+  async function proposal(req,r){
+    const v=z.object({session:id,puzzle:phrase,epoch:z.number().int(),question:phrase,level:z.number().int().min(0).max(2).optional(),answer:phrase.optional()}).parse(req.body);
+    const c=await context(r,v.session),card=c.cards.find(x=>x.id===v.puzzle);
+    if(!card||c.puzzle!==v.puzzle||c.epoch!==v.epoch)fail("Загадка изменилась");
+    if(classify(v.question)!=="question")fail("Нужно уточнение или вмешательство оператора");
+    const prior=await one("SELECT max(level) AS level FROM krampus_radio_draft WHERE session_id=$1 AND puzzle=$2 AND status IN ('started','finished')",[c.id,c.puzzle]);
+    const level=v.level??Math.min(2,(prior.level??-1)+1);
+    const answer=v.answer||card.levels[c.language][level];
+    return {c,card,answer,level};
+  }
+  route("post","/proposal","devices:command",async(req,res,r)=>{const {answer,level}=await proposal(req,r);res.json({answer,level});});
+  route("post","/draft","devices:command",async(req,res,r)=>{
+    const {c,card,answer,level}=await proposal(req,r);
+    const rec=answer===card.levels[c.language][level]&&card.recordings?.[c.language]?.[level];
+    const key=digest(JSON.stringify([answer,c.language,c.voice,"espeak-winter-1",rec||null]));
+    if(!await one("SELECT 1 FROM krampus_radio_audio WHERE key=$1",[key])){
+      let bytes,mime="audio/mpeg";
+      if(rec){const row=await one("SELECT audio_data,content_type FROM voice_hints WHERE id=$1 AND room_id=$2",[rec,r.id]);
+        if(!row)fail("Готовая запись удалена");bytes=row.audio_data;mime=row.content_type;
+      }else {
+        try{bytes=await readFile(new URL("./krampus-phrases/"+key+".mp3",import.meta.url));}
+        catch(error){if(error.code!=="ENOENT")throw error;
+          bytes=Buffer.from(await (await speech(c.voice==="frost"?"frost":"speak",c.language,answer)).arrayBuffer());}
+      }
+      await db.query("INSERT INTO krampus_radio_audio VALUES($1,$2,$3) ON CONFLICT DO NOTHING",[key,bytes,mime]);
+    }
+    const draft=await one(`INSERT INTO krampus_radio_draft(session_id,location_id,room_id,puzzle,epoch,revision,level,answer,audio_key,expires)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+$10*interval '1 second') RETURNING id,answer,level,expires,status`,
+      [c.id,r.location_id,r.id,c.puzzle,c.epoch,c.revision,level,answer,key,c.ttl]);
+    res.json(draft);
+  });
+  route("get","/:draft/audio","rooms:read",async(req,res,r)=>{
+    const a=await one("SELECT a.* FROM krampus_radio_audio a JOIN krampus_radio_draft d ON d.audio_key=a.key WHERE d.id=$1 AND room_id=$2",[req.params.draft,r.id]);
+    if(!a)fail("Запись не найдена",404);res.type(a.mime).send(Buffer.from(a.audio));
+  });
+  route("get","/:draft/status","rooms:read",async(req,res,r)=>{
+    const d=await one("SELECT status,updated_at FROM krampus_radio_draft WHERE id=$1 AND room_id=$2",[req.params.draft,r.id]);
+    if(!d)fail("Карточка не найдена",404);
+    if(["draft","queued","accepted"].includes(d.status)&&!await one("SELECT 1 "+live,[req.params.draft]))d.status="expired";
+    if(d.status==="started" && Date.now()-new Date(d.updated_at).getTime()>120000)d.status="unknown";
+    res.json(d);
+  });
+  route("post","/:draft/reject","devices:command",async(req,res,r)=>{
+    await db.query("UPDATE krampus_radio_draft SET status='rejected' WHERE id=$1 AND room_id=$2 AND status='draft'",[req.params.draft,r.id]);res.json({ok:true});
+  });
+  route("post","/:draft/send","devices:command",async(req,res,r)=>{
+    const d=await one(`UPDATE krampus_radio_draft SET status='queued',agent_id=(SELECT agent_id FROM devices WHERE room_id=$2 AND agent_id IS NOT NULL ORDER BY last_seen DESC NULLS LAST,id LIMIT 1)
+      WHERE id=$1 AND room_id=$2 AND status='draft' AND EXISTS(SELECT 1 ${live}) RETURNING id`,[req.params.draft,r.id]);
+    if(!d)fail("Карточка истекла или уже отправлена");
+    const result=await roomAgentRequest(r.id,"krampus-radio",{id:d.id,room:r.id});
+    if(!result.success)await db.query("UPDATE krampus_radio_draft SET status='error' WHERE id=$1 AND status='queued'",[d.id]);
+    res.json({ok:result.success});
+  });
+  const agent="/agent-radio/:draft";
+  app.get(agent+"/audio",agentDownloadAuth,wrap(async(req,res)=>{
+    const a=await one("SELECT b.output_device,(SELECT audio FROM krampus_radio_audio WHERE key=d.audio_key) audio,(SELECT mime FROM krampus_radio_audio WHERE key=d.audio_key) mime "+live+" AND d.agent_id=$2 AND d.status='queued'",[req.params.draft,req.agentId]);
+    if(!a)fail("Команда недоступна");res.type(a.mime).set("X-Audio-Device",encodeURIComponent(a.output_device||"")).send(Buffer.from(a.audio));
+  }));
+  app.post(agent+"/:event",agentDownloadAuth,wrap(async(req,res)=>{
+    const transitions={claim:["queued","accepted"],start:["accepted","started"],finish:["started","finished"],error:[null,"error"]};
+    const t=Object.hasOwn(transitions,req.params.event)&&transitions[req.params.event];
+    if(!t)fail("Неизвестное событие",400);
+    const sql=t[0]?"status=$4":"status IN ('queued','accepted','started')";
+    const args=[req.params.draft,req.agentId,t[1],...(t[0]?[t[0]]:[])];
+    const valid=["claim","start"].includes(req.params.event)?" AND EXISTS (SELECT 1 "+live+")":"";
+    if(req.params.event==="start"){
+      const scope=await one("SELECT room_id,session_id FROM krampus_radio_draft WHERE id=$1 AND agent_id=$2",args.slice(0,2));
+      if(!scope)fail("Команда недоступна");
+      await context({id:scope.room_id},scope.session_id);
+    }
+    const row=await one("UPDATE krampus_radio_draft SET updated_at=now(),status=$3 WHERE id=$1 AND agent_id=$2 AND "+sql+valid+" RETURNING status",args);
+    if(!row)fail("Команда истекла или уже принята");res.json(row);
+  }));
+}

@@ -1,0 +1,99 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import express from "express";
+import { PGlite } from "@electric-sql/pglite";
+import { Server } from "socket.io";
+import { attachRadio } from "../../../agents/room-agent/src/krampus-radio.js";
+import { registerRadio,classify } from "../src/krampus-radio.js";
+
+test("one approved recording survives duplicate delivery, expiry, stage and game changes",async t=>{
+  const pg=new PGlite();t.after(()=>pg.close());
+  const [loc,room,game,session]=Array.from({length:4},()=>crypto.randomUUID());
+  await pg.exec(`
+    CREATE TABLE locations(id uuid PRIMARY KEY);CREATE TABLE rooms(id uuid PRIMARY KEY,location_id uuid,name text);
+    CREATE TABLE games(id uuid PRIMARY KEY,room_id uuid);CREATE TABLE sessions(id uuid PRIMARY KEY,game_id uuid,room_id uuid,status text);
+    CREATE TABLE devices(id uuid,room_id uuid,agent_id text,last_seen timestamptz);
+    INSERT INTO locations VALUES('${loc}');INSERT INTO rooms VALUES('${room}','${loc}','Krampus House');
+    INSERT INTO games VALUES('${game}','${room}');INSERT INTO sessions VALUES('${session}','${game}','${room}','RUNNING');
+    INSERT INTO devices VALUES(gen_random_uuid(),'${room}','test-agent',now());
+  `);
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/061-krampus-radio.sql",import.meta.url),"utf8"));
+  await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
+  const app=express();app.use(express.json({limit:"4mb"}));
+  const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
+  const origin="http://127.0.0.1:"+server.address().port;
+  const sockets=new Server(server);const deliveries=[];
+  const pass=(req,res,next)=>next();
+  const router=express.Router();app.use("/api",router);
+  const real=Boolean(process.env.RADIO_TEST_AUDIO);
+  registerRadio({app:router,db:pg,auth:pass,permit:()=>pass,allowedRoom:async()=>({id:room,location_id:loc}),
+    agentDownloadAuth:(req,res,next)=>{req.agentId="test-agent";next();},
+    roomAgentRequest:async(r,event,m)=>{
+      deliveries.push(m.id);
+      if(!real)return {success:true};
+      const responses=await sockets.timeout(8000).emitWithAck(event,m);
+      return responses[0];
+    }});
+  t.after(()=>new Promise(r=>sockets.close(r)));
+  if(real){
+    const {io}=await import("../../../agents/room-agent/node_modules/socket.io-client/build/esm/index.js");
+    const sock=io(origin,{transports:["websocket"]});await new Promise(r=>sock.once("connect",r));t.after(()=>sock.close());
+    attachRadio(sock,{AGENT_TOKEN:"test",AGENT_ID:"test-agent",ROOM_ID:room,VPS_URL:origin,AUDIO_PLAYER:"ffplay"},()=>false);
+  }
+  const base="/rooms/"+room+"/krampus-radio";
+  async function call(path,body,expected=200){
+    const res=await fetch(origin+"/api"+path,{method:body?"POST":"GET",headers:{"Content-Type":"application/json"},body:body&&JSON.stringify(body)});
+    const result=await res.json();assert.equal(res.status,expected,JSON.stringify(result));return result;
+  }
+  await call(base+"/stage",{session,puzzle:"crystal"});
+  const question="Что делать с маской?";
+  if(real){
+    for(let i=0;i<2;i++){
+      const {ticket}=await call(base+"/listen",{session});
+      const data=(await readFile(process.env.RADIO_TEST_AUDIO)).toString("base64");
+      const ts=performance.now();await call("/krampus-radio/question",{ticket,data});
+      const state=await call(base+"/session/"+session);
+      console.log("ASR ms",Math.round(performance.now()-ts),state.question);
+      assert.match(state.question.text,/маск/);await call("/krampus-radio/question",{ticket,data},410);
+    }
+  }else{
+    const b=(await pg.query("SELECT cards FROM krampus_radio_book")).rows[0];
+    const hint=b.cards[0].levels.ru[0];
+    const {createHash}=await import("node:crypto");
+    const key=createHash("sha256").update(JSON.stringify([hint,"ru","winter","espeak-winter-1",null])).digest("hex");
+    await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg')",[key,Buffer.from("fixture")]);
+  }
+  const input={session,puzzle:"crystal",epoch:1,question,level:0};
+  const ts=performance.now(),d=await call(base+"/draft",input);
+  console.log("Audio preparation ms",Math.round(performance.now()-ts));
+  assert.equal(deliveries.length,0);assert.match(d.answer,/масок/);
+  const preview=await fetch(origin+"/api"+base+"/"+d.id+"/audio");assert.equal(preview.status,200);assert.ok((await preview.arrayBuffer()).byteLength);
+  const sent=performance.now();
+  await Promise.all([call(base+"/"+d.id+"/send",{}),call(base+"/"+d.id+"/send",{},409)]);
+  assert.deepEqual(deliveries,[d.id]);
+  if(real){
+    for(let i=0;i<200;i++){
+      const {status}=await call(base+"/"+d.id+"/status");
+      if(status==="finished")break;
+      assert.notEqual(status,"error");await new Promise(r=>setTimeout(r,100));
+    }
+    assert.equal((await call(base+"/"+d.id+"/status")).status,"finished");
+    console.log("Send to player completion ms",Math.round(performance.now()-sent));
+    const edit=await call(base+"/draft",{...input,answer:"Посмотрите на маску."});
+    assert.notEqual(edit.answer,d.answer);
+    const count=(await pg.query("SELECT count(*) n FROM krampus_radio_audio")).rows[0].n;
+    assert.equal(Number(count),2);
+  }else{
+    await call("/agent-radio/"+d.id+"/claim",{});await call("/agent-radio/"+d.id+"/claim",{},409);
+    await call("/agent-radio/"+d.id+"/start",{});await call("/agent-radio/"+d.id+"/finish",{});
+  }
+  const discarded=await call(base+"/draft",input);
+  await call(base+"/"+discarded.id+"/reject",{});await call(base+"/"+discarded.id+"/send",{},409);
+  const stale=await call(base+"/draft",input);await call(base+"/stage",{session,puzzle:null});await call(base+"/"+stale.id+"/send",{},409);
+  assert.equal((await call(base+"/"+stale.id+"/status")).status,"expired");
+  await call(base+"/stage",{session,puzzle:"crystal"});
+  const old=await call(base+"/draft",{...input,epoch:3});
+  await pg.exec("UPDATE sessions SET status='FINISHED'");await call(base+"/"+old.id+"/send",{},409);
+  assert.equal(classify("Маска не работает"),"fault");assert.equal(classify("Остановите игру"),"help");assert.equal(classify(""),"unclear");
+});

@@ -17,7 +17,7 @@ COMPOSE = DIRECTORY / 'quest-production.yaml'
 REPOSITORY = 'so-s1m4/QuestControl'
 SERVICE_IMAGES = {
     'api': 'api', 'web': 'web', 'document-runner': 'document-runner',
-    'nginx': 'gateway', 'migrate': 'postgres',
+    'nginx': 'gateway', 'migrate': 'postgres', 'krampus-speech': 'krampus-speech',
 }
 
 

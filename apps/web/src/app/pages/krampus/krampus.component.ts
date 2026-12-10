@@ -1,3 +1,4 @@
+import {RadioComponent} from "./radio.component";
 import { Component, HostListener, inject, OnDestroy, signal } from "@angular/core";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { RouterLink } from "@angular/router";
@@ -34,7 +35,7 @@ const OVEN = ["OVEN SOLVED","OVEN RESET","OVEN UV ON","OVEN UV OFF","OVEN LIGHT 
 type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|"ovenFog";
 
 @Component({
-  selector:"app-krampus", standalone:true, imports:[RouterLink,DatePipe,FormsModule,HlsPlayerComponent,WebRtcPlayerComponent,Go2rtcPlayerComponent],
+  selector:"app-krampus", standalone:true, imports:[RadioComponent,RouterLink,DatePipe,FormsModule,HlsPlayerComponent,WebRtcPlayerComponent,Go2rtcPlayerComponent],
   template:`
   <main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="sessions-nav" routerLink="/sessions">Сессии</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/cameras">Камеры</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
   <section>
@@ -69,6 +70,7 @@ type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|
         @if(activeSession()){<button class="finish-session" [disabled]="sessionBusy()" (click)="finishSession()">{{sessionBusy()?'Завершаем…':'Завершить'}}</button>}
         @else{<label><span>Минут</span><input type="number" min="5" max="240" step="5" [ngModel]="sessionMinutes()" (ngModelChange)="sessionMinutes.set(+$event)"></label><button class="start-session" [disabled]="sessionBusy()" (click)="startSession()">{{sessionBusy()?'Запускаем…':'▶ Запустить таймер'}}</button>}
       </article>
+      <app-krampus-radio [room]="roomId()" [session]="activeSession()?.id||''"/>
       <div class="krampus-actions"><button class="start" [disabled]="busy()" (click)="command('START')">START</button><button [disabled]="busy()" (click)="command('STATUS')">STATUS</button><button class="danger-solid" [disabled]="busy()" (click)="command('RESET',true)">RESET</button><button class="danger-solid" [disabled]="busy()" (click)="command('ESTOP',true)">ESTOP</button></div>
       <div class="krampus-layout">
         <article class="control-card">

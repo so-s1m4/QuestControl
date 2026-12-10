@@ -1,3 +1,4 @@
+import {registerRadio} from "./krampus-radio.js";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -126,7 +127,9 @@ app.set("trust proxy", env.TRUST_PROXY);
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: env.CORS_ORIGIN.split(","), credentials: true }));
 app.use(express.json({ limit: "9mb" }));
-app.use(rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true, legacyHeaders: false, skip:req=>req.path.startsWith("/vr/sankt-poelten/proxy/") }));
+app.use(rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true, legacyHeaders: false, skip:req=>req.path.startsWith("/vr/sankt-poelten/proxy/")||/^\/rooms\/[0-9a-f-]{36}\/krampus-radio\/(session\/[0-9a-f-]{36}|[0-9a-f-]{36}\/status)$/.test(req.path) }));
+
+app.use("/rooms/:id/krampus-radio",rateLimit({windowMs:60000,limit:180,standardHeaders:true,legacyHeaders:false}));
 
 const server = http.createServer(app);
 const vrVncServer = new WebSocketServer({ noServer:true });
@@ -444,7 +447,8 @@ function roomAgentRelease() {
   const sha256=crypto.createHash("sha256").update(fs.readFileSync(roomAgentArchive)).digest("hex");
   return {version:packageInfo.version,channel:"stable",sha256,downloadUrl:"/api/agent-updates/room-agent/download"};
 }
-app.get("/agent-updates/room-agent/latest",agentDownloadAuth,(req,res)=>{
+app.get("/agent-updates/room-agent/latest",agentDownloadAuth,async(req,res)=>{
+  if ((await db.query("SELECT 1 FROM devices d JOIN sessions s ON s.room_id=d.room_id WHERE d.agent_id=$1 AND s.status IN ('RUNNING','PAUSED') LIMIT 1",[req.agentId])).rowCount) return res.status(409).json({error:"AGENT_UPDATE_AFTER_SESSION"});
   if(req.query.channel&&req.query.channel!=="stable") return res.status(404).json({error:"UPDATE_CHANNEL_NOT_FOUND"});
   res.json(roomAgentRelease());
 });
@@ -3710,6 +3714,8 @@ async function roomAgentRequest(roomId, event, payload) {
     });
   });
 }
+
+registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest});
 
 const krampusRead = z.enum(["status","sensors","logs"]);
 const krampusCommands = [

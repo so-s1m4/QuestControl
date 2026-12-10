@@ -15,6 +15,14 @@ services:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_started}
       document-runner: {condition: service_started}
+  krampus-speech:
+    image: ghcr.io/so-s1m4/quest-control-krampus-speech:@REVISION@
+    networks: [isolated]
+    cpus: 2
+    mem_limit: 1500m
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
   document-runner:
     extends: {file: /data/migration/quest-site.yaml, service: document-runner}
     image: ghcr.io/so-s1m4/quest-control-document-runner:@REVISION@
