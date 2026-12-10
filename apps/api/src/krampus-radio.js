@@ -49,7 +49,7 @@ const live=`FROM krampus_radio_draft d JOIN sessions s ON s.id=d.session_id AND 
  JOIN krampus_radio_state t ON t.session_id=s.id AND t.epoch=d.epoch AND ((d.question_key IS NULL AND t.puzzle=d.puzzle) OR d.question_key::text=(t.question->>'key'))
  JOIN krampus_radio_book b ON b.game_id=s.game_id AND b.revision=d.revision
  WHERE d.id=$1 AND s.status='RUNNING' AND d.expires>now()`;
-export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,radioSecret=crypto.randomBytes(32)}){
+export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,io,verifyOperator,radioSecret=crypto.randomBytes(32)}){
   const sign=value=>crypto.createHmac("sha256",radioSecret).update(value).digest("hex");
   const one=async(sql,args)=>(await db.query(sql,args)).rows[0];
   const wrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){
@@ -118,17 +118,96 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       ON CONFLICT(session_id) DO UPDATE SET ticket_hash=excluded.ticket_hash,listen_nonce=excluded.listen_nonce,ticket_until=excluded.ticket_until,question=null`,[c.id,digest(ticket),nonce]);
     res.json({ticket,channel:c.id+"."+sign("channel/"+c.id),language:c.language});
   });
-  app.post("/krampus-radio/channel",wrap(async(req,res)=>{
-    const channel=z.string().regex(/^[0-9a-f-]{36}\.[0-9a-f]{64}$/).parse(req.body.channel);
-    const [sid,sig]=channel.split(".");
+  route("post","/pair","devices:command",async(req,res,r)=>{
+    const c=await context(r,req.body.session);
+    await db.query("INSERT INTO krampus_radio_state(session_id) VALUES($1) ON CONFLICT DO NOTHING",[c.id]);
+    res.json({channel:c.id+"."+sign("channel/"+c.id),language:c.language});
+  });
+  function channelSession(channel){
+    const [sid,sig]=z.string().regex(/^[0-9a-f-]{36}\.[0-9a-f]{64}$/).parse(channel).split(".");
     if(!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(sign("channel/"+sid))))fail("Рация закрыта",410);
+    return sid;
+  }
+  async function channelState(sid){
     const row=await one(`SELECT t.listen_nonce,b.language,b.microphone,t.ticket_hash IS NOT NULL AND t.ticket_until>now() AS armed
       FROM sessions s JOIN krampus_radio_state t ON t.session_id=s.id JOIN rooms r ON r.id=s.room_id
       JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled JOIN krampus_radio_book b ON b.game_id=s.game_id
       WHERE s.id=$1 AND s.status='RUNNING'`,[sid]);
     if(!row)fail("Рация закрыта",410);
+    return row;
+  }
+  app.post("/krampus-radio/channel",wrap(async(req,res)=>{
+    const sid=channelSession(req.body.channel),row=await channelState(sid);
     res.json({language:row.language,microphone:row.microphone,ticket:row.armed?sign("listen/"+sid+"/"+row.listen_nonce).slice(0,48):null});
   }));
+  async function beginTransmission(sid){
+    const nonce=crypto.randomBytes(24).toString("hex"),ticket=sign("listen/"+sid+"/"+nonce).slice(0,48);
+    const changed=await one(`UPDATE krampus_radio_state t SET listen_nonce=$2,ticket_hash=$3,
+      ticket_until=now()+interval '50 seconds',question='{"phase":"recording"}'
+      FROM sessions s JOIN rooms r ON r.id=s.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled
+      WHERE t.session_id=s.id AND s.id=$1 AND s.status='RUNNING' AND
+      (COALESCE(t.question->>'phase','') NOT IN ('recording','processing') OR t.ticket_until<=now()) RETURNING t.session_id`,[sid,nonce,digest(ticket)]);
+    if(!changed)fail("Канал занят или игра завершена");return ticket;
+  }
+  if(io){
+    const radio=io.of("/krampus-intercom");
+    radio.use(async(socket,next)=>{
+      try{
+        const input=socket.handshake.auth;
+        const sid=input.channel?channelSession(input.channel):id.parse(input.session);
+        if(!input.channel){
+          const user=await verifyOperator(input.token);
+          const permissions=user.permissions||[];
+          if(!permissions.some(p=>["*","devices:*","devices:command"].includes(p)))fail("Нет доступа",403);
+          const room=await allowedRoom({user},id.parse(input.room));
+          if(!room)fail("Нет доступа",403);
+          await context(room,sid,false);socket.data.expires=user.exp*1000;
+        }
+        const state=await channelState(sid);
+        Object.assign(socket.data,{sid,phone:Boolean(input.channel),language:state.language,microphone:state.microphone});
+        next();
+      }catch(error){next(new Error(error.status===410?"RADIO_CLOSED":"RADIO_UNAVAILABLE"));}
+    });
+    radio.on("connection",socket=>{
+      const {sid,phone,language,microphone}=socket.data;
+      if(!phone)socket.join(sid);
+      const phoneGroup="phones/"+sid;
+      if(phone)socket.join(phoneGroup);
+      const presence=()=>radio.to(sid).to(phoneGroup).emit("presence",{
+        players:radio.adapter.rooms.get(phoneGroup)?.size||0,operators:radio.adapter.rooms.get(sid)?.size||0
+      });
+      socket.emit("ready",{language,microphone});presence();
+      let ticket=null,until=0,bytes=0,pending=false,checking=false;
+      const check=setInterval(async()=>{
+        if(checking)return;checking=true;
+        try{await channelState(sid);if(socket.data.expires<=Date.now())throw Error();}
+        catch{socket.emit("closed");socket.disconnect(true);}
+        finally{checking=false;}
+      },3000);
+      if(phone){
+        socket.on("transmit",async(ack)=>{
+          if(typeof ack!=="function")return;
+          if(pending||until>Date.now())return ack({error:"BUSY"});
+          pending=true;
+          try{ticket=await beginTransmission(sid);until=Date.now()+16500;bytes=0;socket.to(sid).emit("air",true);ack({ticket});}
+          catch{ack({error:"BUSY"});}finally{pending=false;}
+        });
+        socket.on("pcm",data=>{
+          if(!ticket||Date.now()>until||!Buffer.isBuffer(data)||data.length>8192||data.length%2)return;
+          bytes+=data.length;if(bytes<=16000*2*17)socket.to(sid).emit("pcm",data);
+        });
+        socket.on("end",()=>{if(ticket)socket.to(sid).emit("air",false);ticket=null;until=0;});
+      }
+      socket.on("disconnect",()=>{
+        clearInterval(check);presence();
+        if(ticket){
+          socket.to(sid).emit("air",false);
+          // Release the floor if a handset disappeared before finishing its transmission.
+          void db.query("UPDATE krampus_radio_state SET ticket_hash=null,question=null WHERE session_id=$1 AND ticket_hash=$2 AND question->>'phase'='recording'",[sid,digest(ticket)]).catch(()=>{});
+        }
+      });
+    });
+  }
   app.post("/krampus-radio/recording",wrap(async(req,res)=>{
     const ticket=z.string().regex(/^[0-9a-f]{48}$/).parse(req.body.ticket);
     const row=await one(`UPDATE krampus_radio_state t SET question='{"phase":"recording"}'

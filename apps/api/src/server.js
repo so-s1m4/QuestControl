@@ -3716,7 +3716,7 @@ async function roomAgentRequest(roomId, event, payload) {
   });
 }
 
-registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,radioSecret:env.JWT_ACCESS_SECRET});
+registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,io,verifyOperator:async token=>(await jwtVerify(token,key(env.JWT_ACCESS_SECRET))).payload,radioSecret:env.JWT_ACCESS_SECRET});
 
 const krampusRead = z.enum(["status","sensors","logs"]);
 const krampusCommands = [

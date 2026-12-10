@@ -2,6 +2,7 @@ import {Component,Input,OnInit,OnDestroy,ChangeDetectorRef,inject} from "@angula
 import {FormsModule} from "@angular/forms";
 import {HttpClient} from "@angular/common/http";
 import {firstValueFrom} from "rxjs";
+import {io,Socket} from "socket.io-client";
 import QRCode from "qrcode";
 
 type Card={id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
@@ -41,9 +42,9 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 @if(book.enabled){<label>Выбор загадки вручную <select [disabled]="busy||!session" [ngModel]="state?.puzzle||''" (ngModelChange)="stage($event)">
 <option value="">Этап неизвестен</option>@for(c of book.cards;track c.id){<option [value]="c.id">{{c.name}}</option>}</select></label>
 <p>{{card()? (state?.automatic?'Совпал признак датчика. ':'Этап подтвердил оператор. ')+card()?.signs : 'Команда может начать с любой загадки.'}}</p>
-<button class="primary" [disabled]="busy||!session" (click)="listen()">{{clarifying && draft?.status==='finished'?'Слушать ответ команды':'Слушать вопрос'}}</button>
-<small>{{session?(book.microphone==='phone'?'Источник — телефон игроков':'Источник — микрофон устройства оператора'):'Для записи запустите игровую сессию'}}</small>
-@if(qr){<div class="pair">@if(book.microphone==='phone'){<img [src]="qr" alt="QR для телефона">}<div><a [href]="link" target="_blank" rel="noopener">Открыть рацию</a><p>{{phase==='recording'?'Идёт запись вопроса…':phase==='processing'?'Запись закончена. Распознаём…':'Телефон подключается один раз на игру. Для этого вопроса запись открыта на 3 минуты.'}}</p></div></div>}
+<button class="primary" [disabled]="busy||!session" (click)="connectRadio()">{{receiver?'Показать QR рации':'Подключить рацию'}}</button>
+<small aria-live="polite">{{radioStatus}}</small><small>{{session?(book.microphone==='phone'?'Источник — телефон игроков':'Источник — микрофон устройства оператора'):'Для записи запустите игровую сессию'}}</small>
+@if(qr){<div class="pair">@if(book.microphone==='phone'){<img [src]="qr" alt="QR для телефона">}<div><a [href]="link" target="_blank" rel="noopener">Открыть рацию</a><p>{{phase==='recording'?'Идёт запись вопроса…':phase==='processing'?'Запись закончена. Распознаём…':'Отсканируйте один раз за игру. Удерживайте кнопку на телефоне, чтобы говорить.'}}</p></div></div>}
 @if(questionKey){<label>Что услышала система<textarea [ngModel]="question" (ngModelChange)="correct($event)" rows="2"></textarea></label>
 @if(alert){<p role="alert" class="alert">{{alert}}</p>}
 @if(topicName){<p>По словам команды — {{topicName}}</p>}
@@ -68,6 +69,7 @@ export class RadioComponent implements OnInit,OnDestroy{
   book:Book|null=null;state:State|null=null;draft:Draft|null=null;admin=false;settings=false;busy=false;editing=false;
   newCard:Card|null=null;catalog:Card[]=[];hints:{id:string;name:string}[]=[];sensorKey="";sensorValue="";keywordText="";phase="";
   clarifying=false;topicName="";
+  receiver?:Socket;radioStatus="";private speaker?:AudioContext;private nextAudio=0;
   questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";
   get base(){return "/api/rooms/"+this.room+"/krampus-radio";}
   private post<T>(path:string,body:unknown){return firstValueFrom(this.http.post<T>(this.base+path,body));}
@@ -85,7 +87,7 @@ export class RadioComponent implements OnInit,OnDestroy{
   private async poll(){
     if(this.closed)return;
     const sid=this.session;
-    if(this.pollSession!==sid){if(this.pollSession&&this.draft)this.error="Игра закончилась или сменилась. Предыдущая карточка закрыта.";this.pollSession=sid;this.clear();this.state=null;this.qr=this.questionKey=this.alert="";}
+    if(this.pollSession!==sid){this.closeRadio();if(this.pollSession&&this.draft)this.error="Игра закончилась или сменилась. Предыдущая карточка закрыта.";this.pollSession=sid;this.clear();this.state=null;this.qr=this.questionKey=this.alert="";}
     if(sid&&this.book?.enabled&&!this.busy){
       try{
         const s=await firstValueFrom(this.http.get<State>(this.base+"/session/"+sid));
@@ -140,7 +142,30 @@ export class RadioComponent implements OnInit,OnDestroy{
   }
   save(){return this.run(async()=>{if(!this.book)return;this.appendCard();await firstValueFrom(this.http.put(this.base+"/book",{...this.book,cards:this.catalog}));this.book=await firstValueFrom(this.http.get<Book>(this.base+"/book"));this.settings=false;this.clear();});}
   stage(puzzle:string){return this.run(async()=>{await this.discard();await this.post("/stage",{session:this.session,puzzle:puzzle||null});this.state=await firstValueFrom(this.http.get<State>(this.base+"/session/"+this.session));this.qr="";});}
-  listen(){return this.run(async()=>{await this.discard();const a=await this.post<{ticket:string;channel:string;language:string}>("/listen",{session:this.session});this.link=location.origin+"/krampus-radio#"+new URLSearchParams({channel:a.channel,lang:a.language});this.qr=await QRCode.toDataURL(this.link);this.questionKey=this.alert="";});}
+  connectRadio(){return this.run(async()=>{
+    const sid=this.session;
+    if(!this.speaker)this.speaker=new AudioContext();
+    await this.speaker.resume();
+    const a=await this.post<{channel:string;language:string}>("/pair",{session:sid});
+    if(this.closed||sid!==this.session)return;
+    this.link=location.origin+"/krampus-radio#"+new URLSearchParams({channel:a.channel,lang:a.language});
+    this.qr=await QRCode.toDataURL(this.link);
+    if(this.receiver){if(!this.receiver.active)this.receiver.connect();return;}
+    const socket=this.receiver=io("/krampus-intercom",{transports:["websocket"],auth:cb=>cb({session:sid,room:this.room,token:sessionStorage.getItem("access_token")})});
+    socket.on("presence",state=>{this.radioStatus=state.players?"Телефон на связи":"Ожидаем телефон игроков";this.cd.markForCheck();});
+    socket.on("air",active=>{this.radioStatus=active?"Игроки говорят…":"Телефон на связи";this.cd.markForCheck();});
+    socket.on("disconnect",()=>{this.radioStatus="Связь с рацией прервана";this.cd.markForCheck();});
+    socket.on("connect_error",()=>{this.radioStatus="Не удалось подключить рацию";this.cd.markForCheck();});
+    socket.on("pcm",(data:ArrayBuffer)=>{
+      const ctx=this.speaker;if(!ctx||ctx.state!=="running"||sid!==this.session)return;
+      const pcm=new Int16Array(data),buffer=ctx.createBuffer(1,pcm.length,16000);
+      const samples=buffer.getChannelData(0);for(let i=0;i<pcm.length;i++)samples[i]=pcm[i]/32768;
+      if(this.nextAudio>ctx.currentTime+0.5)return;
+      const play=ctx.createBufferSource();play.buffer=buffer;play.connect(ctx.destination);
+      const at=Math.max(ctx.currentTime+0.025,this.nextAudio);play.start(at);this.nextAudio=at+buffer.duration;
+    });
+  });}
+  private closeRadio(){this.receiver?.disconnect();this.receiver=undefined;void this.speaker?.close().catch(()=>{});this.speaker=undefined;this.nextAudio=0;this.radioStatus="";}
   correct(value:string){this.question=value;const old=this.draft;this.clear();this.alert="";if(old?.status==="draft")void this.post("/"+old.id+"/reject",{}).catch(()=>{});}
   prepare(level?:number,answer?:string){return this.run(async()=>{
     await this.discard();const version=this.generation;const sid=this.session;
@@ -158,5 +183,5 @@ export class RadioComponent implements OnInit,OnDestroy{
     return this.run(async()=>{if(this.draft)await this.post("/"+this.draft.id+"/reject",{});this.editing=true;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";});}
   reject(){return this.run(async()=>{await this.discard();this.questionKey="";this.qr="";this.alert="";this.questionKey=this.state?.question?.key||"";this.alert="Подсказка отклонена";});}
   send(){return this.run(async()=>{const d=this.draft;if(d?.status!=="draft"||this.editing||d.answer!==this.answer)return;d.status="queued";await this.post("/"+d.id+"/send",{});});}
-  ngOnDestroy(){this.closed=true;clearTimeout(this.timer);this.clear();}
+  ngOnDestroy(){this.closeRadio();this.closed=true;clearTimeout(this.timer);this.clear();}
 }

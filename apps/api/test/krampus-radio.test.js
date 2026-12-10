@@ -5,6 +5,7 @@ import express from "express";
 import { PGlite } from "@electric-sql/pglite";
 import { Server } from "socket.io";
 import { attachRadio } from "../../../agents/room-agent/src/krampus-radio.js";
+import {io as connectRadio} from "socket.io-client";
 import { registerRadio,classify } from "../src/krampus-radio.js";
 
 test("one approved recording survives duplicate delivery, expiry, stage and game changes",async t=>{
@@ -29,7 +30,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const pass=(req,res,next)=>next();
   const router=express.Router();app.use("/api",router);
   const real=Boolean(process.env.RADIO_TEST_AUDIO);
-  registerRadio({app:router,db:pg,auth:pass,permit:()=>pass,allowedRoom:async()=>({id:room,location_id:loc}),
+  registerRadio({app:router,db:pg,io:sockets,verifyOperator:async token=>({permissions:token==="operator"?["devices:command"]:[]}),auth:pass,permit:()=>pass,allowedRoom:async()=>({id:room,location_id:loc}),
     agentDownloadAuth:(req,res,next)=>{req.agentId="test-agent";next();},
     roomAgentRequest:async(r,event,m)=>{
       if(!online)return {success:false,error:"EMPTY_AGENT_RESPONSE"};
@@ -51,6 +52,29 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   }
   await call(base+"/stage",{session,puzzle:"crystal"});
   const question="Что делать с маской?";
+  const paired=await call(base+"/pair",{session});
+  const phone=connectRadio(origin+"/krampus-intercom",{auth:{channel:paired.channel},transports:["websocket"],autoConnect:false});
+  const receiver=connectRadio(origin+"/krampus-intercom",{auth:{room,session,token:"operator"},transports:["websocket"],autoConnect:false});
+  const ready=socket=>new Promise((resolve,reject)=>{socket.once("ready",resolve);socket.once("connect_error",reject);socket.connect();});
+  try{
+    const forbidden=connectRadio(origin+"/krampus-intercom",{auth:{room,session,token:"no-access"},autoConnect:false});
+    try{await assert.rejects(ready(forbidden),/RADIO_UNAVAILABLE/);}finally{forbidden.disconnect();}
+    await Promise.all([ready(phone),ready(receiver)]);
+    const firstId=phone.id;
+    for(let i=0;i<2;i++){
+      const {ticket}=await phone.timeout(2000).emitWithAck("transmit");assert.ok(ticket);
+      const frame=new Promise(resolve=>receiver.once("pcm",resolve));phone.emit("pcm",Buffer.from([1,0,2,0]));
+      assert.deepEqual(Buffer.from(await frame),Buffer.from([1,0,2,0]));
+      assert.equal((await phone.timeout(2000).emitWithAck("transmit")).error,"BUSY");
+      phone.emit("end");
+      if(!real){const old=process.env.KRAMPUS_SPEECH_URL;
+        process.env.KRAMPUS_SPEECH_URL="http://127.0.0.1:1";
+        try{await call("/krampus-radio/question",{ticket,data:"AAAA"});}finally{if(old)process.env.KRAMPUS_SPEECH_URL=old;else delete process.env.KRAMPUS_SPEECH_URL;}
+      }else await call("/krampus-radio/question",{ticket,data:(await readFile(process.env.RADIO_TEST_AUDIO)).toString("base64")});
+      assert.equal(phone.id,firstId);
+    }
+    assert.equal(deliveries.length,0);
+  }finally{phone.disconnect();receiver.disconnect();}
   const first=await call(base+"/listen",{session});
   assert.equal((await call("/krampus-radio/channel",{channel:first.channel})).ticket,first.ticket);
   const next=await call(base+"/listen",{session});assert.equal(first.channel,next.channel);assert.notEqual(first.ticket,next.ticket);
@@ -64,7 +88,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const p=await call(base+"/proposal",{...turn,question});
     assert.equal(p.clarifying,true,question);assert.match(p.answer,/частью задания/);
   }
-  for(const [question,topic] of [["С маской","crystal"],["Gitter","grid"],["Помогите с решёткой","grid"]]){
+  for(const [question,topic] of [["С маской","crystal"],["Gitter","grid"],["wie komme ich aus der gitter aus","grid"],["Помогите с решёткой","grid"]]){
     const p=await call(base+"/proposal",{...turn,question});assert.equal(p.topicId,topic);assert.equal(p.clarifying,false);
   }
   for(const question of ["Остановите игру","Помогите с маской, прекратите игру","Помогите с маской, она не работает"])await call(base+"/proposal",{...turn,question},409);
