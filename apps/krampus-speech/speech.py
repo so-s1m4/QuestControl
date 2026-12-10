@@ -1,12 +1,24 @@
 """Private, single-worker speech service. Audio stays in bounded process memory."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import audioop
 import json
 import subprocess
 from vosk import Model, KaldiRecognizer, SetLogLevel
 
 SetLogLevel(-1)
-models = {}
 versions = {"ru": "small-ru-0.22", "de": "small-de-0.15"}
+
+
+# Load each supported language before opening the service port.
+models = {lang: Model("/models/vosk-model-" + version) for lang, version in versions.items()}
+
+
+def trim_quiet_edges(pcm):
+    frame = 640  # 20 ms of mono s16le at 16 kHz
+    voiced = [i for i in range(0, len(pcm), frame) if audioop.rms(pcm[i:i+frame], 2) >= 70]
+    if not voiced:
+        return b""
+    return pcm[max(0, voiced[0]-12*frame):voiced[-1]+13*frame]
 
 
 def run(args, data):
@@ -24,8 +36,7 @@ class Speech(BaseHTTPRequestHandler):
             if op == "hear":
                 pcm = run(["ffmpeg", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-t", "20",
                            "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"], data)
-                if lang not in models:
-                    models[lang] = Model("/models/vosk-model-" + versions[lang])
+                pcm = trim_quiet_edges(pcm)
                 rec = KaldiRecognizer(models[lang], 16000)
                 rec.SetWords(True)
                 segments = []

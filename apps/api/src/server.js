@@ -127,8 +127,9 @@ app.set("trust proxy", env.TRUST_PROXY);
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: env.CORS_ORIGIN.split(","), credentials: true }));
 app.use(express.json({ limit: "9mb" }));
-app.use(rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true, legacyHeaders: false, skip:req=>req.path.startsWith("/vr/sankt-poelten/proxy/")||/^\/rooms\/[0-9a-f-]{36}\/krampus-radio\/(session\/[0-9a-f-]{36}|[0-9a-f-]{36}\/status)$/.test(req.path) }));
+app.use(rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true, legacyHeaders: false, skip:req=>req.path==="/krampus-radio/channel"||req.path.startsWith("/vr/sankt-poelten/proxy/")||/^\/rooms\/[0-9a-f-]{36}\/krampus-radio\/(session\/[0-9a-f-]{36}|[0-9a-f-]{36}\/status)$/.test(req.path) }));
 
+app.use("/krampus-radio/channel",rateLimit({windowMs:60000,limit:120,standardHeaders:true,legacyHeaders:false}));
 app.use("/rooms/:id/krampus-radio",rateLimit({windowMs:60000,limit:180,standardHeaders:true,legacyHeaders:false}));
 
 const server = http.createServer(app);
@@ -3715,7 +3716,7 @@ async function roomAgentRequest(roomId, event, payload) {
   });
 }
 
-registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest});
+registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,radioSecret:env.JWT_ACCESS_SECRET});
 
 const krampusRead = z.enum(["status","sensors","logs"]);
 const krampusCommands = [

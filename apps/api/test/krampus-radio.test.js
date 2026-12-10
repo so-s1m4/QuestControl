@@ -19,6 +19,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     INSERT INTO devices VALUES(gen_random_uuid(),'${room}','test-agent',now());
   `);
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/061-krampus-radio.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/062-krampus-hint-writer.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -48,6 +49,12 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   }
   await call(base+"/stage",{session,puzzle:"crystal"});
   const question="Что делать с маской?";
+  const first=await call(base+"/listen",{session});
+  assert.equal((await call("/krampus-radio/channel",{channel:first.channel})).ticket,first.ticket);
+  const next=await call(base+"/listen",{session});assert.equal(first.channel,next.channel);assert.notEqual(first.ticket,next.ticket);
+  await call("/krampus-radio/recording",{ticket:first.ticket},410);
+  await call("/krampus-radio/recording",{ticket:next.ticket});
+
   if(real){
     for(let i=0;i<2;i++){
       const {ticket}=await call(base+"/listen",{session});
@@ -73,7 +80,14 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await Promise.all([call(base+"/"+d.id+"/send",{}),call(base+"/"+d.id+"/send",{},409)]);
   assert.deepEqual(deliveries,[d.id]);
   if(real){
-    for(let i=0;i<200;i++){
+    let onset;
+    for(let i=0;i<230;i++){
+      if(process.env.RADIO_TEST_PCM&&!onset){
+        const pcm=await readFile(process.env.RADIO_TEST_PCM).catch(()=>Buffer.alloc(0));
+        for(let j=0;j+1<pcm.length;j+=2){
+          if(Math.abs(pcm.readInt16LE(j))>250){onset=performance.now()-sent;console.log("Virtual device first speech ms",Math.round(onset));break;}
+        }
+      }
       const {status}=await call(base+"/"+d.id+"/status");
       if(status==="finished")break;
       assert.notEqual(status,"error");await new Promise(r=>setTimeout(r,100));
@@ -90,10 +104,31 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   }
   const discarded=await call(base+"/draft",input);
   await call(base+"/"+discarded.id+"/reject",{});await call(base+"/"+discarded.id+"/send",{},409);
+  const expired=await call(base+"/draft",input);
+  await pg.query("UPDATE krampus_radio_draft SET expires=now()-interval '1 second' WHERE id=$1",[expired.id]);
+  await call(base+"/"+expired.id+"/send",{},409);
+  if(!real){
+    const unconfirmed=await call(base+"/draft",{...input,level:2});
+    const repeated=await call(base+"/draft",{session,puzzle:"crystal",epoch:1,question});
+    assert.equal(repeated.level,1);
+    await call(base+"/"+unconfirmed.id+"/send",{});
+    await call("/agent-radio/"+unconfirmed.id+"/claim",{});
+    await call(base+"/stage",{session,puzzle:"grid"});
+    await call("/agent-radio/"+unconfirmed.id+"/start",{},409);
+    assert.equal((await call(base+"/"+unconfirmed.id+"/status")).status,"expired");
+    await call(base+"/stage",{session,puzzle:"crystal"});
+    input.epoch=3;
+  }
   const stale=await call(base+"/draft",input);await call(base+"/stage",{session,puzzle:null});await call(base+"/"+stale.id+"/send",{},409);
   assert.equal((await call(base+"/"+stale.id+"/status")).status,"expired");
   await call(base+"/stage",{session,puzzle:"crystal"});
-  const old=await call(base+"/draft",{...input,epoch:3});
+  const old=await call(base+"/draft",{...input,epoch:input.epoch+2});
   await pg.exec("UPDATE sessions SET status='FINISHED'");await call(base+"/"+old.id+"/send",{},409);
+  await call("/krampus-radio/channel",{channel:first.channel},410);
   assert.equal(classify("Маска не работает"),"fault");assert.equal(classify("Остановите игру"),"help");assert.equal(classify(""),"unclear");
+});
+
+test("operator intervention has priority over ordinary hints in both game languages",()=>{
+  for(const text of ["Помогите нам","Остановите игру, пожалуйста","Мне плохо","Bitte aufhören","Wir brauchen Hilfe","Stopp"])assert.equal(classify(text),"help",text);
+  for(const text of ["Маска не срабатывает","Die Maske ist kaputt","Die Maske spricht nicht"])assert.equal(classify(text),"fault",text);
 });

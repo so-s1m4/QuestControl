@@ -31,7 +31,7 @@ export function attachRadio(socket,config,isBusy){
       if((await decoded)[0]!==0||!chunks.length)throw new Error("Invalid audio");
       const mpv=config.AUDIO_PLAYER==="mpv";
       const args=mpv?["--no-video",...(output?["--audio-device="+output]:[]),"-"]:
-        ["-nodisp","-autoexit","-loglevel","error","-i","pipe:0"];
+        ["-nodisp","-autoexit","-loglevel","error","-analyzeduration","1","-probesize","32","-f","wav","-i","pipe:0"];
       player=spawn(config.AUDIO_PLAYER,args,{stdio:["pipe","ignore","ignore"],env:{...process.env,...(!mpv&&output?{AUDIODEV:output,SDL_AUDIO_ALSA_DEFAULT_DEVICE:output}:{})}});
       const ended=once(player,"close").catch(()=>[-1]);
       player.stdin.on("error",()=>{});

@@ -15,6 +15,14 @@ services:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_started}
       document-runner: {condition: service_started}
+  krampus-writer:
+    image: ghcr.io/so-s1m4/quest-control-krampus-writer:@REVISION@
+    networks: [isolated]
+    cpus: 2
+    mem_limit: 1300m
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
   krampus-speech:
     image: ghcr.io/so-s1m4/quest-control-krampus-speech:@REVISION@
     networks: [isolated]
