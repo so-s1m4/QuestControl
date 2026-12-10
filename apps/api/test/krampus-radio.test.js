@@ -24,13 +24,14 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const app=express();app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
   const origin="http://127.0.0.1:"+server.address().port;
-  const sockets=new Server(server);const deliveries=[];
+  const sockets=new Server(server);const deliveries=[];let online=true;
   const pass=(req,res,next)=>next();
   const router=express.Router();app.use("/api",router);
   const real=Boolean(process.env.RADIO_TEST_AUDIO);
   registerRadio({app:router,db:pg,auth:pass,permit:()=>pass,allowedRoom:async()=>({id:room,location_id:loc}),
     agentDownloadAuth:(req,res,next)=>{req.agentId="test-agent";next();},
     roomAgentRequest:async(r,event,m)=>{
+      if(!online)return {success:false,error:"EMPTY_AGENT_RESPONSE"};
       deliveries.push(m.id);
       if(!real)return {success:true};
       const responses=await sockets.timeout(8000).emitWithAck(event,m);
@@ -108,6 +109,21 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.query("UPDATE krampus_radio_draft SET expires=now()-interval '1 second' WHERE id=$1",[expired.id]);
   await call(base+"/"+expired.id+"/send",{},409);
   if(!real){
+    online=false;
+    const disconnected=await call(base+"/draft",input);
+    assert.equal((await call(base+"/"+disconnected.id+"/send",{})).ok,false);
+    assert.equal((await call(base+"/"+disconnected.id+"/status")).status,"error");
+    online=true;
+    await call(base+"/"+disconnected.id+"/send",{},409);
+    const prevSpeech=process.env.KRAMPUS_SPEECH_URL;
+    try{
+      process.env.KRAMPUS_SPEECH_URL="http://127.0.0.1:1";
+      const listen=await call(base+"/listen",{session});
+      await call("/krampus-radio/question",{ticket:listen.ticket,data:"AAAA"});
+      assert.equal((await call(base+"/session/"+session)).question.kind,"unclear");
+      await call(base+"/draft",{...input,answer:"Новая запись для проверки отказа."},503);
+      await call(base+"/draft",{...input,level:2});
+    }finally{if(prevSpeech)process.env.KRAMPUS_SPEECH_URL=prevSpeech;else delete process.env.KRAMPUS_SPEECH_URL;}
     const unconfirmed=await call(base+"/draft",{...input,level:2});
     const repeated=await call(base+"/draft",{session,puzzle:"crystal",epoch:1,question});
     assert.equal(repeated.level,1);

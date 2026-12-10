@@ -100,12 +100,12 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     const channel=z.string().regex(/^[0-9a-f-]{36}\.[0-9a-f]{64}$/).parse(req.body.channel);
     const [sid,sig]=channel.split(".");
     if(!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(sign("channel/"+sid))))fail("Рация закрыта",410);
-    const row=await one(`SELECT t.listen_nonce,b.language,t.ticket_hash IS NOT NULL AND t.ticket_until>now() AS armed
+    const row=await one(`SELECT t.listen_nonce,b.language,b.microphone,t.ticket_hash IS NOT NULL AND t.ticket_until>now() AS armed
       FROM sessions s JOIN krampus_radio_state t ON t.session_id=s.id JOIN rooms r ON r.id=s.room_id
       JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled JOIN krampus_radio_book b ON b.game_id=s.game_id
       WHERE s.id=$1 AND s.status='RUNNING'`,[sid]);
     if(!row)fail("Рация закрыта",410);
-    res.json({language:row.language,ticket:row.armed?sign("listen/"+sid+"/"+row.listen_nonce).slice(0,48):null});
+    res.json({language:row.language,microphone:row.microphone,ticket:row.armed?sign("listen/"+sid+"/"+row.listen_nonce).slice(0,48):null});
   }));
   app.post("/krampus-radio/recording",wrap(async(req,res)=>{
     const ticket=z.string().regex(/^[0-9a-f]{48}$/).parse(req.body.ticket);

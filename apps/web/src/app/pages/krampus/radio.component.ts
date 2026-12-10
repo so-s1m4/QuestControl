@@ -4,7 +4,7 @@ import {HttpClient} from "@angular/common/http";
 import {firstValueFrom} from "rxjs";
 import QRCode from "qrcode";
 
-type Card={id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>};
+type Card={id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
 type Question={phase?:string;key:string;text:string;kind:string;ms:number};
 type State={automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
@@ -13,7 +13,7 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 
 @Component({selector:"app-krampus-radio",standalone:true,imports:[FormsModule],template:`
 @if(book && (book.enabled||admin)){
-<article><header><h3>Рация Крампуса</h3>@if(admin){<button (click)="settings=!settings">Настройки</button>}</header>
+<article><header><h3>Рация Крампуса</h3>@if(admin){<button (click)="toggleSettings()">Настройки</button>}</header>
 @if(settings){<fieldset><legend>База игры</legend><label><input type="checkbox" [(ngModel)]="book.enabled"> Включить для локации</label>
 <label>Язык <select [(ngModel)]="book.language"><option value="de">Deutsch</option><option value="ru">Русский</option></select></label>
 <label>Срок отправки, секунд <input type="number" min="15" max="600" [(ngModel)]="book.ttl"></label>
@@ -22,14 +22,21 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <label>Голос <select [(ngModel)]="book.voice"><option value="winter">Зимний Крампус</option><option value="frost">Морозный Крампус</option></select></label>
 <label>Выход Pi (пусто — устройство room-agent)<input [(ngModel)]="book.output_device"></label>
 <p>Распознавание Vosk small · язык модели соответствует языку игры. Формулировки берутся из трёх уровней карточки.</p>
+<label>Карточки игры <select [ngModel]="newCard?.id||''" (ngModelChange)="selectCard($event)">
+<option value="">Выберите загадку</option>@for(c of catalog;track c.id){<option [value]="c.id">{{c.name}}</option>}</select></label>
 <button (click)="addCard()">Добавить загадку</button>
 @if(newCard){<label>Название <input [(ngModel)]="newCard.name"></label>
 <label>Признаки этапа <input [(ngModel)]="newCard.signs"></label><label>Допустимые факты <input [(ngModel)]="newCard.facts"></label>
 <label>Типичные затруднения <input [(ngModel)]="newCard.difficulty"></label>
+<label>Слова вопроса через запятую <input [(ngModel)]="keywordText"></label>
+<label>Ключ датчика для автоматического выбора <input [(ngModel)]="sensorKey" placeholder="Например, mask"></label>
+@if(sensorKey){<label>Ожидаемое значение <input [(ngModel)]="sensorValue" placeholder="Например, 1"></label>}
 @for(lang of ['de','ru'];track lang){<fieldset><legend>{{lang}}</legend>@for(level of [0,1,2];track level){
-<label>{{['Намёк','Направление','Следующий шаг'][level]}} <input [(ngModel)]="newCard.levels[lang][level]"></label>}</fieldset>}
+<label>{{['Намёк','Направление','Следующий шаг'][level]}} <input [(ngModel)]="newCard.levels[lang][level]"></label>
+<label>Запись <select [ngModel]="newCard.recordings?.[lang]?.[level]||''" (ngModelChange)="setRecording(lang,level,$event)">
+<option value="">Синтезировать по тексту</option>@for(h of hints;track h.id){<option [value]="h.id">{{h.name}}</option>}</select></label>}</fieldset>}
 <button (click)="appendCard()">Внести в базу</button>}</fieldset><fieldset>
-<label>Карточки загадок (JSON)<textarea rows="12" [(ngModel)]="bookText"></textarea></label>
+
 <button [disabled]="busy" (click)="save()">Сохранить</button></fieldset>}
 @if(book.enabled){<label>Текущая загадка <select [disabled]="busy||!session" [ngModel]="state?.puzzle||''" (ngModelChange)="stage($event)">
 <option value="">Этап неизвестен</option>@for(c of book.cards;track c.id){<option [value]="c.id">{{c.name}}</option>}</select></label>
@@ -58,8 +65,8 @@ export class RadioComponent implements OnInit,OnDestroy{
   private http=inject(HttpClient);private cd=inject(ChangeDetectorRef);
   private timer?:ReturnType<typeof setTimeout>;private closed=false;private pollSession="";private generation=0;
   book:Book|null=null;state:State|null=null;draft:Draft|null=null;admin=false;settings=false;busy=false;editing=false;
-  newCard:Card|null=null;phase="";
-  questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";bookText="";
+  newCard:Card|null=null;catalog:Card[]=[];hints:{id:string;name:string}[]=[];sensorKey="";sensorValue="";keywordText="";phase="";
+  questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";
   get base(){return "/api/rooms/"+this.room+"/krampus-radio";}
   private post<T>(path:string,body:unknown){return firstValueFrom(this.http.post<T>(this.base+path,body));}
   card(){return this.book?.cards.find(c=>c.id===this.state?.puzzle);}
@@ -68,7 +75,7 @@ export class RadioComponent implements OnInit,OnDestroy{
   statusLabel(){return labels[this.draft?.status||""]||"";}
   async ngOnInit(){
     try{this.admin=["OWNER","ADMIN"].includes(JSON.parse(atob((sessionStorage.getItem("access_token")||"").split(".")[1])).role);}catch{}
-    await this.run(async()=>{this.book=await firstValueFrom(this.http.get<Book|null>(this.base+"/book"));this.bookText=JSON.stringify(this.book?.cards,null,2);});
+    await this.run(async()=>{this.book=await firstValueFrom(this.http.get<Book|null>(this.base+"/book"));this.catalog=structuredClone(this.book?.cards||[]);});
     void this.poll();
   }
   private async run(fn:()=>Promise<void>){if(this.busy)return;this.busy=true;this.error="";try{await fn();}catch(e:any){this.error=e.error?.error||e.message||"Нет соединения";}finally{this.busy=false;this.cd.markForCheck();}}
@@ -104,9 +111,37 @@ export class RadioComponent implements OnInit,OnDestroy{
     }this.schedule();
   }
   private schedule(){if(!this.closed)this.timer=setTimeout(()=>void this.poll(),this.qr?600:2200);}
-  addCard(){this.newCard={id:crypto.randomUUID(),name:"",signs:"",facts:"",difficulty:"",keywords:[],levels:{ru:["","",""],de:["","",""]}};}
-  appendCard(){try{const rows=JSON.parse(this.bookText);rows.push(this.newCard);this.bookText=JSON.stringify(rows,null,2);this.newCard=null;}catch{this.error="Проверьте JSON базы";}}
-  save(){return this.run(async()=>{if(!this.book)return;await firstValueFrom(this.http.put(this.base+"/book",{...this.book,cards:JSON.parse(this.bookText)}));this.book=await firstValueFrom(this.http.get<Book>(this.base+"/book"));this.settings=false;this.clear();});}
+  async toggleSettings(){
+    this.settings=!this.settings;
+    if(!this.settings||!this.book)return;
+    this.catalog=structuredClone(this.book.cards);
+    this.newCard=null;
+    await this.run(async()=>{this.hints=await firstValueFrom(this.http.get<{id:string;name:string}[]>("/api/rooms/"+this.room+"/voice-hints"));});
+  }
+  selectCard(key:string){
+    this.newCard=structuredClone(this.catalog.find(c=>c.id===key)||null);
+    this.keywordText=this.newCard?.keywords.join(", ")||"";
+    this.sensorKey=this.newCard?.sensor?.key||"";this.sensorValue=String(this.newCard?.sensor?.value??"");
+  }
+  addCard(){this.keywordText=this.sensorKey=this.sensorValue="";this.newCard={id:crypto.randomUUID(),name:"",signs:"",facts:"",difficulty:"",keywords:[],levels:{ru:["","",""],de:["","",""]}};}
+  setRecording(lang:string,level:number,value:string){
+    if(!this.newCard)return;
+    this.newCard.recordings??={de:[null,null,null],ru:[null,null,null]};this.newCard.recordings[lang][level]=value||null;
+  }
+  appendCard(){
+    const c=this.newCard;if(!c)return;
+    c.keywords=this.keywordText.split(",").map(k=>k.trim()).filter(Boolean);
+    if(this.sensorKey.trim()){
+      let value:string|boolean|number=this.sensorValue.trim();
+      if(value==="true"||value==="false")value=value==="true";
+      else if(value!==""&&Number.isFinite(Number(value)))value=Number(value);
+      c.sensor={key:this.sensorKey.trim(),value};
+    }else delete c.sensor;
+    const idx=this.catalog.findIndex(row=>row.id===c.id);
+    if(idx===-1)this.catalog.push(c);else this.catalog[idx]=c;
+    this.newCard=null;
+  }
+  save(){return this.run(async()=>{if(!this.book)return;this.appendCard();await firstValueFrom(this.http.put(this.base+"/book",{...this.book,cards:this.catalog}));this.book=await firstValueFrom(this.http.get<Book>(this.base+"/book"));this.settings=false;this.clear();});}
   stage(puzzle:string){return this.run(async()=>{await this.discard();await this.post("/stage",{session:this.session,puzzle:puzzle||null});this.state=await firstValueFrom(this.http.get<State>(this.base+"/session/"+this.session));this.qr="";});}
   listen(){return this.run(async()=>{await this.discard();const a=await this.post<{ticket:string;channel:string;language:string}>("/listen",{session:this.session});this.link=location.origin+"/krampus-radio#"+new URLSearchParams({channel:a.channel,lang:a.language});this.qr=await QRCode.toDataURL(this.link);this.questionKey=this.alert="";});}
   correct(value:string){this.question=value;const old=this.draft;this.clear();this.alert="";if(old?.status==="draft")void this.post("/"+old.id+"/reject",{}).catch(()=>{});}

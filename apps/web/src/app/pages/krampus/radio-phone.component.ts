@@ -2,12 +2,13 @@ import {Component,OnDestroy,signal} from "@angular/core";
 
 @Component({standalone:true,template:`
 <main><h1>Krampus · {{de?'Funkgerät':'Рация'}}</h1>
-<p>{{de?'Mikrofon dieses Telefons':'Микрофон этого телефона'}}</p>
+<p>{{operator?(de?'Mikrofon am Spielleiterplatz':'Микрофон устройства оператора'):(de?'Mikrofon dieses Telefons':'Микрофон этого телефона')}}</p>
 <button [disabled]="busy()||done()||!ticket()" (click)="toggle()">{{recording()?(de?'Frage beenden':'Закончить вопрос'):(de?'Frage aufnehmen':'Записать вопрос')}}</button>
 <p aria-live="polite">{{message()}}</p></main>`,
 styles:[`main{margin:12vh auto;max-width:28rem;padding:24px}button{width:100%;padding:20px;border-radius:12px;background:#4058df;color:white;font-size:18px}`]})
 export class RadioPhoneComponent implements OnDestroy {
   private params=new URLSearchParams(location.hash.slice(1));
+  operator=false;
   de=this.params.get("lang")!=="ru";
   ticket=signal(this.params.get("key")||"");
   private channel=this.params.get("channel");private poll?:ReturnType<typeof setTimeout>;private last="";
@@ -21,7 +22,7 @@ export class RadioPhoneComponent implements OnDestroy {
         const response=await fetch("/api/krampus-radio/channel",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({channel:this.channel})});
         if(response.status===410){this.done.set(true);this.message.set(this.de?'Sitzung beendet.':'Игра завершена.');return;}
         if(!response.ok)throw Error();
-        const state=await response.json();this.de=state.language==="de";this.ticket.set(state.ticket||"");
+        const state=await response.json();this.de=state.language==="de";this.operator=state.microphone==="operator";this.ticket.set(state.ticket||"");
         if(state.ticket&&state.ticket!==this.last){this.done.set(false);this.message.set(this.de?'Bereit für deine Frage.':'Можно записать вопрос.');this.last=state.ticket;}
         if(!state.ticket&&!this.done())this.message.set(this.de?'Warten auf den Spielleiter…':'Ожидаем оператора…');
       }
