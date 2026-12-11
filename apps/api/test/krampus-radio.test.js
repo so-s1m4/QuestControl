@@ -42,6 +42,13 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/079-krampus-marked-tiles.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/080-krampus-tile-prerequisite.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/081-krampus-luna.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/082-krampus-insert-mortar.sql",import.meta.url),"utf8"));
+  const cup=(await pg.query("SELECT cards FROM krampus_radio_book LIMIT 1")).rows[0].cards.find(card=>card.id==="cup");
+  for(const [language,action] of [["ru",/Вставьте ступу в ступицу/],["de",/Mörser in die Halterung/],["en",/mortar into its holder/]]){
+    assert.match(cup.levels[language][1],action);
+    assert.match(cup.guide[0].hint[language],action);
+  }
+  assert.doesNotMatch(JSON.stringify(cup),/Выньте пестик|вынимают пестик|Stößel aus dem Mörser|pestle out of the mortar/);
   assert.equal((await pg.query("SELECT writer FROM krampus_radio_book LIMIT 1")).rows[0].writer,"luna");
   await pg.exec("UPDATE krampus_radio_book SET writer='qwen'");
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru',conversation_enabled=true");
