@@ -1,3 +1,4 @@
+import {lunaChoice} from "./krampus-luna.js";
 import {tileHint} from "./krampus-tile-progress.js";
 import {continuedHint,conversationalReply,dialogueState,gridStep,liveDialogue} from "./krampus-conversation.js";
 import {guideReply,interpretGuide,legacyGuide} from "./krampus-guide.js";
@@ -148,7 +149,12 @@ function passedGate(text){
 }
 const starQuestion={de:"Meint ihr den Stern am Tisch oder die Sterne über euch?",en:"Do you mean the star on the table or the stars overhead?",ru:"Вы про звезду на столе или про звёзды над головой?"};
 async function resolveTopic(text,book,previous){
-  const intent=book.conversation_enabled===false?{}:await conversationIntent(text,{dialogue:book.dialogue??[],book:book.cards,sensors:book.evidence??null,
+  const luna=await lunaChoice(text,book,previous);
+  if(luna){
+    const card=book.cards.find(c=>c.id===luna.id);
+    return {card,decision:{lunaStep:luna.step},reason:"Luna сопоставила реплику с карточками загадок и ходом этой игры."};
+  }
+  const intent=book.writer==="luna"||book.conversation_enabled===false?{}:await conversationIntent(text,{dialogue:book.dialogue??[],book:book.cards,sensors:book.evidence??null,
     operator:{puzzle:book.topicOverride??(book.automatic===false?book.puzzle:null),level:previous?.level??null},language:book.language});
   text=matchingTranscript(text);
   const clauses=text.trim().split(/[.!?;]+|,\s*(?=(?:aber|а теперь|but now)\s)/iu).map(s=>s.trim()).filter(Boolean);
@@ -196,7 +202,7 @@ async function resolveTopic(text,book,previous){
   if(matches.length===1 && reportedObservations(matches[0],focused).some(row=>row.fallbackOnly)){
     return {card:matches[0],reason:"Команда описала стрелку и деталь, которую можно сдвинуть."};
   }
-  if(memory&&lastCard?.guide?.length){
+  if(book.writer!=="luna"&&memory&&lastCard?.guide?.length){
     if(!matches.length||matches.every(c=>c.id===lastCard.id)){
       const decision=await interpretGuide(focused,lastCard,memory,previous.table_reading??null);
       if(decision)return {card:lastCard,followUp:!Number.isInteger(decision.done),decision};
@@ -343,7 +349,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
   });
   route("put","/book","rooms:manage",async(req,res,room)=>{
     const b=z.object({game_id:id,language:z.enum(["ru","de"]),ttl:z.number().int().min(15).max(600),
-      voice:z.enum(["winter","frost"]),writer:z.enum(["qwen","book"]).default("qwen"),microphone:z.enum(["phone","operator"]).default("phone"),conversation_enabled:z.boolean().optional(),output_device:z.string().max(120).default(""),cards,enabled:z.boolean(),revision:z.number().int()}).parse(req.body);
+      voice:z.enum(["winter","frost"]),writer:z.enum(["luna","qwen","book"]).default("luna"),microphone:z.enum(["phone","operator"]).default("phone"),conversation_enabled:z.boolean().optional(),output_device:z.string().max(120).default(""),cards,enabled:z.boolean(),revision:z.number().int()}).parse(req.body);
     const saved=await one(`WITH changed AS (UPDATE krampus_radio_book b SET language=$3,ttl=$4,cards=$5,revision=revision+1,voice=$9,microphone=$10,output_device=$11,writer=$12,conversation_enabled=coalesce($13,b.conversation_enabled)
       FROM games g WHERE b.game_id=$1 AND g.id=b.game_id AND g.room_id=$2 AND b.revision=$7 RETURNING b.game_id)
       UPDATE krampus_radio_location SET enabled=$6 WHERE location_id=$8 AND EXISTS(SELECT 1 FROM changed) RETURNING enabled`,
@@ -524,11 +530,12 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
         answer=observation>=0?nextObservationHint(card,observation,language,level,answer):card.levels[language]?.[level]??answer;
       }
       const priorGuide=same?prior.guide_memory:null;
-      const intent=decision??(!reports.some(row=>row.fallbackOnly)&&!tentative&&!followUp&&!inventory&&card?await interpretGuide(text,card,priorGuide,null):null);
+      const intent=decision??(!reports.some(row=>row.fallbackOnly)&&!tentative&&!followUp&&!inventory&&book.writer!=="luna"&&card?await interpretGuide(text,card,priorGuide,null):null);
       const useGuide=Number.isInteger(intent?.done)||priorGuide?.mode!=="legacy"||answer===clarification[language];
       const firstStep=!same&&!tentative&&!report&&!level&&card?.id!=="ritual-table"&&!card?.recordings?.[language]?.[0];
       const guided=!tentative&&!gridObservationLevel(card,text)&&(!report||Number.isInteger(intent?.done))&&useGuide?guideReply(card,priorGuide,intent??(firstStep?{intent:"start"}:null),language,text):null;
       if(guided)answer=guided.answer;
+      if(!report&&card?.id!=="ritual-table"&&Number.isInteger(decision?.lunaStep))answer=card.guide[decision.lunaStep].hint[language]??answer;
       if(grid)answer=grid.answer;
       const tileAnswer=card?.id==="tiles"&&!report?tileHint(book,text,language,null,level):null;
       if(tileAnswer)answer=tileAnswer;
@@ -679,11 +686,15 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const step=tileHint(c,v.question,c.language,sample,v.level??0);
       if(step)return {c,card,answer:v.answer||step,reason:reason||"Подсказка учитывает, какие шаги подтверждены в этой игре.",level:v.level??0,reading,observation,fixed:true};
     }
+    if(!rule&&!fixedAnswer&&!withTable&&v.level===undefined&&Number.isInteger(decision?.lunaStep)){
+      const answer=card.guide[decision.lunaStep].hint[c.language];
+      if(answer)return {c,card,answer:v.answer||answer,level:0,reading,reason,observation,fixed:true};
+    }
     const grid=c.conversation_enabled&&v.questionKey&&!rule&&!fixedAnswer&&(gridStep(card,v.question,previous,c.language,v.level)??continuedHint(card,v.question,previous,c.language,v.level));
     if(grid)return {c,card,answer:v.answer||grid.answer,level:grid.level,reason:grid.reason,reading,observation,fixed:true};
     if(v.questionKey&&!reports.some(row=>row.fallbackOnly)&&!confirmed&&!gridObservationLevel(card,v.question)&&(!fixedAnswer||Number.isInteger(decision?.done)&&!withTable)&&!rule&&!inventory&&v.level===undefined){
       const memory=previous?.puzzle===card.id?previous.guide_memory:null;
-      const intent=decision??await interpretGuide(v.question,card,memory,reason??reading);
+      const intent=decision??(c.writer!=="luna"?await interpretGuide(v.question,card,memory,reason??reading):null);
       if(Number.isInteger(intent?.done)||memory?.mode!=="legacy"||previous?.level===2){
         const guided=guideReply(card,memory,intent,c.language,v.question);
         if(guided)return {c,card,reason,answer:v.answer||guided.answer,level:0,reading,observation:-1,fixed:true,memory:guided.memory};

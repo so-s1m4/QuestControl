@@ -11,6 +11,8 @@ services:
   api:
     extends: {file: /data/migration/quest-site.yaml, service: api}
     image: ghcr.io/so-s1m4/quest-control-api:@REVISION@
+    environment:
+      KRAMPUS_OPENAI_API_KEY: ${KRAMPUS_OPENAI_API_KEY:-}
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_started}

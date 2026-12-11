@@ -24,7 +24,7 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <label><input type="checkbox" [(ngModel)]="book.conversation_enabled"> Использовать историю всей игры в подсказках оператора</label>
 <label>Срок отправки, секунд <input type="number" min="15" max="600" [(ngModel)]="book.ttl"></label>
 <label>Источник записи <select [(ngModel)]="book.microphone"><option value="phone">Телефон игроков</option><option value="operator">Устройство оператора</option></select></label>
-<label>Модель формулировки <select [(ngModel)]="book.writer"><option value="qwen">Qwen 2.5 · сказочный голос</option><option value="book">Точные фразы базы</option></select></label>
+<label>Модель формулировки <select [(ngModel)]="book.writer"><option value="luna">GPT-5.6 Luna · контекст игры</option><option value="qwen">Qwen 2.5 · локально</option><option value="book">Точные фразы базы</option></select></label>
 <label>Голос <select [(ngModel)]="book.voice"><option value="winter">Зимний Крампус</option><option value="frost">Морозный Крампус</option></select></label>
 <label>Выход Pi (пусто — устройство room-agent)<input [(ngModel)]="book.output_device"></label>
 <p>Распознавание Vosk small · язык модели соответствует языку игры. Формулировки берутся из трёх уровней карточки.</p>
