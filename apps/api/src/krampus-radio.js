@@ -22,7 +22,7 @@ const cards=z.array(z.object({
   sensorHints:z.array(z.object({when:z.array(z.tuple([z.string().max(40),z.union([z.number(),z.string().max(20)])])).min(1).max(10),reason:phrase,levels:z.object({ru:levels,de:levels,en:levels.optional()})})).max(32).optional(),
   sensor:z.object({key:z.string().regex(/^[A-Za-z0-9_]{1,60}$/),value:z.union([z.number(),z.boolean(),z.string().max(80)])}).optional(),
   observations:z.array(z.object({clues:z.array(phrase).min(1).max(40),hintLevel:z.number().int().min(0).max(2).optional(),
-    contextOnly:z.boolean().optional(),ask:translated.optional(),replies:z.array(phrase).max(30).optional(),next:translated.optional(),follow:translated.optional(),afterSensor:z.array(z.string().max(40)).max(10).optional()})).max(30).optional(),
+    fallbackOnly:z.boolean().optional(),contextOnly:z.boolean().optional(),ask:translated.optional(),replies:z.array(phrase).max(30).optional(),next:translated.optional(),follow:translated.optional(),afterSensor:z.array(z.string().max(40)).max(10).optional()})).max(30).optional(),
   keywords:z.array(phrase).max(30),levels:z.object({ru:levels,de:levels,en:levels.optional()}),
   recordings:z.object({ru:z.array(id.nullable()).length(3),de:z.array(id.nullable()).length(3),en:z.array(id.nullable()).length(3).optional()}).optional()
 })).max(80).refine(rows=>new Set(rows.map(r=>r.id)).size===rows.length);
@@ -67,11 +67,12 @@ function reportedObservations(card,question){
 const observedLevel=rows=>Math.max(0,...rows.map(row=>row.hintLevel??0));
 function questionTopic(text,book){
   const words=tokens(text);
-  return book.filter(card=>observations(card,words).some(row=>!row.contextOnly)||[...card.keywords,...card.name.split("·")].some(term=>{
+  const direct=book.filter(card=>observations(card,words).some(row=>!row.contextOnly&&!row.fallbackOnly)||[...card.keywords,...card.name.split("·")].some(term=>{
     const key=normalize(term);
     if(key==="buch")return words.some(word=>/^buch(?:es|s|seit\w*|deckel)?$/u.test(word));
     return key && (key.includes(" ")?normalize(text).includes(key):words.some(word=>word.startsWith(key)));
   }));
+  return direct.length?direct:book.filter(card=>observations(card,words).some(row=>row.fallbackOnly&&!row.contextOnly));
 }
 // Two independent terms in a graded scene description can support a tentative
 // first hint. Never infer a completed action from uncertain audio.
@@ -133,6 +134,17 @@ function gridObservationLevel(card,text){
   if(card?.id!=="grid")return 0;
   return /\b(?:sehe?|sehen) (?:nur (?:ein|das) gitter|(?:ein|das) gitter und sonst nichts)\b/iu.test(matchingTranscript(text))?1:0;
 }
+const afterGate={
+  de:"Ihr seid also schon durch. Was ist euch auf der anderen Seite aufgefallen?",
+  en:"So you’re already through. What caught your eye on the other side?",
+  ru:"Вы уже прошли. Что привлекло ваше внимание по ту сторону?"
+};
+function passedGate(text){
+  return text.toLowerCase().split(/[.!?;,]+|\b(?:aber|but)\b| но /u).some(clause=>{
+    if(/\b(?:nicht|noch nicht|wenn|if|not|aren.t|haven.t|wie|how)\b|(?:^| )(?:не|если|как) /u.test(clause))return false;
+    return /\b(?:bin|sind|samma) (?:eh |ja )?(?:schon|bereits) (?:auf (?:der )?andere[nr]? seite|drüben|durch|drin)\b|\b(?:already (?:on the other side|through|inside)|got (?:through|past) the gate)\b|(?:мы|я) (?:уже )?(?:на другой стороне|прошли|прош[её]л|прошла|пролезли)/u.test(clause);
+  });
+}
 const starQuestion={de:"Meint ihr den Stern am Tisch oder die Sterne über euch?",en:"Do you mean the star on the table or the stars overhead?",ru:"Вы про звезду на столе или про звёзды над головой?"};
 async function resolveTopic(text,book,previous){
   const intent=book.conversation_enabled===false?{}:await conversationIntent(text,{dialogue:book.dialogue??[],book:book.cards,sensors:book.evidence??null,
@@ -174,14 +186,21 @@ async function resolveTopic(text,book,previous){
   if(direct.length===1)return direct[0];
   const lastCard=book.cards.find(c=>c.id===previous?.puzzle);
   const memory=previous?.guide_memory;
+  const matches=questionTopic(focused,book.cards);
+  if((lastCard?.id==="grid"||book.puzzle==="grid"||matches.some(c=>c.id==="grid"))&&passedGate(text)){
+    const next=matches.filter(c=>c.id!=="grid");
+    if(next.length===1)return {card:next[0],reason:"Команда прошла решётку и описала следующую загадку."};
+    return {prompt:afterGate,reason:"Команда сообщила, что уже по другую сторону решётки."};
+  }
+  if(matches.length===1 && reportedObservations(matches[0],focused).some(row=>row.fallbackOnly)){
+    return {card:matches[0],reason:"Команда описала стрелку и деталь, которую можно сдвинуть."};
+  }
   if(memory&&lastCard?.guide?.length){
-    const matches=questionTopic(focused,book.cards);
     if(!matches.length||matches.every(c=>c.id===lastCard.id)){
       const decision=await interpretGuide(focused,lastCard,memory,previous.table_reading??null);
       if(decision)return {card:lastCard,followUp:!Number.isInteger(decision.done),decision};
     }
   }
-  const matches=questionTopic(focused,book.cards);
   if(matches.length){
     const selected=selectTopic(matches,focused);
     return {card:selected??(matches.length>1&&!words.some(w=>["или","oder","or"].includes(w))?matches.find(c=>c.id===previous?.puzzle):undefined)};
@@ -504,7 +523,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
         answer=observation>=0?nextObservationHint(card,observation,language,level,answer):card.levels[language]?.[level]??answer;
       }
       const priorGuide=same?prior.guide_memory:null;
-      const intent=decision??(!tentative&&!followUp&&!inventory&&card?await interpretGuide(text,card,priorGuide,null):null);
+      const intent=decision??(!reports.some(row=>row.fallbackOnly)&&!tentative&&!followUp&&!inventory&&card?await interpretGuide(text,card,priorGuide,null):null);
       const useGuide=Number.isInteger(intent?.done)||priorGuide?.mode!=="legacy"||answer===clarification[language];
       const firstStep=!same&&!tentative&&!report&&!level&&card?.id!=="ritual-table"&&!card?.recordings?.[language]?.[0];
       const guided=!tentative&&!gridObservationLevel(card,text)&&(!report||Number.isInteger(intent?.done))&&useGuide?guideReply(card,priorGuide,intent??(firstStep?{intent:"start"}:null),language,text):null;
@@ -655,7 +674,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     }
     const grid=c.conversation_enabled&&v.questionKey&&!rule&&!fixedAnswer&&(gridStep(card,v.question,previous,c.language,v.level)??continuedHint(card,v.question,previous,c.language,v.level));
     if(grid)return {c,card,answer:v.answer||grid.answer,level:grid.level,reason:grid.reason,reading,observation,fixed:true};
-    if(v.questionKey&&!confirmed&&!gridObservationLevel(card,v.question)&&(!fixedAnswer||Number.isInteger(decision?.done)&&!withTable)&&!rule&&!inventory&&v.level===undefined){
+    if(v.questionKey&&!reports.some(row=>row.fallbackOnly)&&!confirmed&&!gridObservationLevel(card,v.question)&&(!fixedAnswer||Number.isInteger(decision?.done)&&!withTable)&&!rule&&!inventory&&v.level===undefined){
       const memory=previous?.puzzle===card.id?previous.guide_memory:null;
       const intent=decision??await interpretGuide(v.question,card,memory,reason??reading);
       if(Number.isInteger(intent?.done)||memory?.mode!=="legacy"||previous?.level===2){

@@ -38,6 +38,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/075-krampus-spoken-landmarks.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/076-krampus-dialogue-guide.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/077-krampus-conversation.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/078-krampus-grid-arrow.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru',conversation_enabled=true");
   const app=express();app.set("trust proxy","loopback");app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -143,6 +144,16 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       assert.doesNotMatch(followTable.answer,/ankh/i);
       const changed=await turn("Was machen wir mit der Maske?","de",followTable.context);
       assert.match(changed.answer,/Masken/);
+      const arrow=await turn("Okay, ich sehe ein Pfeil und ich könnte ein Teil bewegen, aber ich komme nicht weiter.","de",changed.context);
+      assert.match(arrow.answer,/Reihenfolge/);
+      const across=await turn("Nein, ich bin schon auf anderer Seite. Ich bin schon drin. Aber ich verstehe nicht, wie komme ich weiter.","de",arrow.context);
+      assert.match(across.answer,/anderen Seite aufgefallen/);
+      assert.doesNotMatch(across.answer,/Reihenfolge/);
+      const beyond=await turn("Ich bin schon drüben. Was mache ich mit der Maske?","de",arrow.context);
+      assert.match(beyond.answer,/Mask/);
+      const before=await turn("Ich bin noch nicht auf der anderen Seite.","de",arrow.context);
+      assert.doesNotMatch(before.answer,/anderen Seite aufgefallen/);
+      assert.equal((await turn("Ich sehe einen Pfeil.","de")).kind,"clarification");
       const entry=await turn("Ich habe erst angefangen. Wie komme ich in den nächsten Raum?","de");
       assert.match(entry.answer,/Gitter/);assert.doesNotMatch(entry.answer,/unten rechts|rechten unteren/);
       const gateOnly=await turn("Ich sehe ein Kitter und sonst nichts.","de",entry.context);
@@ -326,6 +337,9 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       ["Aufentisch liegt A-Buch und A-Kilch.","ritual-table",/Buch, Kelch/],
       ["Ich habe erst angefangen, aber ich verstehe nicht, wie ich in andere Zimmer gehen kann. Was soll ich jetzt machen?","grid",/Gitter|Stäbe/i],
       ["Ich sehe ein Kitter und sonst nichts.","grid",/rechten unteren Teil/i],
+      ["Okay, ich sehe ein Pfeil und ich könnte ein Teil bewegen, aber ich komme nicht weiter.","grid",/Reihenfolge/],
+      ["Neben dem Pfeil kann i des Stück verschieben.","grid",/Reihenfolge/],
+      ["Bei den Runen sehe ich einen Pfeil und könnte ein Teil bewegen.","crystal",/Maske/],
       ["Beim Gitter samma angstanden, wie kumm ma da raus?","grid",/Gitter|Stäbe/i]
     ]){
       const p=await ask(question);
