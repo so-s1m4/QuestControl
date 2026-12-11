@@ -233,11 +233,13 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const saved=(await pg.query("SELECT automatic,puzzle FROM krampus_radio_state WHERE session_id=$1",[session])).rows[0];
     await pg.query("UPDATE krampus_radio_state SET automatic=true,puzzle='ritual-table' WHERE session_id=$1",[session]);
     tableValues={game:1,table0:1,table1:0,table2:1,table3:1,table4:1};
+    await pg.exec("UPDATE krampus_radio_book SET writer='luna'");
     try{
       const hint=await call(base+"/proposal",{...turn,question:"Hallo, wie brauchen wir einen Tipp?"});
-      assert.equal(hint.topicId,null);assert.match(hint.answer,/С какой загадкой/);
+      assert.equal(hint.topicId,"grid");assert.equal(hint.level,0);assert.match(hint.reason,/предлагает начать/);assert.match(hint.answer,/реш[её]тк/i);
       assert.equal(hint.debug.session,session);assert.equal(hint.debug.input,undefined);
     }finally{
+      await pg.exec("UPDATE krampus_radio_book SET writer='qwen'");
       tableValues={};
       await pg.query("UPDATE krampus_radio_state SET automatic=$2,puzzle=$3 WHERE session_id=$1",[session,saved.automatic,saved.puzzle]);
     }

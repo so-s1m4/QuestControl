@@ -159,6 +159,27 @@ const askOperator={
   ru:"Скажите оператору, на чём вы застряли, чтобы он мог помочь вам напрямую."
 };
 
+// These cards have standalone opening clues; the others require a prior discovery.
+function suggestStartingPoint(book,turns,passed){
+  const events=new Set(book.evidence?.events?.map(event=>event.action));
+  const blocked=new Set();
+  if(passed||turns.some(t=>t.role==="player"&&passedGate(t.text)))blocked.add("grid");
+  if(events.has("pulledRope")||events.has("activatedMask"))blocked.add("ankh");
+  const readings=book.evidence?.fresh?book.evidence.readings:[];
+  for(const [i,item] of tableItems.entries()){
+    if(readings?.some(r=>r.key==="table"+i&&r.value===0))blocked.add(item.card);
+  }
+  if(tableItems.every((_,i)=>readings?.some(r=>r.key==="table"+i&&r.value===0)))blocked.add("ritual-table");
+  if(readings?.some(r=>r.key==="mortar"&&r.value===1))blocked.add("cup");
+  if([1,2,3,4].every(n=>readings?.some(r=>r.key==="plate"+n+"Home"&&r.value===1)))blocked.add("elements");
+  const order=["grid","ankh","cup","knife","elements","ritual-table"];
+  const options=order.filter(id=>!blocked.has(id)).map(id=>book.cards.find(c=>c.id===id))
+    .filter(card=>card?.levels?.[book.language]?.[0]);
+  const played=turns.filter(t=>t.role==="krampus").map(t=>t.puzzle);
+  const card=options.find(c=>!played.includes(c.id))??options.find(c=>c.id!==played.at(-1))??options[0];
+  if(card)return {card,suggested:true,reason:"Тема вопроса неясна. Крампус предлагает начать с этой загадки."};
+}
+
 export async function resolveTopic(text,book,previous){
   const result=await matchTopic(text,book,previous);
   if(book.topicOverride)return result;
@@ -168,6 +189,10 @@ export async function resolveTopic(text,book,previous){
   const gridWasLast=gridTurn>=0?turns[gridTurn].puzzle==="grid":previous?.puzzle==="grid"||book.puzzle==="grid";
   const passed=gridWasLast&&(passedGate(text)||turns.slice(gridTurn+1).some(t=>t.role==="player"&&passedGate(t.text)));
   if(result.card&&!(passed&&result.card.id==="grid"&&!questionTopic(text,book.cards).some(c=>c.id==="grid")))return result;
+  if(book.writer==="luna"){
+    const suggestion=suggestStartingPoint(book,turns,passed||passedGate(text));
+    if(suggestion)return suggestion;
+  }
   if(result.prompt&&result.prompt!==afterGate&&result.prompt!==clarification)return result;
   if(Object.values(chooseObject).includes(lastHint)||Object.values(askOperator).includes(lastHint))
     return {prompt:askOperator,reason:"Тему не удалось уточнить. Оператор может ответить сам."};
@@ -556,7 +581,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const reports=card&&!tentative?reportedObservations(card,text):[];
       if(card&&row)reports.unshift(row);
       const grid=!tentative&&(gridStep(card,text,prior,language)??continuedHint(card,text,prior,language));
-      const level=grid?.level??(tentative?1:Math.max(same?Math.min(2,prior.level+(followUp?1:0)):0,observedLevel(reports),gridObservationLevel(card,text)));
+      const level=resolved.suggested&&!tentative?0:grid?.level??(tentative?1:Math.max(same?Math.min(2,prior.level+(followUp?1:0)):0,observedLevel(reports),gridObservationLevel(card,text)));
       const mentioned=dialogueState(history.turns).inventory|(same?prior.inventory:0)|(inventory??0);
       const report=reports.find(row=>row.next);
       const observation=report?card.observations.indexOf(report):same?prior.observation:-1;
@@ -580,6 +605,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       if(grid)answer=grid.answer;
       const tileAnswer=card?.id==="tiles"&&!report?tileHint(book,text,language,null,level):null;
       if(tileAnswer)answer=tileAnswer;
+      if(!tentative&&resolved.suggested)answer=card.levels[language][0];
       if(card&&!tentative&&answer!==clarification[language])answer=await writeLunaHint(book,card,text,answer,level);
       const memory=(!tileAnswer&&guided?.memory)||legacyGuide(card,priorGuide,text,answer,language);
       if(memory?.turns?.length)memory.turns.at(-1).answer=answer;
@@ -648,7 +674,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     }
     if(kind==="help"&&!ordinaryHelp(v.question,c.cards))fail("Нужно вмешательство оператора");
     let card;
-    let reading,reason,previous,followUp,prompt,row,inventory,decision;
+    let reading,reason,previous,followUp,prompt,row,inventory,decision,suggested;
     let conversation,sample;
     if(v.questionKey){
       if(c.question?.key!==v.questionKey)fail("Вопрос команды изменился");
@@ -663,7 +689,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       conversation=dialogueState(c.dialogue);
       previous=await one(`SELECT puzzle,level,status,answer,guide_memory,dialogue_observation,table_reading,CASE WHEN puzzle IS NULL THEN answer END AS asked FROM krampus_radio_draft WHERE session_id=$1 AND started_at IS NOT NULL AND ($2 OR (epoch=$3 AND revision=$4 AND started_at>now()-interval '5 minutes')) ORDER BY started_at DESC,id DESC LIMIT 1`,[c.id,Boolean(c.conversation_enabled),c.epoch,c.revision]);
       if(previous?.status==="error")previous={...previous,level:-1,guide_memory:null,dialogue_observation:null};
-      ({card,followUp,reason,prompt,row,inventory,decision}=await resolveTopic(v.question,c,previous));
+      ({card,followUp,reason,prompt,row,inventory,decision,suggested}=await resolveTopic(v.question,c,previous));
       if(v.topicOverride){
         card=c.cards.find(item=>item.id===v.topicOverride);
         if(!card)fail("Загадка удалена из базы");
@@ -715,6 +741,10 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     }
     reading=hintReading(card,sample,withTable);
     if(Object.hasOwn(req.body,"tableReading")&&req.body.tableReading!==reading)fail("Показания датчиков изменились. Подготовьте подсказку заново.");
+    if(suggested&&!rule&&!fixedAnswer){
+      const level=v.level??0;
+      return {c,card,answer:v.answer||card.levels[c.language][level],level,reason,reading,fixed:true};
+    }
     const reports=reportedObservations(card,v.question);
     if(row&&card.observations?.includes(row))reports.unshift(row);
     const report=reports.find(row=>row.next);

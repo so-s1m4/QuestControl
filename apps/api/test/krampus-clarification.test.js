@@ -21,3 +21,14 @@ test("the spoken clarification after the gate advances when Luna has no puzzle",
   book.dialogue.push({role:"krampus",text:next.prompt.de});
   assert.match((await resolveTopic(question,book,null)).prompt.de,/Spielleitung/);
 });
+
+test("Luna suggests an opening clue when no topic is known and skips completed or heard suggestions",async()=>{
+  const cards=["grid","ankh","cup","elements"].map(id=>({id,levels:{de:[id+" Hinweis"]}}));
+  const book={writer:"luna",language:"de",cards};
+  const ask=()=>resolveTopic("Hallo, wie brauchen wir einen Tipp?",book,null);
+  assert.equal((await ask()).card.id,"grid");
+  book.dialogue=[{role:"player",text:"Ich bin schon auf der anderen Seite."},{role:"krampus",puzzle:"ankh",text:"Bär"}];
+  assert.equal((await ask()).card.id,"cup");
+  book.evidence={fresh:true,events:[{action:"pulledRope"}],readings:[{key:"mortar",value:1}]};
+  const next=await ask();assert.equal(next.card.id,"elements");assert.equal(next.suggested,true);
+});
