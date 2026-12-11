@@ -182,6 +182,14 @@ function suggestStartingPoint(book,turns,passed){
 
 export async function resolveTopic(text,book,previous){
   const lastPuzzle=previous?.puzzle??book.dialogue?.findLast(t=>t.role==="krampus")?.puzzle;
+  const words=tokens(text).join(" ");
+  const hasLetters=/(?:habe[n]? (?:die |schon |schon die )*buchstaben|have (?:the |some |already |got )*letters|(?:есть|нашли|получили) буквы|буквы (?:уже )?есть)/u.test(words);
+  const missingWord=/(?:wo .*wort .*find|wort hab(?:e|en) .*nicht|welches wort|where .*word|what word|no word|где .*слово|какое слово|слова нет)/u.test(words);
+  if(!book.topicOverride&&hasLetters&&missingWord){
+    const knife=book.cards.find(c=>c.id==="knife");
+    const step=knife?.guide?.findIndex(g=>g.done?.de==="Wir haben aus den Buchstaben ein Wort gebildet");
+    if(step>=0)return {card:knife,decision:{lunaStep:step},reason:"Команда уже нашла буквы и спрашивает, как получить слово."};
+  }
   const asksNext=/^(?:ну |и |а |und |and )?(?:что дальше|что теперь|что нам делать дальше|как дальше|was jetzt|was nun|wie geht(?: es| s)? weiter|was mach(?:en wir| ma) jetzt|what(?: s| is)? next|what do we do next)$/u.test(tokens(text).join(" "));
   if(asksNext&&!book.topicOverride&&book.automatic!==false&&(!lastPuzzle||["ankh","crystal","tiles"].includes(lastPuzzle))){
     const events=book.evidence?.events??[];
