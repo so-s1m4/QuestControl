@@ -15,3 +15,12 @@ test("tiles use confirmed prerequisites across turns without treating a clue as 
   assert.equal(answer("We heard the spell."),"book");
   assert.equal(answer("Wir haben den Spruch der Maske im Buch gefunden."),"tiles");
 });
+
+test("the ankh slot proves possession even after removal with no recorded pull",()=>{
+  const cards=[{id:"tiles",tileHints:["bear","pedestal","mask","listen","book","tiles"].map(de=>({de}))}];
+  const next=sample=>tileHint({cards},"Gib mir bitte noch einen Hinweis.","de",sample);
+  assert.equal(next({success:true,result:{stale:false,values:{table4:0,rope:0}}}),"mask");
+  assert.equal(next({events:[{key:"table4",before_value:0,after_value:1}]}),"mask");
+  assert.equal(next({events:[{key:"table4",after_value:0}],actions:["activatedMask"]}),"listen");
+  assert.equal(next({success:true,result:{stale:true,values:{table4:0}}}),"bear");
+});

@@ -1,3 +1,4 @@
+import {ankhWasPlaced} from "./krampus-tile-progress.js";
 import {tableReading,tableReadingKey} from "./krampus-table.js";
 
 // Keys are the positions in the Arduino SENSORS frame as named by the Pi.
@@ -28,9 +29,9 @@ export function hintReading(card,sample,withTable){
   const table=withTable?tableReadingKey(tableReading(sample)):null;
   const lidConflict=["ritual-table","lid"].includes(card?.id)&&
     sensorValue(sample,"tableTop")===1&&sensorValue(sample,"tableBottom")===1;
-  const tileProgress=card?.id==="tiles"&&card.tileHints?[
+  const tileProgress=(card?.id==="tiles"&&card.tileHints||card?.id==="ankh")?[
     !!sample?.actions?.includes("pulledRope"),!!sample?.actions?.includes("activatedMask"),
-    sample?.success===true&&sample.result?.stale===false&&sample.result?.ok!==false&&sample.result?.values?.table4===0
+    ankhWasPlaced(sample)
   ]:undefined;
   return JSON.stringify({tileProgress,v:2,card:card?.id??null,withTable,table,rule,mode,lidConflict});
 }

@@ -1,5 +1,5 @@
 import {lunaChoice,writeLunaHint} from "./krampus-luna.js";
-import {tileHint} from "./krampus-tile-progress.js";
+import {ankhWasPlaced,tileHint,tileStage} from "./krampus-tile-progress.js";
 import {continuedHint,conversationalReply,dialogueState,gridStep,liveDialogue} from "./krampus-conversation.js";
 import {guideReply,interpretGuide,legacyGuide} from "./krampus-guide.js";
 import voiceProfile from "./krampus-voice.json" with {type:"json"};
@@ -727,8 +727,9 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       else if(!bits&&card.id==="ritual-table"&&(inventory||conversation?.inventory))fixedAnswer=reportedTableHint((inventory??0)|(conversation?.inventory??0),c.language,card,v.level??0);
       else if(bits||card.id==="ritual-table"&&!row?.next&&!reportedObservations(card,v.question).some(row=>row.next))fixedAnswer=advice.answer;
     }
+    const ankhStage=card.id==="ankh"?tileStage(c,v.question,sample):0;
     const index=matchingRule(card,sample);
-    const rule=card.sensorHints?.[index];
+    const rule=ankhStage>=2?undefined:card.sensorHints?.[index];
     if(rule && (!fixedAnswer || (card.id==="ritual-table"&&tableReading(sample)==="00000"))){
       reason=[reason,rule.reason].filter(Boolean).join(" ");
       fixedAnswer=undefined;
@@ -741,6 +742,11 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     }
     reading=hintReading(card,sample,withTable);
     if(Object.hasOwn(req.body,"tableReading")&&req.body.tableReading!==reading)fail("Показания датчиков изменились. Подготовьте подсказку заново.");
+    if(ankhStage>=2&&!fixedAnswer){
+      const next=tileHint(c,v.question,c.language,sample,v.level??0,ankhStage);
+      if(next)return {c,card,answer:v.answer||next,level:v.level??0,reading,fixed:true,
+          reason:ankhWasPlaced(sample)?"Датчик места анкха уже сработал в этой игре.":"Команда уже получила анкх. Учитываем дальнейший ход игры."};
+    }
     if(suggested&&!rule&&!fixedAnswer){
       const level=v.level??0;
       return {c,card,answer:v.answer||card.levels[c.language][level],level,reason,reading,fixed:true};
