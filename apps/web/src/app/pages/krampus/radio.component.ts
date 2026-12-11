@@ -11,7 +11,7 @@ type Observation={clues:string[];hintLevel?:number;contextOnly?:boolean;next?:Re
 type GuideStep={done:Record<string,string>;ask:Record<string,string>;hint:Record<string,string>};
 type Card={tileHints?:Record<string,string>[];spoilers?:string;guideEnd?:Record<string,string>;guide?:GuideStep[];observations?:Observation[];scene?:string;placementHint?:Record<string,string>;sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={conversation_enabled?:boolean;writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
-type LunaTrace={session:string;question:string;dialogue:{role:string;text:string}[];status?:"sent"|"cached"|"failed";model?:string;instructions?:string;input?:unknown;result?:unknown};
+type LunaTrace={writing?:{status:string;input:unknown;proposed?:string};session:string;question:string;dialogue:{role:string;text:string}[];status?:"sent"|"cached"|"failed";model?:string;instructions?:string;input?:unknown;result?:unknown};
 type Question={corrected?:string;evidence?:string;phase?:string;key:string;text:string;kind:string;ms:number};
 type State={actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
 type Draft={id:string;answer:string;level:number;expires:string;status:string;accepted_at?:string;started_at?:string;finished_at?:string};
@@ -95,12 +95,13 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <button [disabled]="busy||(!editing && draft?.status!=='draft')" (click)="reject()">Отклонить</button></div>}
 @if(draft){<p aria-live="polite">{{statusLabel()}}</p>@if(draft.accepted_at){<small>Агент принял · {{time(draft.accepted_at)}}</small>}@if(draft.started_at){<small>Начало · {{time(draft.started_at)}}</small>}@if(draft.finished_at){<small>Конец · {{time(draft.finished_at)}}</small>}}}
 @if(trace;as t){<details class="radio-tools"><summary>Что получила Luna</summary>
-<small>Сессия · {{t.session}}</small><p>{{t.status==='sent'?'Запрос отправлен в '+t.model:t.status==='cached'?'Использован ответ Luna на тот же запрос':t.status==='failed'?'Запрос к Luna не удался':'QuestControl обработал вопрос локально. Запрос к Luna не отправлялся.'}}</p>
+<small>Сессия · {{t.session}}</small><p>{{t.status==='sent'?'Запрос отправлен в '+t.model:t.status==='cached'?'Использован ответ Luna на тот же запрос':t.status==='failed'?'Запрос к Luna не удался':t.writing?'Шаг подсказки выбран локально.':'QuestControl обработал вопрос локально. Запрос к Luna не отправлялся.'}}</p>
 <strong>Вопрос</strong><p>{{t.question}}</p>
 <strong>История этой сессии</strong>
 @for(turn of t.dialogue;track $index){<p>{{turn.role==='player'?'Команда':'Крампус'}} · {{turn.text}}</p>}@empty{<p>История пуста.</p>}
 @if(t.input){<details><summary>Полный контекст и инструкции</summary><pre>{{t.instructions}}</pre><pre>{{t.input | json}}</pre></details>}
 @if(t.result){<small>Выбор модели</small><pre>{{t.result | json}}</pre>}
+@if(t.writing;as w){<p>{{w.status==='accepted'?'Ответ сформулировала Luna':'Использована фраза из базы'}}</p><details><summary>Формулировка и проверка ответа</summary><pre>{{w | json}}</pre></details>}
 </details>}
 <details class="radio-tools"><summary>Подключение рации</summary><button class="primary" [disabled]="busy||!session" (click)="connectRadio()">{{receiver?'Показать QR рации':'Подключить рацию'}}</button>
 @if(qr){<div class="pair">@if(book.microphone==='phone'){<img [src]="qr" alt="QR для телефона">}<div><a [href]="link" target="_blank" rel="noopener">Открыть рацию</a><p>{{phase==='recording'?'Идёт запись вопроса…':phase==='processing'?'Запись закончена. Распознаём…':'Отсканируйте один раз за игру. Удерживайте кнопку на телефоне, чтобы говорить.'}}</p></div></div>}

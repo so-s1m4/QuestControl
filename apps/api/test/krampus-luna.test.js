@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {lunaChoice} from "../src/krampus-luna.js";
+import {lunaChoice,writeLunaHint} from "../src/krampus-luna.js";
 
 test("Luna receives scoped game context and may select only an existing guide step",async t=>{
   const before=process.env.KRAMPUS_OPENAI_API_KEY;
@@ -23,4 +23,29 @@ test("Luna receives scoped game context and may select only an existing guide st
   assert.equal(await lunaChoice("Different question",book),null);
   delete process.env.KRAMPUS_OPENAI_API_KEY;
   assert.equal(await lunaChoice("Offline",book),null);
+});
+
+test("spoken wording is grounded in the selected step and falls back when review fails",async t=>{
+  const before=process.env.KRAMPUS_OPENAI_API_KEY;
+  process.env.KRAMPUS_OPENAI_API_KEY="test-only";
+  t.after(()=>{if(before===undefined)delete process.env.KRAMPUS_OPENAI_API_KEY;else process.env.KRAMPUS_OPENAI_API_KEY=before;});
+  const card={id:"tiles",facts:"The chest contains a crystal."};
+  const book={writer:"luna",language:"en",dialogue:[{role:"player",text:"We found the cross."}],evidence:{events:[]}};
+  const approved="Hold your find to the matching mark on the mask.";
+  let candidate="Your find has a shape. Hold it to the matching mark on the mask.",allowed=true;
+  const mock=t.mock.method(globalThis,"fetch",async(_,options)=>{
+    const data=JSON.parse(options.body),input=JSON.parse(data.input);
+    assert.deepEqual(input.dialogue,book.dialogue);assert.deepEqual(input.sensors,book.evidence);
+    assert.equal(input.approvedHint,approved);assert.equal(input.language,"en");
+    assert.ok(!data.input.includes(card.facts));
+    const checking=data.text.format.name==="review_hint";
+    if(checking)assert.equal(input.answer,candidate);
+    return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify(checking?{allowed}:{answer:candidate})}]}]});
+  });
+  const ask=()=>writeLunaHint(book,card,"What do we do now?",approved,0);
+  assert.equal(await ask(),candidate);
+  candidate="Take the crystal from the chest.";allowed=false;
+  assert.equal(await ask(),approved);assert.equal(book.writingTrace.allowed,false);
+  mock.mock.mockImplementation(async()=>Response.json({}, {status:503}));
+  assert.equal(await ask(),approved);
 });

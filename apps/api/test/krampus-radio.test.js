@@ -235,6 +235,40 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       await pg.query("UPDATE krampus_radio_state SET automatic=$2,puzzle=$3 WHERE session_id=$1",[session,saved.automatic,saved.puzzle]);
     }
   });
+  await t.test("operator previews the composed Luna wording and can edit it before sending",async t=>{
+    const oldKey=process.env.KRAMPUS_OPENAI_API_KEY;
+    process.env.KRAMPUS_OPENAI_API_KEY="fixture";
+    const originalFetch=globalThis.fetch;
+    const custom="Присмотритесь к медведю: он поможет разобраться со знаками.";
+    const edit="Ищите зацепку у медведя.";
+    const calls=[];
+    t.mock.method(globalThis,"fetch",async(url,options)=>{
+      if(url!=="https://api.openai.com/v1/responses")return originalFetch(url,options);
+      const name=JSON.parse(options.body).text.format.name;
+      calls.push(name);
+      const result=name==="krampus_hint"?{puzzle:"tiles",guideStep:0}:name==="review_hint"?{allowed:true}:{answer:custom};
+      return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify(result)}]}]});
+    });
+    try{
+      await pg.exec("UPDATE krampus_radio_book SET writer='luna'");
+      const input={...turn,question:"На деревянных плитках разные знаки, что с ними делать?"};
+      const hint=await call(base+"/proposal",input);
+      assert.equal(hint.answer,custom);assert.equal(hint.debug.writing.status,"accepted");
+      for(const answer of [custom,edit]){
+        const {createHash}=await import("node:crypto");
+        const key=createHash("sha256").update(JSON.stringify([answer,"ru","winter",voiceProfile.version,null])).digest("hex");
+        await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[key,Buffer.from("fixture")]);
+        const draft=await call(base+"/draft",{...input,level:hint.level,answer,tableReading:hint.tableReading});
+        assert.equal(draft.answer,answer);assert.equal(draft.status,"draft");
+        assert.equal((await pg.query("SELECT audio_key FROM krampus_radio_draft WHERE id=$1",[draft.id])).rows[0].audio_key,key);
+        await call(base+"/"+draft.id+"/reject",{});
+      }
+      assert.equal(calls.filter(n=>n==="spoken_hint").length,1);assert.deepEqual(deliveries,[]);
+    }finally{
+      if(oldKey===undefined)delete process.env.KRAMPUS_OPENAI_API_KEY;else process.env.KRAMPUS_OPENAI_API_KEY=oldKey;
+      await pg.exec("UPDATE krampus_radio_book SET writer='qwen'");
+    }
+  });
   await t.test("operator dialogue remembers only played instructions and branches on the reported step",async()=>{
     const card=(await pg.query("SELECT cards FROM krampus_radio_book")).rows[0].cards.find(c=>c.id==="knife");
     const steps=card.guide;

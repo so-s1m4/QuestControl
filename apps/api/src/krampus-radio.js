@@ -1,4 +1,4 @@
-import {lunaChoice} from "./krampus-luna.js";
+import {lunaChoice,writeLunaHint} from "./krampus-luna.js";
 import {tileHint} from "./krampus-tile-progress.js";
 import {continuedHint,conversationalReply,dialogueState,gridStep,liveDialogue} from "./krampus-conversation.js";
 import {guideReply,interpretGuide,legacyGuide} from "./krampus-guide.js";
@@ -544,7 +544,9 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       if(grid)answer=grid.answer;
       const tileAnswer=card?.id==="tiles"&&!report?tileHint(book,text,language,null,level):null;
       if(tileAnswer)answer=tileAnswer;
+      if(card&&!tentative&&answer!==clarification[language])answer=await writeLunaHint(book,card,text,answer,level);
       const memory=(!tileAnswer&&guided?.memory)||legacyGuide(card,priorGuide,text,answer,language);
+      if(memory?.turns?.length)memory.turns.at(-1).answer=answer;
       // Audio comes only from the server-selected hint. The demo has no room command.
       const audio=await generatedClip(answer,language,book.voice).then(bytes=>"data:audio/mpeg;base64,"+bytes.toString("base64")).catch(()=>null);
       const hint=card&&answer!==clarification[language];
@@ -731,6 +733,11 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     const {answer,level,c,card,reason,reading,fixed}=await proposal(req,r);
     const debug={session:c.id,question:req.body.question,dialogue:c.dialogue??[],...c.lunaTrace};
     const topic={debug,topicId:card?.id??null,clarifying:!card,reason,tableReading:reading};
+    if(c.writer==="luna"&&req.body.questionKey&&!req.body.answer&&card&&answer!==clarification[c.language]){
+      const spoken=await writeLunaHint(c,card,req.body.question,answer,level);
+      debug.writing=c.writingTrace;
+      return res.json({answer:spoken,level,...topic});
+    }
     if(!card||fixed)return res.json({answer,level,...topic});
     const key=audioKey(answer,c.language,c.voice,null);
     const prepared=card.recordings?.[c.language]?.[level] || await access(phraseFile(key)).then(()=>true,()=>false)
