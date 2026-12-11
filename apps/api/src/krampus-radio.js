@@ -695,6 +695,18 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       c.dialogue=c.conversation_enabled?await liveDialogue(db,c.id):[];
       const conflict=ropeDisagreement(v.question,sample);
       if(conflict)fail(conflict);
+      // The operator is saving words already proposed for a particular card.
+      // Checking that card's sensors again must not run a second topic selection.
+      if(c.writer==="luna"&&v.answer&&typeof req.body.tableReading==="string"){
+        let saved;
+        try{saved=JSON.parse(req.body.tableReading);}catch{fail("Подготовьте подсказку заново.");}
+        const selected=c.cards.find(item=>item.id===saved?.card);
+        if(!selected||typeof saved.withTable!=="boolean")fail("Подготовьте подсказку заново.");
+        const current=hintReading(selected,sample,saved.withTable);
+        if(current!==req.body.tableReading||sensorValue(sample,"game")===0||JSON.parse(current).lidConflict)
+          fail("Показания датчиков изменились. Подготовьте подсказку заново.");
+        return {c,card:selected,answer:v.answer,level:v.level??0,reading:current,fixed:true};
+      }
       conversation=dialogueState(c.dialogue);
       previous=await one(`SELECT puzzle,level,status,answer,guide_memory,dialogue_observation,table_reading,CASE WHEN puzzle IS NULL THEN answer END AS asked FROM krampus_radio_draft WHERE session_id=$1 AND started_at IS NOT NULL AND ($2 OR (epoch=$3 AND revision=$4 AND started_at>now()-interval '5 minutes')) ORDER BY started_at DESC,id DESC LIMIT 1`,[c.id,Boolean(c.conversation_enabled),c.epoch,c.revision]);
       if(previous?.status==="error")previous={...previous,level:-1,guide_memory:null,dialogue_observation:null};
