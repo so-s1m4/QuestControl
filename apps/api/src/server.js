@@ -34,6 +34,7 @@ import { createInventoryReportRenderer } from "./inventory-count-report.js";
 import { registerInventoryCounts } from "./inventory-counts.js";
 import { recordSessionWorkTime } from "./session-work-time.js";
 import { CheckinOutbox, matchesSubmittedParticipant } from "./checkin-outbox.js";
+import { registerCheckinUpdates } from "./checkin-updates.js";
 import { findPaginatedCheckinRecord, checkinVisitFromBooking, resolveCheckinBooking } from "./checkin-reservations.js";
 import { normalizeTimeToGrowBookings, TIME_TO_GROW_MAX_GUESTS as CHECKIN_MAX_TOTAL_GUESTS } from "./time-to-grow-bookings.js";
 import {
@@ -109,6 +110,14 @@ const tuyaWebRTC = new TuyaWebRTCManager({ tuya });
 const app = express();
 let telegramBot;
 const isOwner = (req) => req.user?.role === "OWNER";
+async function timeToGrowClubAllowed(user, clubId) {
+  if (isOwner({ user })) return true;
+  const allowed = await db.query(
+    "SELECT 1 FROM user_locations ul JOIN locations l ON l.id=ul.location_id WHERE ul.user_id=$1 AND l.external_id=$2",
+    [user.sub, clubId],
+  );
+  return Boolean(allowed.rowCount);
+}
 const canConfigureCameras = (req) => ["OWNER","ADMIN"].includes(req.user?.role);
 async function locationAllowed(req, locationId, database = db) {
   if (isOwner(req)) return true;
@@ -173,11 +182,18 @@ async function auth(req, res, next) {
     next();
   } catch { res.status(401).json({ error: "UNAUTHORIZED", requestId: req.requestId }); }
 }
+const hasPermission = (user, permission) => {
+  const permissions = user?.permissions || [];
+  return permissions.includes("*") || permissions.includes(permission) || permissions.includes(`${permission.split(":")[0]}:*`);
+};
 const permit = (permission) => (req, res, next) => {
-  const p = req.user?.permissions || [];
-  if (p.includes("*") || p.includes(permission) || p.includes(`${permission.split(":")[0]}:*`)) return next();
+  if (hasPermission(req.user, permission)) return next();
   res.status(403).json({ error: "FORBIDDEN", requestId: req.requestId });
 };
+const notifyCheckinChanged = registerCheckinUpdates(io, {
+  verifyToken: async token => (await jwtVerify(token, key(env.JWT_ACCESS_SECRET))).payload,
+  canWatch: (user, clubId) => hasPermission(user, "bookings:read") && timeToGrowClubAllowed(user, clubId),
+});
 async function audit(req, action, entityType, entityId, beforeState, afterState) {
   const actorUserId=req.user?.role==="CAMERA_GUEST"?null:req.user?.sub||null;
   await db.query("INSERT INTO audit_logs(actor_user_id,action,entity_type,entity_id,ip,user_agent,request_id,before_state,after_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", [actorUserId, action, entityType, entityId, req.ip, req.get?.("user-agent"), req.requestId||crypto.randomUUID(), beforeState || null, afterState || null]);
@@ -424,6 +440,7 @@ async function telegramNotificationsOnce() {
 async function recordCheckinFailure(req, bookingId, details) {
   try {
     await audit(req,"checkin.participant.submit.failed","external_booking",bookingId||null,null,details);
+    if (details.clubId && bookingId) notifyCheckinChanged(details.clubId, bookingId);
   } catch (error) {
     console.error("Could not record check-in failure",{requestId:req.requestId,error:error?.message});
   }
@@ -1674,6 +1691,7 @@ async function checkinReservationFromToken(token,{refreshDocuments=true}={}) {
 
 const checkinOutbox=new CheckinOutbox({
   db,encrypt:encryptSetting,decrypt:decryptSetting,
+  onCompleted: notifyCheckinChanged,
   async findParticipant({clubId,bookingId,bookingDate,input}) {
     if(!bookingDate) throw Object.assign(new Error("Booking date is unavailable"),{code:"TIME_TO_GROW_BOOKING_DATE_UNAVAILABLE"});
     const booking=await findCheckinRecord(clubId,item=>item.id===bookingId,true,{start_date:bookingDate});
@@ -1756,6 +1774,7 @@ app.post("/reception/checkin/:token/participants", rateLimit({ windowMs: 60_000,
   if (!parsed.success) {
     await recordCheckinFailure(req,signedToken?.bookingId,{
       code:"INVALID_INPUT",
+      clubId:signedToken?.clubId,
       fields:[...new Set(parsed.error.issues.map(issue=>String(issue.path[0]||"form")))],
     });
     return res.status(400).json({ error: "INVALID_INPUT" });
@@ -1764,7 +1783,7 @@ app.post("/reception/checkin/:token/participants", rateLimit({ windowMs: 60_000,
   try {
     const resolved = await checkinReservationFromToken(req.params.token,{refreshDocuments:false});
     if (!resolved) {
-      await recordCheckinFailure(req,signedToken?.bookingId,{code:"CHECKIN_LINK_INVALID",participantNumber:input.participantNumber||null});
+      await recordCheckinFailure(req,signedToken?.bookingId,{code:"CHECKIN_LINK_INVALID",clubId:signedToken?.clubId,participantNumber:input.participantNumber||null});
       return res.status(404).json({ error:"CHECKIN_LINK_INVALID" });
     }
     const { clubId,reservation } = resolved;
@@ -1780,6 +1799,7 @@ app.post("/reception/checkin/:token/participants", rateLimit({ windowMs: 60_000,
     const submission=await checkinOutbox.enqueue(clubId,reservation.bookingId,input,visitDate(resolved.visit));
     let result=submission.completed_at?{completed:true,participantId:submission.participant_id}:null;
     if(!submission.completed_at) {
+      notifyCheckinChanged(clubId, reservation.bookingId);
       try { result=await checkinOutbox.process(submission.id); }
       catch(error) { console.error("Check-in saved; immediate delivery failed",{submissionId:submission.id,code:error?.code||error?.name}); }
     }
@@ -1794,7 +1814,7 @@ app.post("/reception/checkin/:token/participants", rateLimit({ windowMs: 60_000,
   } catch (error) {
     const status = error?.code === "TIME_TO_GROW_NOT_CONFIGURED" ? 503 : 502;
     const code = error?.name === "TimeoutError" ? "TIME_TO_GROW_TIMEOUT" : (error?.code || "TIME_TO_GROW_INVALID_RESPONSE");
-    await recordCheckinFailure(req,signedToken?.bookingId,{code,participantNumber:input.participantNumber||null,totalGuests:input.totalGuests||null,upstreamStatus:error?.upstreamStatus||null});
+    await recordCheckinFailure(req,signedToken?.bookingId,{code,clubId:signedToken?.clubId,participantNumber:input.participantNumber||null,totalGuests:input.totalGuests||null,upstreamStatus:error?.upstreamStatus||null});
     res.status(status).json({ error: code });
   }
 });
@@ -1993,14 +2013,15 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
     from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     clubId: z.string().regex(/^[a-z0-9]{26}$/).optional(),
-  }).refine(value=>Boolean(value.date||(value.from&&value.to)),{message:"Date or range required"}).safeParse(req.query);
+    bookingId: timeToGrowId.optional(),
+  }).refine(value=>Boolean(value.date||(!value.bookingId&&value.from&&value.to)),{message:"Date or range required"}).safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ error: "INVALID_DATE" });
   const clubId = parsed.data.clubId || config.defaultClubId;
   if (!clubId) return res.status(400).json({ error: "CLUB_REQUIRED" });
-  if (!isOwner(req)) {
-    const allowed = await db.query("SELECT 1 FROM user_locations ul JOIN locations l ON l.id=ul.location_id WHERE ul.user_id=$1 AND l.external_id=$2", [req.user.sub,clubId]);
-    if (!allowed.rowCount) return res.status(403).json({ error:"LOCATION_FORBIDDEN" });
+  if (!await timeToGrowClubAllowed(req.user, clubId)) {
+    return res.status(403).json({ error:"LOCATION_FORBIDDEN" });
   }
+  if (parsed.data.bookingId) res.set("cache-control", "no-store");
 
   const dateFilter=parsed.data.date
     ? {start_date:parsed.data.date,view_mode:"bookings"}
@@ -2018,10 +2039,12 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
       return res.status(502).json({ error: "TIME_TO_GROW_REQUEST_FAILED", upstreamStatus: response.status });
     }
     const payload = await response.json();
-    const bookings = normalizeTimeToGrowBookings(payload);
+    const bookings = normalizeTimeToGrowBookings(payload).filter(
+      booking => !parsed.data.bookingId || booking.externalId === parsed.data.bookingId,
+    );
     const externalIds = [...new Set(bookings.map(booking => booking.externalId).filter(Boolean))];
     // Calendar rows can omit details. Only persist usable snapshots from the daily feed.
-    if (parsed.data.date) {
+    if (parsed.data.date && !parsed.data.bookingId) {
       await Promise.all(bookings.filter(booking => booking.canCheckIn).map(booking =>
         rememberCheckinReservation(clubId, booking.externalId, {
           visit: checkinVisitFromBooking(booking),
@@ -2082,9 +2105,10 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
       WHERE action='checkin.participant.submit.failed'
         AND entity_type='external_booking'
         AND entity_id=ANY($1::text[])
+        AND (after_state->>'clubId'=$2 OR after_state->>'clubId' IS NULL)
         AND created_at>now()-interval '14 days'
       ORDER BY created_at DESC
-    `,[externalIds])).rows : [];
+    `,[externalIds,clubId])).rows : [];
     const checkinFailuresByBooking=new Map();
     for(const row of checkinFailureRows) {
       const current=checkinFailuresByBooking.get(row.entity_id)||[];

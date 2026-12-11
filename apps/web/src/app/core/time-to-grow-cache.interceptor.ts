@@ -5,6 +5,7 @@ const responseCache = new Map<string, Observable<HttpEvent<unknown>>>();
 
 const isCachedTimeToGrowRead = (request: HttpRequest<unknown>) =>
   request.method === "GET"
+  && !request.params.has("bookingId")
   && (request.url === "/api/time-to-grow/clubs" || request.url === "/api/time-to-grow/bookings");
 
 export function timeToGrowCacheInterceptor(

@@ -66,14 +66,18 @@ test("the day and month endpoints keep mixed bookings visible and reserve HTTP 5
   let upstreamPayload = mixed;
   let handler;
   const snapshots = [];
+  let allowed = true;
+  let expectedIds = [bookingId, partial.id];
   const dependencies = {
     app: { get: (...args) => { handler = args.at(-1); } }, auth() {}, permit() {}, z,
-    db: { async query(_, args) {
-      assert.deepEqual(args.at(-1), [bookingId, partial.id]);
+    db: { async query(sql, args) {
+      assert.deepEqual(sql.includes("FROM audit_logs") ? args[0] : args.at(-1), expectedIds);
       return { rows: [] };
     } },
+    timeToGrowId: z.string().regex(/^[a-z0-9]{26}$/),
+    timeToGrowClubAllowed: async () => allowed,
     timeToGrowConfig: async () => ({ jwt: "configured", paths: { bookings: "day", calendar: "month" } }),
-    timeToGrowJwt: null, isOwner: () => true, timeToGrowPath: path => path,
+    timeToGrowJwt: null, timeToGrowPath: path => path,
     timeToGrowFetch: async () => ({ ok: true, json: async () => upstreamPayload }),
     normalizeTimeToGrowBookings, createCheckinToken, checkinVisitFromBooking,
     rememberCheckinReservation: async (_, id) => { snapshots.push(id); },
@@ -86,6 +90,7 @@ test("the day and month endpoints keep mixed bookings visible and reserve HTTP 5
   async function request(query) {
     const result = {
       statusCode: 200, status(code) { this.statusCode = code; return this; },
+      set(name, value) { this[name] = value; return this; },
       json(body) { this.body = JSON.parse(JSON.stringify(body)); },
     };
     await handler({ query: { clubId, ...query } }, result);
@@ -109,6 +114,17 @@ test("the day and month endpoints keep mixed bookings visible and reserve HTTP 5
     assert.equal(body.data[2].canConfirm, false);
   }
   assert.deepEqual(snapshots, [bookingId]);
+
+  expectedIds = [bookingId];
+  const targeted = await request({ date, bookingId });
+  assert.equal(targeted.statusCode, 200);
+  assert.equal(targeted["cache-control"], "no-store");
+  assert.deepEqual(targeted.body.data.map(booking => booking.id), [bookingId]);
+  assert.deepEqual(snapshots, [bookingId]); // A status refresh does not rewrite the reservation snapshots.
+  assert.equal((await request({ from: date, to: date, bookingId })).statusCode, 400);
+  allowed = false;
+  assert.equal((await request({ date, bookingId })).statusCode, 403);
+  allowed = true;
 
   upstreamPayload = { data: [] };
   assert.deepEqual((await request({ date })).body.data, []);

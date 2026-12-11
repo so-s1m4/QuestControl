@@ -42,8 +42,8 @@ export async function deliverCheckinSubmission(payload, attempts, { findParticip
 }
 
 export class CheckinOutbox {
-  constructor({ db, encrypt, decrypt, findParticipant, sendParticipant }) {
-    Object.assign(this, { db, encrypt, decrypt, findParticipant, sendParticipant });
+  constructor({ db, encrypt, decrypt, findParticipant, sendParticipant, onCompleted }) {
+    Object.assign(this, { db, encrypt, decrypt, findParticipant, sendParticipant, onCompleted });
     this.busy = false;
   }
 
@@ -93,6 +93,8 @@ export class CheckinOutbox {
           UPDATE checkin_submissions SET completed_at=now(),participant_id=$2,
             encrypted_payload=NULL,last_error=NULL WHERE id=$1
         `, [id, result.participantId]);
+        try { this.onCompleted?.(payload.clubId, payload.bookingId); }
+        catch (error) { console.error("Could not notify check-in completion", { submissionId: id, error: error?.name }); }
       } else {
         const delaySeconds = Math.min(3600, 60 * 2 ** Math.min(row.attempts, 6));
         await client.query(`

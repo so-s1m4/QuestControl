@@ -744,14 +744,11 @@ app-bookings > main:not(.checkin-page) > section .booking-main small.booking-loc
   white-space: normal;
 }
 
-app-bookings > main > section :is(.error,.checkin-errors) {
+app-bookings > main > section .error {
   border: 1px solid var(--booking-error-line);
   background: var(--booking-error-bg);
   color: var(--booking-error-ink);
 }
-
-app-bookings > main > section .checkin-errors :is(strong,span,small) { color: var(--booking-error-ink); }
-app-bookings > main > section .checkin-error-row { border-color: var(--booking-error-line); }
 
 app-bookings > main > section .day-page-head .day-total,
 body.management-shell app-bookings > main > section .schedule .date .payment-pill.paid {
@@ -781,7 +778,7 @@ html.dark-theme body.management-shell app-bookings > main > section .booking-mai
   color: var(--booking-accent-ink);
 }
 
-html.dark-theme body.management-shell app-bookings > main:not(.checkin-page) > section :is(p.error,.checkin-errors > strong,.checkin-error-row span,.checkin-error-row small) {
+html.dark-theme body.management-shell app-bookings > main:not(.checkin-page) > section p.error {
   color: var(--booking-error-ink);
 }
 
@@ -803,21 +800,9 @@ html.dark-theme body.management-shell app-bookings > main > section .confirmatio
   color: var(--booking-success-ink) !important;
 }
 
-html.dark-theme body.management-shell app-bookings > main > section .booking-controls .control-group {
-  border-color: var(--booking-neutral-line);
-  background: var(--booking-neutral-bg);
-  box-shadow: none;
-}
-
-html.dark-theme body.management-shell app-bookings > main > section .booking-controls :is(.control-group > span,.control-group p,.control-group label) {
-  color: var(--booking-secondary-ink);
-}
-
-html.dark-theme body.management-shell app-bookings > main > section .booking-controls :is(.control-link,.start-session) {
-  border-color: var(--booking-neutral-line) !important;
-  background: var(--booking-neutral-bg) !important;
-  color: var(--booking-accent-ink) !important;
-  box-shadow: none !important;
+@media (max-width: 760px) {
+  app-bookings .booking-details-drawer .editor-drawer { height: var(--drawer-height); }
+  app-bookings .booking-details-drawer .editor-drawer-layout { height: 100%; }
 }
 
 html.dark-theme body.management-shell app-krampus main > section .session-timer button.danger-solid {

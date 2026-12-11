@@ -39,7 +39,9 @@ test("outbox persists a refused check-in across restart, delivers later, and ded
     await database.close();
 
     database = new PGlite(directory);
+    const completedBookings = [];
     const resumed = new CheckinOutbox({ db: poolFor(database), encrypt, decrypt,
+      onCompleted: (clubId, bookingId) => completedBookings.push([clubId, bookingId]),
       findParticipant: async payload => { assert.equal(payload.bookingDate, "2030-01-01"); return null; },
       sendParticipant: async payload => {
         posts++;
@@ -57,6 +59,7 @@ test("outbox persists a refused check-in across restart, delivers later, and ded
     assert.ok(duplicate.completed_at);
     assert.equal(duplicate.id, saved.id);
     assert.equal(await resumed.process(duplicate.id), null);
+    assert.deepEqual(completedBookings, [["club", "booking"]]);
     assert.equal(posts, 2);
     const otherPerson = await resumed.enqueue("club", "booking", { ...input, firstName: "Grace" }, "2030-01-01");
     assert.notEqual(otherPerson.id, saved.id);

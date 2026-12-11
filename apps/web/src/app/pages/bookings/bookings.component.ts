@@ -5,7 +5,8 @@ import { FormsModule } from "@angular/forms";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { RouterLink } from "@angular/router";
 import QRCode from "qrcode";
-import { catchError, forkJoin, map, of, type Subscription } from "rxjs";
+import { auditTime, catchError, EMPTY, filter, forkJoin, fromEvent, map, merge, of, Subject, switchMap, timer, type Subscription } from "rxjs";
+import { io } from "socket.io-client";
 import { LocationScopeService } from "../../core/location-scope.service";
 
 type Booking = {
@@ -83,8 +84,8 @@ type ExternalBookingPayload = {
   checkInTotal: number | null;
   checkInPending?: number;
   checkInPath: string;
-  checkInErrors: CheckInError[];
-  checkedInPlayers: CheckedInPlayer[];
+  checkInErrors?: CheckInError[];
+  checkedInPlayers?: CheckedInPlayer[];
   confirmed: boolean;
   sourceName?: string;
 };
@@ -288,13 +289,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       <ng-template #externalBookingCard let-b>
             <article
               class="booking-card"
-              [class.open]="expandedExternalId() === b.rowKey"
-              role="button"
-              tabindex="0"
-              [attr.aria-expanded]="expandedExternalId() === b.rowKey"
-              (click)="toggleExternalFromCard($event, b.rowKey)"
-              (keydown.enter)="toggleExternalFromCard($event, b.rowKey)"
-              (keydown.space)="toggleExternalFromCard($event, b.rowKey)"
+              (click)="openDetailsFromCard($event, b.rowKey)"
             >
               <div class="date">
                 <b>{{ b.startsAt || "—" }}</b>
@@ -310,11 +305,12 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                   >{{ b.zoneName }} · {{ b.productName }} ·
                   {{ b.players == null ? "Число игроков неизвестно" : b.players + " игроков" }} ·
                   {{ amountLabel(b) }}</span
-                ><small>{{
-                  b.selectedGameName ||
-                    b.suggestedGameName ||
-                    "Игра выбирается на месте"
-                }}</small>
+                >
+                @if (b.selectedGameName || b.suggestedGameName; as game) {
+                  @if (game !== b.zoneName && game !== b.productName) { <small>{{ game }}</small> }
+                } @else if (b.requiresGameSelection) {
+                  <small>Игра выбирается на месте</small>
+                }
                 @if (b.incomplete) { <small class="incomplete-booking">Неполные данные</small> }
               </div>
               @if (!isGenericBooking(b)) {
@@ -323,141 +319,11 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                   [attr.title]="b.canConfirm === false ? 'Для подтверждения нужен идентификатор брони' : null"
                   (click)="toggleExternalConfirmation(b)">{{ b.confirmed ? "Подтверждено" : "Не подтверждено" }}</button>
               } @else { <span class="pill">{{ b.sourceName }}</span> }
-              <span class="card-chevron" aria-hidden="true">⌄</span>
-              @if (expandedExternalId() === b.rowKey) {
-                <div class="booking-details">
-                  <section>
-                    <h4>Контакты бронирования</h4>
-                    <dl>
-                      <div>
-                        <dt>Имя</dt>
-                        <dd>{{ b.customerName }}</dd>
-                      </div>
-                      <div>
-                        <dt>Телефон</dt>
-                        <dd>{{ b.customerPhone || "—" }}</dd>
-                      </div>
-                      <div>
-                        <dt>Email</dt>
-                        <dd>{{ b.customerEmail || "—" }}</dd>
-                      </div>
-                      <div>
-                        <dt>Оплата</dt>
-                        <dd>
-                          {{ hasPaymentStatus(b) ? b.paymentStatusDisplay : "Статус оплаты неизвестен" }} ·
-                          {{ amountLabel(b) }}
-                        </dd>
-                      </div>
-                    </dl>
-                  </section>
-                  <section>
-                    <h4>
-                      Прошли check-in
-                      @if (b.checkedIn != null || b.checkInTotal != null) {
-                        <span class="pill checkin">{{ b.checkedIn ?? "—" }}/{{ b.checkInTotal ?? "—" }}</span>
-                      }
-                    </h4>
-                    @if (b.checkInPending) {
-                      <p>{{ b.checkInPending }} анкет сохранено · ожидают автоматической отправки</p>
-                    }
-                    <div class="players">
-                      @for (player of b.checkedInPlayers; track player.id) {
-                        <div class="player">
-                          <div class="player-title">
-                            <strong>{{ player.name }}</strong>
-                            @if (player.birthdayDaysAgo !== null) {
-                              <span class="birthday">{{
-                                birthdayLabel(player.birthdayDaysAgo)
-                              }}</span>
-                            }
-                          </div>
-                          <span>{{
-                            player.phone ||
-                              player.email ||
-                              "Контакты не указаны"
-                          }}</span
-                          ><small
-                            >{{
-                              player.age !== null
-                                ? ageLabel(player.age)
-                                : "Возраст не указан"
-                            }}
-                            · Waiver:
-                            {{
-                              player.waiverAccepted ? "принят" : "не принят"
-                            }}</small
-                          >
-                        </div>
-                      } @empty {
-                        <p class="muted">
-                          Персональные данные check-in пока отсутствуют.
-                        </p>
-                      }
-                    </div>
-                    @if (b.checkInErrors.length) {
-                      <div class="checkin-errors">
-                        <strong>Ошибки отправки за последние 14 дней</strong>
-                        @for (failure of b.checkInErrors; track failure.requestId) {
-                          <div class="checkin-error-row">
-                            <span>{{ checkInErrorLabel(failure) }}</span>
-                            <small>{{ failure.createdAt | date:"dd.MM, HH:mm" }} · ID {{ failure.requestId }}</small>
-                          </div>
-                        }
-                      </div>
-                    }
-                  </section>
-                  @if(!isGenericBooking(b)){<section class="booking-controls">
-                    <h4>Управление бронью</h4>
-                    @if (b.canConfirm === false) {
-                      <p class="muted">Для подтверждения нужен идентификатор брони.</p>
-                    }
-                    @if (b.checkInPath) {
-                      <div class="control-group">
-                        <span>Check-in гостей</span>
-                        <button class="checkin-qr-button" (click)="openCheckInQr(b)">Показать QR-код</button>
-                        <button class="checkin-link-button" (click)="copyCheckInLink(b)">{{ copiedCheckinId() === b.bookingKey ? "Ссылка скопирована ✓" : "Скопировать ссылку" }}</button>
-                        <a class="control-link" [href]="checkInUrl(b)" target="_blank" rel="noopener">Открыть check-in ↗</a>
-                      </div>
-                      @if (b.players != null) {
-                        <div class="control-group extra-guests-control">
-                          <span>Больше гостей</span>
-                          <p>В брони: {{ b.players }}. Укажите итоговое количество пришедших гостей.</p>
-                          <label>Всего гостей
-                            <input type="number" [min]="b.players + 1" step="1" [(ngModel)]="extraGuestTotals[b.bookingKey]" [disabled]="extraGuestBusyId() === b.bookingKey" />
-                          </label>
-                          <button class="extra-guests-button" type="button" (click)="authorizeExtraGuests(b)" [disabled]="extraGuestBusyId() === b.bookingKey">
-                            {{ extraGuestBusyId() === b.bookingKey ? "Разрешаем…" : "Разрешить check-in" }}
-                          </button>
-                          @if (extraGuestMessage(b.bookingKey); as message) { <small [class.error-text]="extraGuestError(b.bookingKey)">{{ message }}</small> }
-                        </div>
-                      } @else {
-                        <p class="muted">Для добавления гостей нужно знать их количество в брони.</p>
-                      }
-                    } @else {
-                      <p class="muted">Для check-in нужны данные бронирования.</p>
-                    }
-                    <div class="control-group">
-                      <span>Игровая сессия</span>
-                      @if (b.sessionId) {
-                        <div class="session-state"><span class="pill live">{{ sessionStatusLabel(b.sessionStatus) }}</span></div>
-                        @if (b.sessionStatus === "RUNNING") {
-                          <button class="ghost" (click)="sessionExternal(b, 'PAUSE')">Поставить на паузу</button>
-                        }
-                        @if (b.sessionStatus === "PAUSED") {
-                          <button class="ghost" (click)="sessionExternal(b, 'RESUME')">Продолжить сессию</button>
-                        }
-                        @if (b.sessionStatus !== "FINISHED" && b.sessionStatus !== "CANCELLED") {
-                          <button class="danger" (click)="sessionExternal(b, 'FINISH')">Завершить сессию</button>
-                        }
-                      } @else if (canRecordSession(b)) {
-                        <button class="start-session" (click)="openSessionRecord(b)">Записать игру</button>
-                      } @else {
-                        <p class="muted">Для записи игры нужны данные бронирования.</p>
-                      }
-                    </div>
-                  </section>}@else{<section class="booking-controls"><h4>Источник</h4><p>Бронь получена через {{b.sourceName}}. Управление check-in и игровой сессией для этого API пока не включено.</p></section>}
-                </div>
-              }
+              <button type="button" class="card-chevron" aria-haspopup="dialog"
+                [attr.aria-label]="'Открыть бронь · ' + b.customerName" (click)="openBookingDetails(b.rowKey)">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                  stroke-linejoin="round" aria-hidden="true"><path d="m8 5 5 5-5 5" /></svg>
+              </button>
             </article>
       </ng-template>
       @if (error()) {
@@ -524,30 +390,214 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       }
     </section>
   </main>
-  @if (qrBooking(); as booking) {
-    <div class="qr-backdrop" (click)="closeCheckInQr()">
-      <div class="qr-dialog" role="dialog" aria-modal="true" aria-labelledby="checkin-qr-title" (click)="$event.stopPropagation()">
-        <button class="qr-close" type="button" aria-label="Закрыть" (click)="closeCheckInQr()">×</button>
-        <span class="qr-kicker">Персональный check-in</span>
-        <h3 id="checkin-qr-title">{{ booking.customerName }}</h3>
-        <p>@if (allLocations()) { {{ booking.locationName }} · }{{ booking.date || "Без даты" }} · {{ booking.startsAt || "Без времени" }} · {{ booking.productName }}</p>
-        <div class="qr-image-wrap">
-          @if (qrLoading()) {
-            <span>Создаём QR-код…</span>
-          } @else if (checkInQrDataUrl()) {
-            <img [src]="checkInQrDataUrl()" alt="QR-код защищённой ссылки check-in" />
+  @let bookingToRecord = recordableDetailsBooking();
+  <app-editor-drawer class="booking-details-drawer" [opened]="!!detailsBooking()" [heading]="detailsBooking()?.customerName || 'Бронь'"
+    cancelLabel="Готово" [error]="externalError()" (dismissed)="closeBookingDetails()">
+    @if (detailsBooking(); as booking) {
+      @let start = calendarBookingTime(booking.startsAt);
+      @let end = calendarBookingTime(booking.endsAt);
+      <div class="visit-details">
+        @let activeTab = detailsTab();
+        <div class="visit-tabs" role="tablist" aria-label="Разделы брони"
+          (keydown)="navigateDetailsTabs($event, bookingTab, guestsTab)">
+          <button #bookingTab id="booking-details-tab" type="button" role="tab" aria-controls="booking-details-panel"
+            [attr.aria-selected]="activeTab === 'booking'" [tabIndex]="activeTab === 'booking' ? 0 : -1"
+            (click)="detailsTab.set('booking')">Бронь</button>
+          <button #guestsTab id="booking-guests-tab" type="button" role="tab" aria-controls="booking-guests-panel"
+            [attr.aria-selected]="activeTab === 'guests'" [tabIndex]="activeTab === 'guests' ? 0 : -1"
+            (click)="detailsTab.set('guests')">
+            Гости
+            @if (!isGenericBooking(booking) && (booking.checkedIn != null || booking.checkInTotal != null)) {
+              <span class="pill">{{ booking.checkedIn ?? '—' }}/{{ booking.checkInTotal ?? '—' }}</span>
+            }
+          </button>
+        </div>
+
+        <div class="visit-panel" id="booking-details-panel" role="tabpanel" aria-labelledby="booking-details-tab"
+          tabindex="0" [hidden]="activeTab !== 'booking'">
+          <div class="visit-summary">
+            <div class="visit-heading">
+              <div class="visit-when">
+                <strong>{{ booking.date ? (booking.date | date:'dd.MM.yyyy') : 'Без даты' }}</strong>
+                @if (start) {
+                  <span>{{ start }}@if (end) {–{{ end }}}</span>
+                } @else {
+                  <span>{{ end ? 'До ' + end : 'Без времени' }}</span>
+                }
+              </div>
+              @if (!isGenericBooking(booking)) {
+                <button type="button" class="confirmation" [class.confirmed]="booking.confirmed"
+                  [disabled]="booking.canConfirm === false || confirmingId() === booking.bookingKey"
+                  (click)="toggleExternalConfirmation(booking)">{{ booking.confirmed ? 'Подтверждено' : 'Подтвердить' }}</button>
+              }
+            </div>
+          </div>
+
+          @if (!isGenericBooking(booking)) {
+            <section class="visit-checkin" aria-label="Check-in">
+              <div class="visit-checkin-card">
+                <h3>Check-in гостей</h3>
+
+                @if (detailsCheckInUrl()) {
+                  @let qr = visibleCheckInQr();
+                  <div class="visit-qr">
+                    @if (qr?.dataUrl; as dataUrl) {
+                      <button type="button" class="visit-qr-expand" aria-haspopup="dialog"
+                        aria-label="Открыть QR-код на весь экран" title="На весь экран" (click)="openCheckInPresentation($event)">
+                        <img [src]="dataUrl" alt="QR-код защищённой ссылки check-in" />
+                      </button>
+                    } @else if (qr?.failed) {
+                      <p role="status">QR-код недоступен</p>
+                      <button type="button" class="visit-qr-retry" (click)="retryCheckInQr()">Повторить</button>
+                    } @else {
+                      <p role="status">Создаём QR-код…</p>
+                    }
+                  </div>
+                } @else {
+                  <p class="muted">Для check-in нужны данные бронирования.</p>
+                }
+              </div>
+
+              @if (detailsCheckInUrl() && booking.players != null) {
+                <details class="visit-disclosure">
+                  <summary>Дополнительные гости</summary>
+                  <div class="visit-extra">
+                    <label>Всего гостей
+                      <input type="number" [min]="booking.players + 1" step="1"
+                        [ngModel]="extraGuestTotals[booking.bookingKey] ?? booking.players + 1"
+                        (ngModelChange)="extraGuestTotals[booking.bookingKey] = $event"
+                        [disabled]="extraGuestBusyId() === booking.bookingKey" />
+                    </label>
+                    <button type="button" (click)="authorizeExtraGuests(booking)" [disabled]="extraGuestBusyId() === booking.bookingKey">
+                      {{ extraGuestBusyId() === booking.bookingKey ? 'Разрешаем…' : 'Разрешить check-in' }}
+                    </button>
+                    @if (extraGuestMessage(booking.bookingKey); as message) {
+                      <p [class.visit-warning]="extraGuestError(booking.bookingKey)" role="status">{{ message }}</p>
+                    }
+                  </div>
+                </details>
+              }
+            </section>
+          }
+
+          <section class="visit-information" aria-label="Детали брони">
+            <h3>Детали брони</h3>
+            <dl class="visit-facts">
+              @if (allLocations() && booking.locationName) {
+                <div><dt>Локация</dt><dd>{{ booking.locationName }}</dd></div>
+              }
+              @if (booking.zoneName && booking.zoneName !== '—') {
+                <div><dt>Комната</dt><dd>{{ booking.zoneName }}</dd></div>
+              }
+              @if (booking.productName && booking.productName !== 'Бронь' && booking.productName !== booking.zoneName) {
+                <div><dt>Билет</dt><dd>{{ booking.productName }}</dd></div>
+              }
+              @if (booking.players != null) {
+                <div><dt>Гостей</dt><dd>{{ booking.players }}</dd></div>
+              }
+              <div><dt>Оплата</dt><dd>{{ hasPaymentStatus(booking) ? booking.paymentStatusDisplay : 'Статус неизвестен' }} · {{ amountLabel(booking) }}</dd></div>
+              @if (isGenericBooking(booking) && booking.sourceName) {
+                <div><dt>Источник</dt><dd>{{ booking.sourceName }}</dd></div>
+              }
+            </dl>
+            @if (!isGenericBooking(booking) && booking.canConfirm === false) {
+              <p class="visit-warning">Для подтверждения нужен идентификатор брони.</p>
+            } @else if (booking.incomplete) {
+              <p class="visit-warning">Неполные данные</p>
+            }
+          </section>
+
+          <section class="visit-information" aria-label="Контакты">
+            <h3>Контакты</h3>
+            <div class="visit-contacts">
+              @if (booking.customerPhone) { <a [href]="'tel:' + booking.customerPhone">{{ booking.customerPhone }}</a> }
+              @if (booking.customerEmail) { <a [href]="'mailto:' + booking.customerEmail">{{ booking.customerEmail }}</a> }
+              @if (!booking.customerPhone && !booking.customerEmail) { <p class="muted">Контакты не указаны</p> }
+            </div>
+          </section>
+
+          @if (!isGenericBooking(booking) && booking.sessionId) {
+            <section class="visit-session" aria-label="Игровая сессия">
+              <header><h3>Сессия</h3><span class="pill">{{ sessionStatusLabel(booking.sessionStatus) }}</span></header>
+              <div class="visit-actions">
+                @if (booking.sessionStatus === 'RUNNING') {
+                  <button type="button" (click)="sessionExternal(booking, 'PAUSE')">Поставить на паузу</button>
+                }
+                @if (booking.sessionStatus === 'PAUSED') {
+                  <button type="button" (click)="sessionExternal(booking, 'RESUME')">Продолжить</button>
+                }
+                @if (booking.sessionStatus !== 'FINISHED' && booking.sessionStatus !== 'CANCELLED') {
+                  <button type="button" class="visit-warning" (click)="sessionExternal(booking, 'FINISH')">Завершить сессию</button>
+                }
+              </div>
+            </section>
           }
         </div>
-        <strong class="qr-hint">Наведите камеру телефона — откроется check-in только этой брони</strong>
-        <div class="qr-actions">
-          <button type="button" (click)="copyCheckInLink(booking)">{{ copiedCheckinId() === booking.bookingKey ? "Ссылка скопирована ✓" : "Скопировать ссылку" }}</button>
-          @if (checkInQrDataUrl()) {
-            <a [href]="checkInQrDataUrl()" [download]="checkInQrFilename(booking)">Скачать PNG</a>
+
+        <div class="visit-panel" id="booking-guests-panel" role="tabpanel" aria-labelledby="booking-guests-tab"
+          tabindex="0" [hidden]="activeTab !== 'guests'">
+          <section class="visit-guests" aria-labelledby="booking-checked-in-heading">
+            <h3 id="booking-checked-in-heading">Прошли check-in</h3>
+            @if (booking.checkedInPlayers?.length) {
+              <ul class="players" role="list">
+                @for (player of booking.checkedInPlayers; track player.id) {
+                  <li class="player">
+                    <div class="player-title">
+                      <strong>{{ player.name }}</strong>
+                      @if (player.birthdayDaysAgo != null) { <span class="birthday">{{ birthdayLabel(player.birthdayDaysAgo) }}</span> }
+                    </div>
+                    <span>{{ player.phone || player.email || 'Контакты не указаны' }}</span>
+                    <small>{{ player.age != null ? ageLabel(player.age) : 'Возраст не указан' }} ·
+                      Waiver {{ player.waiverAccepted ? 'принят' : 'не принят' }}</small>
+                  </li>
+                }
+              </ul>
+            } @else if (isGenericBooking(booking) || booking.checkedIn !== 0) {
+              <p class="muted">Анкеты гостей недоступны.</p>
+            } @else {
+              <p class="muted">Пока никто не прошёл check-in.</p>
+            }
+          </section>
+
+          @if (booking.checkInPending) {
+            <p class="muted">Анкеты ожидают отправки · {{ booking.checkInPending }}</p>
+          }
+
+          @if (booking.checkInErrors?.length) {
+            <details class="visit-disclosure visit-warning">
+              <summary>Ошибки отправки · {{ booking.checkInErrors.length }}</summary>
+              <div class="checkin-errors">
+                <strong>За последние 14 дней</strong>
+                @for (failure of booking.checkInErrors; track failure.requestId) {
+                  <div class="checkin-error-row">
+                    <span>{{ checkInErrorLabel(failure) }}</span>
+                    <small>{{ failure.createdAt | date:'dd.MM, HH:mm' }} · ID {{ failure.requestId }}</small>
+                  </div>
+                }
+              </div>
+            </details>
           }
         </div>
       </div>
+    }
+    <button drawerActions drawerPrimary type="button" aria-haspopup="dialog" [hidden]="!bookingToRecord"
+      (click)="bookingToRecord && openSessionRecord(bookingToRecord)">Записать игру</button>
+  </app-editor-drawer>
+  <dialog #checkInPresentation class="checkin-presentation" lang="de" aria-labelledby="checkin-presentation-title"
+    (cancel)="$event.preventDefault(); closeCheckInPresentation()"
+    (document:fullscreenchange)="checkInFullscreenChanged()">
+    <button type="button" class="checkin-presentation-close" (click)="closeCheckInPresentation()">Schließen</button>
+    <div class="checkin-presentation-content">
+      <h2 id="checkin-presentation-title" tabindex="-1" autofocus>Check-in für Gäste</h2>
+      @let presentationQr = visibleCheckInQr();
+      @if (presentationQr?.dataUrl; as dataUrl) {
+        <img [src]="dataUrl" alt="QR-Code zum Check-in" />
+        <p>Scannen Sie den QR-Code mit Ihrer Handykamera.</p>
+      } @else {
+        <p role="status">{{ presentationQr?.failed ? 'QR-Code nicht verfügbar.' : 'QR-Code wird geladen …' }}</p>
+      }
     </div>
-  }
+  </dialog>
   <app-editor-drawer [opened]="!!recordBooking()" heading="Записать игру" [busy]="recordSaving()"
     [error]="recordError()" (dismissed)="closeSessionRecord()">
     @if (recordBooking(); as booking) {
@@ -846,10 +896,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       .schedule.external article {
         grid-template-columns: 80px 1fr auto auto;
       }
-      .schedule article.open {
-        border-color: #b9c5ee;
-        box-shadow: 0 8px 28px rgba(52, 72, 165, 0.08);
-      }
       .schedule.external .booking-card {
         cursor: pointer;
         transition: border-color .18s, box-shadow .18s, background .18s;
@@ -896,10 +942,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       }
       .confirmation { padding: 8px 11px; background: #fff1f0; border: 1px solid #f3c4c0; box-shadow: none; color: #b42318; font-size: 10px; white-space: nowrap; }
       .confirmation.confirmed { background: #e8f8ef; border-color: #a6dfbf; color: #087443; }
-      .pill.checkin {
-        background: #eef4ff;
-        color: #3448a5;
-      }
       .date .payment-pill {
         display: inline-flex;
         width: fit-content;
@@ -923,23 +965,18 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         box-shadow: 0 0 0 2px #ffd4262b, 0 3px 9px #d99b0030;
         color: #5b3a00;
       }
-      .card-chevron {
+      .schedule.external .card-chevron {
         display: grid;
+        grid-column: 4;
+        grid-row: 1;
         place-items: center;
-        width: 34px;
-        height: 34px;
-        border-radius: 50%;
-        background: #f0f2f6;
-        color: #667085;
-        font-size: 20px;
-        line-height: 1;
-        transition: transform .18s, background .18s;
+        justify-self: end;
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        border-radius: 10px;
       }
-      article.open .card-chevron {
-        background: #e9ecff;
-        color: var(--primary);
-        transform: rotate(180deg);
-      }
+      .card-chevron svg { width: 18px; height: 18px; }
       .start-icon {
         display: grid;
         place-items: center;
@@ -951,290 +988,237 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       .game-select {
         min-width: 180px;
       }
-      .checkin-link-button {
-        background: #fff0e9;
-        color: #c43f08;
-        box-shadow: none;
-        white-space: nowrap;
-      }
-      .checkin-qr-button {
-        background: #18243d;
-        color: #fff;
-        box-shadow: none;
-        white-space: nowrap;
-      }
-      .extra-guests-control { background: #fff9ed; border-color: #f1d3a6; }
-      .extra-guests-control p { margin: 0; color: #795619; font-size: 11px; line-height: 1.4; }
-      .extra-guests-control label { display: grid; gap: 5px; color: #795619; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; }
-      .extra-guests-control input { width: 100%; min-height: 38px; box-sizing: border-box; border: 1px solid #e3bd80; border-radius: 8px; background: #fff; padding: 8px 10px; color: #344054; font-size: 14px; font-weight: 700; }
-      .extra-guests-button { background: #b54708; color: #fff; box-shadow: none; }
-      .extra-guests-control small { color: #087443; font-size: 10px; line-height: 1.4; }
-      .extra-guests-control small.error-text { color: #b42318; }
-      .qr-backdrop {
-        position: fixed;
-        z-index: 1000;
-        inset: 0;
+      .visit-details, .visit-panel:not([hidden]) {
         display: grid;
-        place-items: center;
-        padding: 24px;
-        background: rgba(10, 16, 28, 0.72);
-        backdrop-filter: blur(8px);
+        gap: 14px;
       }
-      .qr-dialog {
-        position: relative;
-        width: min(440px, 100%);
-        max-height: calc(100vh - 32px);
-        overflow: auto;
-        padding: 30px;
-        border-radius: 22px;
-        background: #fff;
-        box-shadow: 0 28px 90px rgba(10, 20, 40, 0.35);
+      .visit-tabs {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px;
+        padding: 4px;
+        border: 1px solid var(--qc-line);
+        border-radius: 12px;
+        background: var(--qc-inset);
+      }
+      .visit-tabs button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-height: 44px;
+        padding: 6px 8px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--qc-muted);
+        font-size: 13px;
+        font-weight: 750;
+        transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+      }
+      .visit-tabs button:hover { background: var(--qc-hover); color: var(--qc-ink); }
+      .visit-tabs button[aria-selected="true"] {
+        border-color: var(--qc-selected-line);
+        background: var(--qc-selected);
+        color: var(--qc-ink);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .visit-tabs button { transition: none; }
+      }
+      .visit-checkin, .visit-information, .visit-session, .visit-guests { display: grid; gap: 8px; }
+      .visit-details p { margin: 0; font-size: 13px; }
+      .visit-heading, .visit-when, .visit-contacts,
+      .visit-session header, .visit-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 10px;
+      }
+      .visit-heading { justify-content: space-between; }
+      .visit-when { flex: 1 1 128px; font-variant-numeric: tabular-nums; }
+      .visit-heading .confirmation { min-height: 40px; font-size: 12px; }
+      .visit-heading .confirmation.confirmed {
+        --qc-control: var(--booking-success-bg);
+        --qc-ink: var(--booking-success-ink);
+        --qc-selected: var(--booking-success-bg);
+        --qc-selected-line: var(--booking-success-line);
+      }
+      .visit-facts {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 12px;
+        margin: 0;
+        font-size: 13px;
+      }
+      .visit-facts dt { color: var(--qc-muted); font-size: 12px; }
+      .visit-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+      .visit-contacts { gap: 4px 14px; }
+      .visit-contacts a {
+        max-width: 100%;
+        padding: 3px 0;
+        overflow-wrap: anywhere;
+        text-underline-offset: 3px;
+      }
+      .visit-information, .visit-session {
+        padding-top: 12px;
+        border-top: 1px solid var(--qc-line);
+      }
+      .visit-details h3 { margin: 0; font-size: 15px; }
+      .visit-tabs .pill, .visit-session header .pill { padding: 3px 8px; }
+      .visit-checkin-card {
+        display: grid;
+        gap: 10px;
+        padding: 12px;
+        border: 1px solid var(--qc-line);
+        border-radius: 12px;
+        background: var(--qc-inset);
+      }
+      .visit-actions { gap: 7px; }
+      .visit-actions button, .visit-qr-retry, .visit-extra button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        padding: 7px 10px;
+        border: 1px solid var(--qc-line);
+        border-radius: 9px;
+        background: var(--qc-control);
+        color: var(--qc-ink);
+        font-size: 12px;
+        font-weight: 750;
+        text-align: center;
+        text-decoration: none;
+      }
+      .visit-qr-retry:hover { background: var(--qc-hover); }
+      .visit-details .visit-warning { color: var(--booking-warning-ink); }
+      .visit-actions button.visit-warning { --qc-ink: var(--booking-warning-ink); }
+      .visit-qr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-content: center;
+        justify-items: center;
+        justify-self: center;
+        gap: 5px;
+        width: min(100%, 208px);
+        aspect-ratio: 1;
+        border: 1px solid var(--qc-line);
+        border-radius: 8px;
+        background: var(--qc-surface);
+        color: var(--qc-muted);
+        overflow: hidden;
         text-align: center;
       }
-      .qr-close {
-        position: absolute;
-        top: 12px;
-        right: 12px;
-        width: 36px;
-        height: 36px;
-        padding: 0;
-        border-radius: 50%;
-        background: #eef1f6;
-        color: #344054;
-        box-shadow: none;
-        font-size: 22px;
-      }
-      .qr-kicker {
-        color: #df4d12;
-        font-size: 10px;
-        font-weight: 900;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-      }
-      .qr-dialog h3 {
-        margin: 7px 34px 4px;
-        color: #101828;
-        font-size: 25px;
-      }
-      .qr-dialog > p {
-        margin: 0 0 20px;
-        color: #667085;
-        font-size: 12px;
-      }
-      .qr-image-wrap {
-        display: grid;
-        place-items: center;
-        width: min(310px, 100%);
-        aspect-ratio: 1;
-        margin: 0 auto;
-        padding: 14px;
-        border: 1px solid #e3e7ef;
-        border-radius: 18px;
-        background: #fff;
-      }
-      .qr-image-wrap img {
+      .visit-qr img {
         display: block;
         width: 100%;
         height: auto;
+        image-rendering: pixelated;
       }
-      .qr-image-wrap span {
-        color: #667085;
-        font-size: 12px;
-      }
-      .qr-hint {
+      .visit-qr .visit-qr-expand,
+      .visit-qr .visit-qr-expand:hover:not(:disabled) {
         display: block;
-        max-width: 320px;
-        margin: 16px auto 20px;
-        color: #475467;
-        font-size: 12px;
-        line-height: 1.5;
-      }
-      .qr-actions {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 10px;
-      }
-      .qr-actions button,
-      .qr-actions a {
-        display: grid;
-        place-items: center;
-        min-height: 42px;
-        padding: 10px 12px;
-        border: 0;
-        border-radius: 9px;
-        background: #465eea;
-        color: #fff;
-        box-shadow: none;
-        font-size: 11px;
-        font-weight: 800;
-        text-decoration: none;
-      }
-      .qr-actions a {
-        background: #fff0e9;
-        color: #c43f08;
-      }
-      .booking-details {
-        grid-column: 1/-1;
-        display: grid;
-        grid-template-columns: minmax(210px, 0.75fr) minmax(300px, 1.15fr) minmax(220px, 0.75fr);
-        gap: 24px;
-        padding-top: 18px;
-        border-top: 1px solid var(--line);
-      }
-      .booking-details > section {
-        min-width: 0;
-        width: auto;
-        max-width: none;
-        margin: 0;
-        padding: 0;
-      }
-      .booking-details h4 {
-        margin: 0 0 12px;
-      }
-      .booking-details h4 .pill {
-        margin-left: 8px;
-      }
-      .booking-details dl {
-        display: grid;
-        gap: 9px;
-        margin: 0;
-      }
-      .booking-details dl div {
-        display: grid;
-        grid-template-columns: 85px 1fr;
-        gap: 10px;
-      }
-      .booking-details dt {
-        color: var(--muted);
-      }
-      .booking-details dd {
-        margin: 0;
-        overflow-wrap: anywhere;
-      }
-      .booking-controls {
-        padding-left: 24px !important;
-        border-left: 1px solid var(--line);
-      }
-      .control-group {
-        display: grid;
-        gap: 8px;
-        margin-top: 10px;
-        padding: 13px;
-        border: 1px solid #e7eaf0;
-        border-radius: 11px;
-        background: #f8f9fb;
-      }
-      .control-group > span {
-        margin-bottom: 2px;
-        color: #667085;
-        font-size: 9px;
-        font-weight: 800;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-      }
-      .control-group button,
-      .control-link,
-      .control-group select {
         width: 100%;
-        min-height: 38px;
-      }
-      .control-link {
-        display: grid;
-        place-items: center;
-        border: 1px solid #d9deea;
-        border-radius: 8px;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
         background: #fff;
-        color: #344054;
-        font-size: 11px;
-        font-weight: 700;
-        text-decoration: none;
-      }
-      .start-session {
-        background: #465eea;
-        color: #fff;
         box-shadow: none;
+        cursor: zoom-in;
       }
-      :host-context(.dark-theme) .booking-controls { border-left-color: #293548; }
-      :host-context(.dark-theme) .booking-controls h4 { color: #edf2fa; }
-      :host-context(.dark-theme) .control-group { border-color: #293548; background: linear-gradient(145deg,#151f2e,#101824); box-shadow: inset 0 1px #ffffff08,0 12px 28px #00000020; }
-      :host-context(.dark-theme) .control-group > span { color: #95a4bc; }
-      :host-context(.dark-theme) .control-group p { color: #9aa6b8; }
-      :host-context(.dark-theme) .checkin-qr-button { background: #202c42; border: 1px solid #3a4b68; color: #eef3fb; }
-      :host-context(.dark-theme) .checkin-link-button { background: #2b211b; border: 1px solid #69412e; color: #f5b783; }
-      :host-context(.dark-theme) .control-link { border-color: #344156; background: #111927; color: #cbd5e1; }
-      :host-context(.dark-theme) .extra-guests-control { border-color: #4e4030; background: linear-gradient(145deg,#211c18,#151b25); }
-      :host-context(.dark-theme) .extra-guests-control p,:host-context(.dark-theme) .extra-guests-control label { color: #c6a982; }
-      :host-context(.dark-theme) .extra-guests-control input { border-color: #4a566a; background: #0d1521; color: #edf2fa; }
-      :host-context(.dark-theme) .extra-guests-button { background: #b74d0b; border: 1px solid #dd6a1b; color: #fff; box-shadow: 0 7px 18px #7c310833; }
-      :host-context(.dark-theme) .start-session { background: linear-gradient(135deg,#6975f5,#4e5de3); border: 1px solid #8590ff; box-shadow: 0 8px 20px #4f5de34a; }
-      .session-state {
-        display: flex;
-      }
-      .players {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px;
-      }
-      .player {
-        padding: 11px 12px;
-        border-radius: 10px;
-        background: #f7f8fb;
-      }
-      .player-title {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .player strong,
-      .player span,
-      .player small {
-        display: block;
-      }
-      .player span,
-      .player small {
-        margin-top: 3px;
-        color: var(--muted);
-        overflow-wrap: anywhere;
-      }
-      .player-title .birthday {
+      .visit-qr .visit-qr-expand:focus-visible { outline-offset: -4px; }
+      .checkin-presentation {
+        --qc-control: #fff;
+        --qc-hover: #f0f0ed;
+        --qc-ink: #252523;
+        --qc-line: #deded9;
+        color-scheme: light;
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100dvh;
+        max-width: none;
+        max-height: none;
         margin: 0;
-        padding: 4px 7px;
-        border-radius: 999px;
-        background: #fff1c7;
-        color: #8a5b00;
-        font-size: 9px;
-        font-weight: 800;
-        white-space: nowrap;
+        padding: max(60px, calc(env(safe-area-inset-top) + 52px)) max(16px, env(safe-area-inset-right))
+          max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+        overflow: auto;
+        overscroll-behavior: contain;
+        border: 0;
+        background: #f7f7f5;
+        color: var(--qc-ink);
       }
-      :host-context(.dark-theme) .player {
-        border: 1px solid #303030;
-        background: linear-gradient(145deg,#1a1a1a,#141414);
-        box-shadow: inset 0 1px #ffffff08;
+      .checkin-presentation[open] { display: grid; align-items: safe center; justify-items: center; }
+      .checkin-presentation-close {
+        position: absolute;
+        top: max(12px, env(safe-area-inset-top));
+        right: max(16px, env(safe-area-inset-right));
+        min-height: 44px;
+        padding: 6px 14px;
+        border: 1px solid var(--qc-line);
+        border-radius: 9px;
+        background: var(--qc-control);
+        color: var(--qc-ink);
+        font: inherit;
+        cursor: pointer;
       }
-      :host-context(.dark-theme) .player strong { color: #f1f1ee; }
-      :host-context(.dark-theme) .player > span { color: #c2c2bd; }
-      :host-context(.dark-theme) .player > small { color: #92928e; }
-      :host-context(.dark-theme) .player-title .birthday {
-        border: 1px solid #675020;
-        background: #302714;
-        color: #efc574;
+      .checkin-presentation-content {
+        display: grid;
+        justify-items: center;
+        gap: clamp(12px, 2.6dvh, 24px);
+        width: min(100%, 560px);
+        text-align: center;
       }
-      .checkin-errors {
+      .checkin-presentation-content h2 { margin: 0; font-size: clamp(23px, 4vw, 36px); }
+      .checkin-presentation-content h2:focus { outline: none; }
+      .checkin-presentation-content p { margin: 0; font-size: clamp(15px, 2vw, 18px); }
+      .checkin-presentation-content img {
+        display: block;
+        width: min(100%, 52dvh, 440px);
+        height: auto;
+        border-radius: 14px;
+        image-rendering: pixelated;
+      }
+      .visit-disclosure {
+        min-width: 0;
+        border: 1px solid var(--qc-line);
+        border-radius: 9px;
+        background: var(--qc-inset);
+      }
+      .visit-disclosure summary {
+        padding: 8px 11px;
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 750;
+      }
+      .visit-extra {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px 9px;
+        align-items: end;
+        padding: 0 11px 11px;
+      }
+      .visit-extra label { flex: 1 1 100px; }
+      .visit-extra p { flex: 1 0 100%; }
+      .players, .checkin-errors {
         display: grid;
         gap: 7px;
-        grid-column: 1/-1;
-        margin-top: 10px;
-        padding: 12px;
-        border: 1px solid #f0b59f;
-        border-radius: 10px;
-        background: #fff7f3;
       }
-      .checkin-errors > strong { color: #9b3416; font-size: 11px; }
-      .checkin-error-row { padding-top: 7px; border-top: 1px solid #f3d7cd; }
-      .checkin-error-row span,.checkin-error-row small { display: block; }
-      .checkin-error-row span { color: #6e2b16; font-size: 11px; font-weight: 700; }
-      .checkin-error-row small { margin-top: 3px; color: #8b6d63; overflow-wrap: anywhere; }
+      .players { margin: 0; padding: 0; list-style: none; }
+      .checkin-errors { padding: 0 11px 11px; }
+      .player {
+        display: grid;
+        gap: 2px;
+        padding: 8px 10px;
+        border: 1px solid var(--qc-line);
+        border-radius: 8px;
+        color: var(--qc-ink);
+        overflow-wrap: anywhere;
+      }
+      .player-title { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; }
+      .player > span, .player small, .checkin-error-row small { color: var(--qc-muted); }
+      .player-title .birthday { color: var(--booking-warning-ink); font-size: 11px; }
+      .checkin-error-row { padding-top: 6px; border-top: 1px solid var(--qc-line); }
+      .checkin-error-row small { display: block; overflow-wrap: anywhere; }
       .session-actions {
         display: flex;
         align-items: center;
@@ -1295,7 +1279,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           grid-template-columns: 64px 1fr;
         }
         .schedule.external article {
-          grid-template-columns: 64px minmax(0, 1fr) auto 34px;
+          grid-template-columns: 64px minmax(0, 1fr) auto 40px;
         }
         .schedule > article > button,
         .schedule > article > .pill,
@@ -1303,18 +1287,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           grid-column: 2;
           justify-self: start;
           flex-wrap: wrap;
-        }
-        .booking-details {
-          grid-column: 1/-1;
-          grid-template-columns: 1fr;
-        }
-        .booking-controls {
-          padding: 18px 0 0 !important;
-          border-top: 1px solid var(--line);
-          border-left: 0;
-        }
-        .players {
-          grid-template-columns: 1fr;
         }
       }
       @media (max-width: 760px) {
@@ -1345,12 +1317,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           border: 1px solid var(--qc-line);
           border-radius: 14px;
           background: var(--qc-surface);
-        }
-        .qr-dialog {
-          padding: 26px 18px 20px;
-        }
-        .qr-actions {
-          grid-template-columns: 1fr;
         }
         .calendar-head {
           display: grid;
@@ -1431,16 +1397,15 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           padding: 15px 13px;
         }
         .schedule.external article {
-          grid-template-columns: 66px minmax(0, 1fr) 34px;
+          grid-template-columns: 66px minmax(0, 1fr) 44px;
         }
         .schedule.external .confirmation { grid-column: 2; justify-self: start; }
-        .schedule.external .card-chevron { grid-column: 3; grid-row: 1; }
+        .schedule.external .card-chevron { grid-column: 3; width: 44px; height: 44px; }
         .schedule.external .booking-card { align-items: start; }
         .schedule.external .booking-main { padding-top: 1px; }
         .schedule.external .card-chevron { align-self: start; }
         .booking-main span,
-        .booking-main small,
-        .booking-details dd {
+        .booking-main small {
           overflow-wrap: anywhere;
         }
         .schedule > article > button,
@@ -1448,20 +1413,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         .session-actions {
           width: 100%;
           justify-content: center;
-        }
-        .booking-details {
-          grid-column: 1/-1;
-          gap: 18px;
-          padding-top: 18px;
-        }
-        .booking-details > section {
-          min-width: 0;
-        }
-        .booking-controls button,
-        .booking-controls .control-link,
-      .booking-controls select {
-          width: 100%;
-          min-height: 44px;
         }
       }
 .record-context{margin:0 0 16px;color:var(--nav-muted)}.record-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.record-form label{display:grid;gap:6px;font-weight:700}.record-form .player-count{grid-column:1/-1;width:180px}.record-duration{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-radius:11px;background:#f5f7fa}.payment-fields{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px;border:1px solid #e4e7ec;border-radius:12px;background:#fafbff}.payment-fields label{font-size:12px}.payment-total{display:flex;align-items:end;justify-content:space-between;padding:9px 11px;border-radius:9px;background:#eef2ff;color:#3448a5}.payment-total span{font-size:11px;font-weight:700}.payment-total b{font-size:18px}.magnet-title{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;margin-top:5px}.magnet-title h4,.magnet-title p{margin:0}.magnet-title p{margin-top:3px;color:#667085;font-size:11px}.magnet-title>b{padding:7px 10px;border-radius:9px;background:#fff1f2;color:#b42318}.magnet-title>b.complete{background:#ecfdf3;color:#067647}.magnet-list{grid-column:1/-1;display:grid;gap:7px}.magnet-list>label{display:grid;grid-template-columns:1fr 90px;align-items:center;padding:11px 13px;border:1px solid #e4e7ec;border-radius:11px}.magnet-list>label.recommended{border-color:#a7c8ff;background:#f5f8ff}.magnet-list span b,.magnet-list span small{display:block}.magnet-list span small{margin-top:3px;color:#667085;font-weight:400}@media(max-width:650px){.record-form{grid-template-columns:1fr;padding:18px}.record-form>*{grid-column:1/-1}.record-form .player-count{width:100%}.payment-fields{grid-template-columns:1fr}}
@@ -1488,6 +1439,8 @@ export class BookingsComponent {
   private http = inject(HttpClient);
   private scope = inject(LocationScopeService);
   private readonly bookingContent = viewChild<ElementRef<HTMLElement>>("bookingContent");
+  private readonly checkInPresentation = viewChild<ElementRef<HTMLDialogElement>>("checkInPresentation");
+  private checkInEnteredFullscreen = false;
   private bookingsRequest?: Subscription;
   private calendarRequest?: Subscription;
   private externalRequest?: Subscription;
@@ -1533,11 +1486,28 @@ export class BookingsComponent {
   externalLoading = signal(false);
   externalError = signal("");
   externalLoadErrors = signal<string[]>([]);
-  expandedExternalId = signal<string | null>(null);
-  copiedCheckinId = signal<string | null>(null);
-  qrBooking = signal<ExternalBooking | null>(null);
-  checkInQrDataUrl = signal("");
-  qrLoading = signal(false);
+  readonly detailsBookingId = signal<string | null>(null);
+  readonly detailsTab = signal<"booking" | "guests">("booking");
+  readonly detailsBooking = computed(() => {
+    const id = this.detailsBookingId();
+    if (!id) return null;
+    const bookings = this.showCalendar() ? this.undatedCalendarBookings() : this.externalBookings();
+    return bookings.find(booking => booking.rowKey === id) ?? null;
+  });
+  readonly detailsCheckInUrl = computed(() => {
+    const booking = this.detailsBooking();
+    return booking?.checkInPath && !this.isGenericBooking(booking) ? this.checkInUrl(booking) : "";
+  });
+  private readonly qrAttempt = signal(0);
+  private readonly checkInQr = signal<{ url: string; dataUrl?: string; failed?: boolean } | null>(null);
+  readonly visibleCheckInQr = computed(() => {
+    const qr = this.checkInQr();
+    return qr?.url === this.detailsCheckInUrl() ? qr : null;
+  });
+  readonly recordableDetailsBooking = computed(() => {
+    const booking = this.detailsBooking();
+    return booking && !booking.sessionId && this.canRecordSession(booking) ? booking : null;
+  });
   extraGuestTotals: Record<string, number | null> = {};
   extraGuestAuthorizations = signal<Record<string, string>>({});
   extraGuestMessages = signal<Record<string, { text: string; error: boolean }>>({});
@@ -1568,6 +1538,34 @@ export class BookingsComponent {
   calendarErrors = signal<string[]>([]);
   weekDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
   constructor() {
+    effect(onCleanup => {
+      if (!this.detailsBookingId()) return;
+      const booking = untracked(this.detailsBooking);
+      if (!booking?.clubId || !booking.checkInPath || !booking.date) return;
+      onCleanup(this.watchBookingCheckIn(booking, booking.clubId));
+    });
+    effect(onCleanup => {
+      const url = this.detailsCheckInUrl();
+      const attempt = this.qrAttempt();
+      if (!url) {
+        this.checkInQr.set(null);
+        return;
+      }
+
+      let active = true;
+      onCleanup(() => { active = false; });
+      this.checkInQr.set({ url });
+      const isCurrent = () => active && this.detailsCheckInUrl() === url && this.qrAttempt() === attempt;
+      void QRCode.toDataURL(url, {
+        width: 720,
+        margin: 4,
+        errorCorrectionLevel: "M",
+        color: { dark: "#101828", light: "#ffffff" },
+      }).then(
+        dataUrl => { if (isCurrent()) this.checkInQr.set({ url, dataUrl }); },
+        () => { if (isCurrent()) this.checkInQr.set({ url, failed: true }); },
+      );
+    });
     effect(() => {
       if (!this.scope.ready()) return;
       const locationId = this.scope.locationId();
@@ -1578,14 +1576,14 @@ export class BookingsComponent {
       const feeds = this.bookingFeeds();
       untracked(() => {
         this.externalError.set("");
-        this.expandedExternalId.set(null);
-        this.closeCheckInQr();
+        this.closeBookingDetails();
         this.resetSessionRecord();
         this.loadExternal(feeds);
         this.loadCalendar(feeds);
       });
     });
     inject(DestroyRef).onDestroy(() => {
+      this.closeCheckInPresentation();
       this.bookingsRequest?.unsubscribe();
       this.calendarRequest?.unsubscribe();
       this.externalRequest?.unsubscribe();
@@ -1760,7 +1758,7 @@ export class BookingsComponent {
   }
   loadExternal(feeds = this.bookingFeeds()) {
     this.externalRequest?.unsubscribe();
-    this.expandedExternalId.set(null);
+    this.closeBookingDetails();
     this.externalBookings.set([]);
     this.externalLoadErrors.set([]);
     if (!this.externalDate || !feeds.length) {
@@ -1829,65 +1827,98 @@ export class BookingsComponent {
     return !this.isGenericBooking(booking) && booking.canImport !== false &&
       Boolean(booking.date && booking.startsAt) && booking.players != null && booking.amountCents != null;
   }
-  toggleExternal(id: string) {
-    this.expandedExternalId.update((current) => (current === id ? null : id));
+  openBookingDetails(id: string) {
+    this.externalError.set("");
+    this.detailsTab.set("booking");
+    this.detailsBookingId.set(id);
   }
 
-  toggleExternalFromCard(event: Event, id: string) {
+  navigateDetailsTabs(event: KeyboardEvent, bookingTab: HTMLButtonElement, guestsTab: HTMLButtonElement) {
+    const key = event.key;
+    if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+    event.preventDefault();
+    const next = key === "Home" || (key !== "End" && this.detailsTab() === "guests") ? "booking" : "guests";
+    this.detailsTab.set(next);
+    (next === "booking" ? bookingTab : guestsTab).focus();
+  }
+
+  openDetailsFromCard(event: MouseEvent, id: string) {
     const target = event.target as HTMLElement;
     const currentTarget = event.currentTarget as HTMLElement;
     if (target !== currentTarget && target.closest("button,a,input,select,textarea,label")) return;
-    if (event instanceof KeyboardEvent) event.preventDefault();
-    this.toggleExternal(id);
+    currentTarget.querySelector<HTMLButtonElement>(".card-chevron")?.focus({ preventScroll: true });
+    this.openBookingDetails(id);
   }
-  async copyCheckInLink(booking: ExternalBooking) {
-    if (!booking.checkInPath) return;
-    const link = this.checkInUrl(booking);
-    try {
-      await navigator.clipboard.writeText(link);
-      this.copiedCheckinId.set(booking.bookingKey);
-      window.setTimeout(() => {
-        if (this.copiedCheckinId() === booking.bookingKey) this.copiedCheckinId.set(null);
-      }, 2500);
-    } catch {
-      this.externalError.set("Не удалось скопировать ссылку. Откройте её кнопкой ↗.");
-    }
+  closeBookingDetails() {
+    this.closeCheckInPresentation();
+    this.detailsBookingId.set(null);
   }
-  async openCheckInQr(booking: ExternalBooking) {
-    if (!booking.checkInPath) return;
-    this.qrBooking.set(booking);
-    this.checkInQrDataUrl.set("");
-    this.qrLoading.set(true);
-    const link = this.checkInUrl(booking);
-    try {
-      const dataUrl = await QRCode.toDataURL(link, {
-        width: 720,
-        margin: 2,
-        errorCorrectionLevel: "H",
-        color: { dark: "#101828", light: "#ffffff" },
-      });
-      if (this.qrBooking()?.bookingKey === booking.bookingKey) this.checkInQrDataUrl.set(dataUrl);
-    } catch {
-      this.externalError.set("Не удалось создать QR-код.");
-      this.closeCheckInQr();
-    } finally {
-      if (this.qrBooking()?.bookingKey === booking.bookingKey) this.qrLoading.set(false);
-    }
+  openCheckInPresentation(event: MouseEvent) {
+    const dialog = this.checkInPresentation()?.nativeElement;
+    if (!dialog || dialog.open || !this.visibleCheckInQr()?.dataUrl) return;
+    (event.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
+    dialog.showModal();
+    if (!document.fullscreenEnabled || document.fullscreenElement) return;
+    void document.documentElement.requestFullscreen().then(() => {
+      if (document.fullscreenElement !== document.documentElement) return;
+      if (dialog.isConnected && dialog.open) this.checkInEnteredFullscreen = true;
+      else return document.exitFullscreen();
+    }).catch(() => {});
   }
-  closeCheckInQr() {
-    this.qrBooking.set(null);
-    this.checkInQrDataUrl.set("");
-    this.qrLoading.set(false);
+  closeCheckInPresentation() {
+    this.checkInPresentation()?.nativeElement.close();
+    if (!this.checkInEnteredFullscreen) return;
+    this.checkInEnteredFullscreen = false;
+    if (document.fullscreenElement === document.documentElement) void document.exitFullscreen().catch(() => {});
   }
-  checkInQrFilename(booking: ExternalBooking) {
-    const customer = booking.customerName.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, "-").replace(/^-|-$/g, "");
-    return `check-in-${booking.date}-${booking.startsAt.replace(":", "-")}-${customer || "guest"}.png`;
+  checkInFullscreenChanged() {
+    if (this.checkInEnteredFullscreen && !document.fullscreenElement) this.closeCheckInPresentation();
   }
-  checkInUrl(booking: ExternalBooking) {
+  retryCheckInQr() {
+    this.qrAttempt.update(attempt => attempt + 1);
+  }
+  private checkInUrl(booking: ExternalBooking) {
     const url = new URL(booking.checkInPath, location.origin);
     const authorization = this.extraGuestAuthorizations()[booking.bookingKey];
     if (authorization) url.searchParams.set("extraAuthorization", authorization);
     return url.toString();
+  }
+  private watchBookingCheckIn(booking: ExternalBooking, clubId: string) {
+    const changes = new Subject<void>();
+    const socket = io("/booking-check-in", {
+      transports: ["websocket"],
+      autoConnect: false,
+      auth: done => done({ token: sessionStorage.getItem("access_token"), clubId, bookingId: booking.id }),
+    });
+    socket.on("connect", () => changes.next());
+    socket.on("check-in:changed", () => changes.next());
+
+    const refresh = merge(changes, timer(0, 30_000), fromEvent(document, "visibilitychange")).pipe(
+      filter(() => !document.hidden),
+      auditTime(180),
+      switchMap(() => this.http.get<{ data: ExternalBookingPayload[] }>("/api/time-to-grow/bookings", {
+        params: { clubId, date: booking.date, bookingId: booking.id },
+      }).pipe(catchError(() => EMPTY))),
+    ).subscribe(({ data }) => {
+      if (this.detailsBookingId() !== booking.rowKey) return;
+      if (!socket.active) socket.connect();
+      const latest = data.find(candidate => candidate.id === booking.id);
+      if (!latest) return;
+      this.externalBookings.update(bookings => bookings.map(current => current.rowKey === booking.rowKey ? {
+        ...current,
+        checkedIn: latest.checkedIn,
+        checkInTotal: latest.checkInTotal,
+        checkInPending: latest.checkInPending,
+        checkedInPlayers: latest.checkedInPlayers,
+        checkInErrors: latest.checkInErrors,
+      } : current));
+    });
+    socket.connect();
+
+    return () => {
+      refresh.unsubscribe();
+      socket.disconnect();
+    };
   }
   extraGuestMessage(bookingId: string) { return this.extraGuestMessages()[bookingId]?.text || ""; }
   extraGuestError(bookingId: string) { return this.extraGuestMessages()[bookingId]?.error || false; }
@@ -1904,7 +1935,7 @@ export class BookingsComponent {
       next: ({ extraAuthorization, maxGuests: approvedTotal }) => {
         this.extraGuestTotals[booking.bookingKey] = approvedTotal;
         this.extraGuestAuthorizations.update(authorizations => ({ ...authorizations, [booking.bookingKey]: extraAuthorization }));
-        this.extraGuestMessages.update(messages => ({ ...messages, [booking.bookingKey]: { text: `Разрешено до ${approvedTotal} гостей. QR-код и ссылка обновлены.`, error: false } }));
+        this.extraGuestMessages.update(messages => ({ ...messages, [booking.bookingKey]: { text: `Разрешено до ${approvedTotal} гостей. QR-код обновлён.`, error: false } }));
         this.extraGuestBusyId.set(null);
       },
       error: ({ error }) => {
