@@ -15,7 +15,7 @@ export async function lunaChoice(question,book,previous){
   try{
     const response=await fetch("https://api.openai.com/v1/responses",{method:"POST",
       headers:{authorization:"Bearer "+key,"content-type":"application/json"},signal:AbortSignal.timeout(12000),
-      body:JSON.stringify({model:"gpt-5.6-luna",store:false,instructions,input,reasoning:{effort:"low"},max_output_tokens:512,
+      body:JSON.stringify({model:"gpt-6-luna",store:false,instructions,input,reasoning:{effort:"low"},max_output_tokens:512,
         text:{format:{type:"json_schema",name:"krampus_hint",strict:true,schema:{type:"object",additionalProperties:false,
           properties:{puzzle:{type:"string",enum:["",...book.cards.map(c=>c.id)]},guideStep:{type:"integer"}},required:["puzzle","guideStep"]}}}})});
     if(!response.ok)throw Error(String(response.status));

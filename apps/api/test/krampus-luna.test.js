@@ -11,7 +11,7 @@ test("Luna receives scoped game context and may select only an existing guide st
   const mock=t.mock.method(globalThis,"fetch",async(url,options)=>{
     assert.equal(url,"https://api.openai.com/v1/responses");
     const data=JSON.parse(options.body),input=JSON.parse(data.input);
-    assert.equal(data.model,"gpt-5.6-luna");assert.equal(data.store,false);
+    assert.equal(data.model,"gpt-6-luna");assert.equal(data.store,false);
     assert.deepEqual(input.dialogue,book.dialogue);assert.deepEqual(input.cards,book.cards);assert.deepEqual(input.sensors,book.evidence);
     return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify(chosen)}]}]});
   });
