@@ -1,4 +1,5 @@
 import {Component,Input,OnInit,OnDestroy,ChangeDetectorRef,inject} from "@angular/core";
+import {JsonPipe} from "@angular/common";
 import {FormsModule} from "@angular/forms";
 import {HttpClient} from "@angular/common/http";
 import {firstValueFrom} from "rxjs";
@@ -10,13 +11,14 @@ type Observation={clues:string[];hintLevel?:number;contextOnly?:boolean;next?:Re
 type GuideStep={done:Record<string,string>;ask:Record<string,string>;hint:Record<string,string>};
 type Card={tileHints?:Record<string,string>[];spoilers?:string;guideEnd?:Record<string,string>;guide?:GuideStep[];observations?:Observation[];scene?:string;placementHint?:Record<string,string>;sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={conversation_enabled?:boolean;writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
+type LunaTrace={session:string;question:string;dialogue:{role:string;text:string}[];status?:"sent"|"cached"|"failed";model?:string;instructions?:string;input?:unknown;result?:unknown};
 type Question={corrected?:string;evidence?:string;phase?:string;key:string;text:string;kind:string;ms:number};
 type State={actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
 type Draft={id:string;answer:string;level:number;expires:string;status:string;accepted_at?:string;started_at?:string;finished_at?:string};
 const actionNames:Record<string,string>={pulledRope:"Натяжение верёвки",activatedMask:"Срабатывание маски",triggeredTooth:"Геркон у зуба медведя",reachedTileThreshold:"Порог пятнашек"};
 const labels:Record<string,string>={draft:"Готова к подтверждению",queued:"Передаём агенту",accepted:"Агент принял команду",started:"Начато воспроизведение",finished:"Воспроизведение завершено",error:"Ошибка доставки или проигрывателя",unknown:"Нет подтверждения от проигрывателя",expired:"Команда устарела",rejected:"Отклонено"};
 
-@Component({selector:"app-krampus-radio",standalone:true,imports:[FormsModule],template:`
+@Component({selector:"app-krampus-radio",standalone:true,imports:[FormsModule,JsonPipe],template:`
 @if(book && (book.enabled||admin)){
 <article><header><h3>Рация Крампуса</h3>@if(admin){<button (click)="toggleSettings()">Настройки</button>}</header>
 @if(settings){<fieldset><legend>База игры</legend><label><input type="checkbox" [(ngModel)]="book.enabled"> Включить для локации</label>
@@ -92,6 +94,14 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <button [disabled]="busy||(!editing && draft?.status!=='draft')" (click)="edit()">{{editing?'Озвучить версию':'Редактировать'}}</button>
 <button [disabled]="busy||(!editing && draft?.status!=='draft')" (click)="reject()">Отклонить</button></div>}
 @if(draft){<p aria-live="polite">{{statusLabel()}}</p>@if(draft.accepted_at){<small>Агент принял · {{time(draft.accepted_at)}}</small>}@if(draft.started_at){<small>Начало · {{time(draft.started_at)}}</small>}@if(draft.finished_at){<small>Конец · {{time(draft.finished_at)}}</small>}}}
+@if(trace;as t){<details class="radio-tools"><summary>Что получила Luna</summary>
+<small>Сессия · {{t.session}}</small><p>{{t.status==='sent'?'Запрос отправлен в '+t.model:t.status==='cached'?'Использован ответ Luna на тот же запрос':t.status==='failed'?'Запрос к Luna не удался':'QuestControl обработал вопрос локально. Запрос к Luna не отправлялся.'}}</p>
+<strong>Вопрос</strong><p>{{t.question}}</p>
+<strong>История этой сессии</strong>
+@for(turn of t.dialogue;track $index){<p>{{turn.role==='player'?'Команда':'Крампус'}} · {{turn.text}}</p>}@empty{<p>История пуста.</p>}
+@if(t.input){<details><summary>Полный контекст и инструкции</summary><pre>{{t.instructions}}</pre><pre>{{t.input | json}}</pre></details>}
+@if(t.result){<small>Выбор модели</small><pre>{{t.result | json}}</pre>}
+</details>}
 <details class="radio-tools"><summary>Подключение рации</summary><button class="primary" [disabled]="busy||!session" (click)="connectRadio()">{{receiver?'Показать QR рации':'Подключить рацию'}}</button>
 @if(qr){<div class="pair">@if(book.microphone==='phone'){<img [src]="qr" alt="QR для телефона">}<div><a [href]="link" target="_blank" rel="noopener">Открыть рацию</a><p>{{phase==='recording'?'Идёт запись вопроса…':phase==='processing'?'Запись закончена. Распознаём…':'Отсканируйте один раз за игру. Удерживайте кнопку на телефоне, чтобы говорить.'}}</p></div></div>}
 </details>
@@ -103,13 +113,14 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 </details>
 }</article>}
 @if(error){<p role="alert" class="alert">{{error}}</p>}`,
-styles:[`.radio-tools{border-top:1px solid var(--line);margin-top:10px}.radio-tools summary{padding:10px 0;cursor:pointer}article{margin:16px 0;padding:18px;background:white;border:1px solid #d8deea;border-radius:12px;color:#273248}header,.actions,.pair{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}h3{margin:0}label,small{display:block;margin:10px 0}textarea,select{width:100%;padding:9px;border:1px solid #cfd6e2;border-radius:8px}button{padding:9px;border:0;border-radius:7px;cursor:pointer}.primary{background:#4058df;color:white}.send{background:#137344;color:white}button:disabled{opacity:.5}p,small{font-size:13px}.alert{background:#fff0ef;padding:10px;color:#962e20}.pair img{width:138px}.pair div{flex:1}audio{max-width:100%}fieldset{margin:12px 0;border:1px solid #d8deea}`]})
+styles:[`pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto}.radio-tools{border-top:1px solid var(--line);margin-top:10px}.radio-tools summary{padding:10px 0;cursor:pointer}article{margin:16px 0;padding:18px;background:white;border:1px solid #d8deea;border-radius:12px;color:#273248}header,.actions,.pair{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}h3{margin:0}label,small{display:block;margin:10px 0}textarea,select{width:100%;padding:9px;border:1px solid #cfd6e2;border-radius:8px}button{padding:9px;border:0;border-radius:7px;cursor:pointer}.primary{background:#4058df;color:white}.send{background:#137344;color:white}button:disabled{opacity:.5}p,small{font-size:13px}.alert{background:#fff0ef;padding:10px;color:#962e20}.pair img{width:138px}.pair div{flex:1}audio{max-width:100%}fieldset{margin:12px 0;border:1px solid #d8deea}`]})
 export class RadioComponent implements OnInit,OnDestroy{
   @Input({required:true}) room="";@Input() session="";
   private http=inject(HttpClient);private cd=inject(ChangeDetectorRef);
   private timer?:ReturnType<typeof setTimeout>;private closed=false;private pollSession="";private generation=0;
   book:Book|null=null;state:State|null=null;draft:Draft|null=null;admin=false;settings=false;busy=false;editing=false;
   newCard:Card|null=null;catalog:Card[]=[];hints:{id:string;name:string}[]=[];sensorKey="";sensorValue="";keywordText="";phase="";
+  trace:LunaTrace|null=null;
   clarifying=false;topicName="";sensorReason="";private tableReading?:string|null;
   receiver?:Socket;radioStatus="";private receiverSession="";private speaker?:AudioContext;private nextAudio=0;
   readonly actionNames=actionNames;
@@ -132,7 +143,7 @@ export class RadioComponent implements OnInit,OnDestroy{
     void this.poll();
   }
   private async run(fn:()=>Promise<void>){if(this.busy)return;this.busy=true;this.error="";try{await fn();}catch(e:any){this.error=e.error?.error||e.message||"Нет соединения";}finally{this.busy=false;this.cd.markForCheck();}}
-  private clear(){this.generation++;this.clarifying=false;this.topicName="";this.sensorReason="";this.tableReading=undefined;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
+  private clear(){this.trace=null;this.generation++;this.clarifying=false;this.topicName="";this.sensorReason="";this.tableReading=undefined;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
   private async discard(){const old=this.draft;this.clear();if(old?.status==="draft")await this.post("/"+old.id+"/reject",{});}
   private async poll(){
     if(this.closed)return;
@@ -240,9 +251,9 @@ export class RadioComponent implements OnInit,OnDestroy{
     const previousReading=this.tableReading;
     await this.discard();const version=this.generation;const sid=this.session;
     const input={session:sid,epoch:this.state?.epoch,puzzle:this.state?.puzzle,question:this.question,topicOverride:this.topicOverride||undefined,questionKey:this.state?.question?.key,level,answer,tableReading:answer!==undefined?previousReading:undefined};
-    const proposed=await this.post<{answer:string;level:number;clarifying:boolean;topicId:string|null;reason?:string;tableReading?:string|null}>("/proposal",input);
+    const proposed=await this.post<{debug:LunaTrace;answer:string;level:number;clarifying:boolean;topicId:string|null;reason?:string;tableReading?:string|null}>("/proposal",input);
     if(this.closed||this.generation!==version||this.session!==sid)return;
-    this.sensorReason=proposed.reason||"";this.tableReading=proposed.tableReading;this.clarifying=proposed.clarifying;this.topicName=input.questionKey?(this.book?.cards.find(c=>c.id===proposed.topicId)?.name||""):"";
+    this.trace=proposed.debug;this.sensorReason=proposed.reason||"";this.tableReading=proposed.tableReading;this.clarifying=proposed.clarifying;this.topicName=input.questionKey?(this.book?.cards.find(c=>c.id===proposed.topicId)?.name||""):"";
     this.answer=proposed.answer;this.cd.markForCheck();
     const d=await this.post<Draft>("/draft",{...input,tableReading:proposed.tableReading,level:proposed.level,answer:proposed.answer});
     if(this.closed||this.generation!==version||this.session!==sid)return;

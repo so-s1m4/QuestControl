@@ -222,6 +222,19 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const questionKey=crypto.randomUUID();
   await pg.query("UPDATE krampus_radio_state SET question=$1 WHERE session_id=$2",[JSON.stringify({key:questionKey}),session]);
   const turn={session,epoch:1,questionKey};
+  await t.test("a generic opening in a fresh session cannot inherit the table from sensors",async()=>{
+    const saved=(await pg.query("SELECT automatic,puzzle FROM krampus_radio_state WHERE session_id=$1",[session])).rows[0];
+    await pg.query("UPDATE krampus_radio_state SET automatic=true,puzzle='ritual-table' WHERE session_id=$1",[session]);
+    tableValues={game:1,table0:1,table1:0,table2:1,table3:1,table4:1};
+    try{
+      const hint=await call(base+"/proposal",{...turn,question:"Hallo, wie brauchen wir einen Tipp?"});
+      assert.equal(hint.topicId,null);assert.match(hint.answer,/С какой загадкой/);
+      assert.equal(hint.debug.session,session);assert.equal(hint.debug.input,undefined);
+    }finally{
+      tableValues={};
+      await pg.query("UPDATE krampus_radio_state SET automatic=$2,puzzle=$3 WHERE session_id=$1",[session,saved.automatic,saved.puzzle]);
+    }
+  });
   await t.test("operator dialogue remembers only played instructions and branches on the reported step",async()=>{
     const card=(await pg.query("SELECT cards FROM krampus_radio_book")).rows[0].cards.find(c=>c.id==="knife");
     const steps=card.guide;

@@ -13,11 +13,12 @@ test("Luna receives scoped game context and may select only an existing guide st
     const data=JSON.parse(options.body),input=JSON.parse(data.input);
     assert.equal(data.model,"gpt-6-luna");assert.equal(data.store,false);
     assert.deepEqual(input.dialogue,book.dialogue);assert.deepEqual(input.cards,book.cards);assert.deepEqual(input.sensors,book.evidence);
+    assert.deepEqual(book.lunaTrace.input,input);assert.equal(book.lunaTrace.instructions,data.instructions);
     return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify(chosen)}]}]});
   });
   assert.deepEqual(await lunaChoice("Was jetzt?",book),{id:"tiles",step:0});
   assert.deepEqual(await lunaChoice("Was jetzt?",book),{id:"tiles",step:0});
-  assert.equal(mock.mock.callCount(),1);
+  assert.equal(mock.mock.callCount(),1);assert.equal(book.lunaTrace.status,"cached");assert.deepEqual(book.lunaTrace.result,chosen);
   chosen={puzzle:"invented",guideStep:777};
   assert.equal(await lunaChoice("Different question",book),null);
   delete process.env.KRAMPUS_OPENAI_API_KEY;

@@ -149,6 +149,11 @@ function passedGate(text){
 }
 const starQuestion={de:"Meint ihr den Stern am Tisch oder die Sterne über euch?",en:"Do you mean the star on the table or the stars overhead?",ru:"Вы про звезду на столе или про звёзды над головой?"};
 async function resolveTopic(text,book,previous){
+  const request=tokens(text).join(" ").replace(/^(?:(?:hallo|hey|hello|hi|привет|здравствуйте|bitte|please|пожалуйста) )+/u,"").replace(/ (?:bitte|please|пожалуйста)$/u,"");
+  const generic=/^(?:(?:wie )?(?:wir brauchen|brauchen wir|ich brauche|wir hätten gern|können wir|mir brauchen|mia brauchn) (?:einen |an |a )?(?:tipp|hinweis|hilfe)(?: bekommen)?|(?:we need|i need|can we get|could we have) (?:a )?(?:hint|clue)|(?:нам нужна|мне нужна|можно|дайте)(?: нам)? подсказк[ау]|подсказка|ein tipp|a hint)$/u.test(request);
+  if(generic&&!previous?.puzzle&&!book.topicOverride&&!(book.automatic===false&&book.puzzle)){
+    return {prompt:{de:"Bei welchem Rätsel braucht ihr einen Tipp? Beschreibt kurz, was ihr vor euch seht.",ru:"С какой загадкой помочь? Опишите, что вы видите перед собой.",en:"Which puzzle do you need a hint for? Tell me what you see in front of you."},reason:"Команда попросила подсказку без описания загадки."};
+  }
   const luna=await lunaChoice(text,book,previous);
   if(luna){
     const card=book.cards.find(c=>c.id===luna.id);
@@ -630,7 +635,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
         card=c.cards.find(x=>x.id===c.puzzle);
         reason=c.automatic?"Использован текущий этап игры.":"Использован этап, выбранный оператором.";
       }
-      if(!card&&!prompt&&!questionTopic(v.question,c.cards).length&&c.puzzle==="ritual-table")card=c.cards.find(x=>x.id===c.puzzle);
+
       if(!card){
         if(req.body.tableReading!=null)fail("Тема вопроса изменилась. Подготовьте подсказку заново.");
         return {c,card:null,answer:v.answer||prompt?.[c.language]||clarification[c.language],level:0,reason};
@@ -724,7 +729,8 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
   }
   route("post","/proposal","devices:command",async(req,res,r)=>{
     const {answer,level,c,card,reason,reading,fixed}=await proposal(req,r);
-    const topic={topicId:card?.id??null,clarifying:!card,reason,tableReading:reading};
+    const debug={session:c.id,question:req.body.question,dialogue:c.dialogue??[],...c.lunaTrace};
+    const topic={debug,topicId:card?.id??null,clarifying:!card,reason,tableReading:reading};
     if(!card||fixed)return res.json({answer,level,...topic});
     const key=audioKey(answer,c.language,c.voice,null);
     const prepared=card.recordings?.[c.language]?.[level] || await access(phraseFile(key)).then(()=>true,()=>false)
