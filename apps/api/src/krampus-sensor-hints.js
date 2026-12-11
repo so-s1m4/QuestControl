@@ -28,7 +28,11 @@ export function hintReading(card,sample,withTable){
   const table=withTable?tableReadingKey(tableReading(sample)):null;
   const lidConflict=["ritual-table","lid"].includes(card?.id)&&
     sensorValue(sample,"tableTop")===1&&sensorValue(sample,"tableBottom")===1;
-  return JSON.stringify({v:2,card:card?.id??null,withTable,table,rule,mode,lidConflict});
+  const tileProgress=card?.id==="tiles"&&card.tileHints?[
+    !!sample?.actions?.includes("pulledRope"),!!sample?.actions?.includes("activatedMask"),
+    sample?.success===true&&sample.result?.stale===false&&sample.result?.ok!==false&&sample.result?.values?.table4===0
+  ]:undefined;
+  return JSON.stringify({tileProgress,v:2,card:card?.id??null,withTable,table,rule,mode,lidConflict});
 }
 
 const meanings={

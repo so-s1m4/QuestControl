@@ -1,3 +1,4 @@
+import {tileHint} from "./krampus-tile-progress.js";
 import {continuedHint,conversationalReply,dialogueState,gridStep,liveDialogue} from "./krampus-conversation.js";
 import {guideReply,interpretGuide,legacyGuide} from "./krampus-guide.js";
 import voiceProfile from "./krampus-voice.json" with {type:"json"};
@@ -17,7 +18,7 @@ const levels=z.array(phrase).length(3);
 const translated=z.object({ru:phrase,de:phrase,en:phrase.optional()});
 const cards=z.array(z.object({
   id:z.string().regex(/^[a-z0-9_-]{1,60}$/),name:phrase,signs:phrase,facts:phrase,difficulty:phrase,
-  guideEnd:translated.optional(),guide:z.array(z.object({done:translated,ask:translated,hint:translated})).min(1).max(16).optional(),
+  tileHints:z.array(translated).length(6).optional(),guideEnd:translated.optional(),guide:z.array(z.object({done:translated,ask:translated,hint:translated})).min(1).max(16).optional(),
   scene:z.string().max(2500).optional(),spoilers:z.string().max(1200).optional(),placementHint:translated.optional(),
   sensorHints:z.array(z.object({when:z.array(z.tuple([z.string().max(40),z.union([z.number(),z.string().max(20)])])).min(1).max(10),reason:phrase,levels:z.object({ru:levels,de:levels,en:levels.optional()})})).max(32).optional(),
   sensor:z.object({key:z.string().regex(/^[A-Za-z0-9_]{1,60}$/),value:z.union([z.number(),z.boolean(),z.string().max(80)])}).optional(),
@@ -529,7 +530,9 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const guided=!tentative&&!gridObservationLevel(card,text)&&(!report||Number.isInteger(intent?.done))&&useGuide?guideReply(card,priorGuide,intent??(firstStep?{intent:"start"}:null),language,text):null;
       if(guided)answer=guided.answer;
       if(grid)answer=grid.answer;
-      const memory=guided?.memory??legacyGuide(card,priorGuide,text,answer,language);
+      const tileAnswer=card?.id==="tiles"&&!report?tileHint(book,text,language,null,level):null;
+      if(tileAnswer)answer=tileAnswer;
+      const memory=(!tileAnswer&&guided?.memory)||legacyGuide(card,priorGuide,text,answer,language);
       // Audio comes only from the server-selected hint. The demo has no room command.
       const audio=await generatedClip(answer,language,book.voice).then(bytes=>"data:audio/mpeg;base64,"+bytes.toString("base64")).catch(()=>null);
       const hint=card&&answer!==clarification[language];
@@ -671,6 +674,10 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       reason=[reason,"Команда описала, что уже сделала или заметила."].filter(Boolean).join(" ");
       fixedAnswer=report.next[c.language]??clarification[c.language];
       observation=card.observations.indexOf(report);
+    }
+    if(card.id==="tiles"&&!rule&&!fixedAnswer){
+      const step=tileHint(c,v.question,c.language,sample,v.level??0);
+      if(step)return {c,card,answer:v.answer||step,reason:reason||"Подсказка учитывает, какие шаги подтверждены в этой игре.",level:v.level??0,reading,observation,fixed:true};
     }
     const grid=c.conversation_enabled&&v.questionKey&&!rule&&!fixedAnswer&&(gridStep(card,v.question,previous,c.language,v.level)??continuedHint(card,v.question,previous,c.language,v.level));
     if(grid)return {c,card,answer:v.answer||grid.answer,level:grid.level,reason:grid.reason,reading,observation,fixed:true};

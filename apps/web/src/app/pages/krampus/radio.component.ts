@@ -8,7 +8,7 @@ import QRCode from "qrcode";
 type SensorHint={reason:string;when:[string,string|number][];levels:Record<string,string[]>};
 type Observation={clues:string[];hintLevel?:number;contextOnly?:boolean;next?:Record<string,string>;follow?:Record<string,string>;ask?:Record<string,string>;replies?:string[]};
 type GuideStep={done:Record<string,string>;ask:Record<string,string>;hint:Record<string,string>};
-type Card={spoilers?:string;guideEnd?:Record<string,string>;guide?:GuideStep[];observations?:Observation[];scene?:string;placementHint?:Record<string,string>;sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
+type Card={tileHints?:Record<string,string>[];spoilers?:string;guideEnd?:Record<string,string>;guide?:GuideStep[];observations?:Observation[];scene?:string;placementHint?:Record<string,string>;sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={conversation_enabled?:boolean;writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
 type Question={corrected?:string;evidence?:string;phase?:string;key:string;text:string;kind:string;ms:number};
 type State={actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
@@ -37,6 +37,8 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <label>Что видит команда и как меняется загадка <textarea rows="5" maxlength="2500" [(ngModel)]="newCard.scene"></textarea></label>
 @if(newCard.placementHint;as placement){@for(lang of ['de','ru','en'];track lang){<label>Когда место на столе свободно · {{lang}} <input [(ngModel)]="placement[lang]"></label>}}
 <label>Что пока остаётся секретом <textarea maxlength="1200" [(ngModel)]="newCard.spoilers"></textarea></label>
+@if(newCard.tileHints;as hints){<details><summary>Что уже известно о пятнашках</summary>
+@for(step of hints;track $index;let n=$index){<fieldset><legend>{{["Только нашли поле","Потянули за верёвку","Нашли крест","Активировали маску","Услышали слова","Нашли страницу"][n]}}</legend>@for(lang of ["de","ru","en"];track lang){<label>{{lang}} <textarea [(ngModel)]="step[lang]"></textarea></label>}</fieldset>}</details>}
 <label>Слова вопроса через запятую <input [(ngModel)]="keywordText"></label>
 <details><summary>Шаги подсказки</summary>
 @for(step of newCard.guide;track $index;let n=$index){<fieldset><legend>Шаг {{n+1}}</legend>

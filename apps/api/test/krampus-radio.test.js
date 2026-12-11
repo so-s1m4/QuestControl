@@ -40,6 +40,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/077-krampus-conversation.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/078-krampus-grid-arrow.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/079-krampus-marked-tiles.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/080-krampus-tile-prerequisite.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru',conversation_enabled=true");
   const app=express();app.set("trust proxy","loopback");app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -354,7 +355,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     ]){
       const hint=await ask(text);
       assert.equal(hint.topicId,"tiles",text);
-      assert.doesNotMatch(hint.answer,/freie.*Plätze/i);
+      assert.doesNotMatch(hint.answer,/freie.*Plätze/i);assert.match(hint.answer,/Bären/);
     }
     assert.equal((await ask("Welche Plätze sind auf dem Tisch noch frei?")).topicId,"ritual-table");
     tableValues={};
@@ -461,7 +462,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   for(const [question,values,expected] of [
     ["Диски стихий",{plate1Home:1,plate2Home:1,plate3Home:1,plate4Home:1},/звёздное небо/],
     ["Как решить пятнашки?",{puzzle15:428},/сундук/],
-    ["Как решить пятнашки?",{puzzle15:429},/порядок этих знаков/],
+    ["Как решить пятнашки?",{puzzle15:429},/порядок этих знаков|подставку медведя|маск/],
     ["Что делать со ступой?",{mortar:1},/название/],
     ["Где зуб медведя?",{bearItem:1},/ножке стола/],
     ["Что с верёвкой?",{rope:1},/подставк/],
