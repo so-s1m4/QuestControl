@@ -1,0 +1,265 @@
+<main>
+  <section class="rooms-page" aria-label="Комнаты">
+    <header class="rooms-heading">
+      <h2>Комнаты</h2>
+      <button type="button" class="room-button add-room" aria-label="Добавить комнату"
+        aria-haspopup="dialog" [disabled]="!locations().length" (click)="openCreate()">
+        <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'plus'}" />
+        <span>Добавить комнату</span>
+      </button>
+    </header>
+
+    @if (error()) { <p class="error" role="alert">{{error()}}</p> }
+
+    @if (loading() || !scope.ready()) {
+      <p class="rooms-empty" role="status">Загружаем комнаты…</p>
+    } @else {
+      <div class="rooms-workspace">
+        <div class="room-groups">
+          @for (location of visibleLocations(); track location.id) {
+            <section class="room-group" [attr.aria-label]="location.name">
+              @if (!scope.locationId()) { <h3>{{location.name}}</h3> }
+              <ul class="room-list">
+                @for (room of roomsForLocation(location.id); track room.id) {
+                  @let state = roomState(room);
+                  <li>
+                    <button type="button" class="room-row" (click)="selectRoom(room)"
+                      [attr.aria-current]="selectedRoom()?.id === room.id && (!isMobile() || mobileRoomOpen()) ? 'true' : null"
+                      [attr.aria-haspopup]="isMobile() ? 'dialog' : null">
+                      <span class="room-icon"><ng-container *ngTemplateOutlet="glyph; context: {$implicit: roomIcon(room)}" /></span>
+                      <span class="room-row-title"><strong>{{room.name}}</strong><small>{{gameCountLabel(roomGames(room.id).length)}}</small></span>
+                      <ng-container *ngTemplateOutlet="connectionStatus; context: {$implicit: state}" />
+                      <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'right'}" />
+                    </button>
+                  </li>
+                } @empty {
+                  <li class="rooms-empty">В этой локации пока нет комнат</li>
+                }
+              </ul>
+            </section>
+          } @empty {
+            @if (!error()) { <p class="rooms-empty">Локаций пока нет</p> }
+          }
+        </div>
+
+        @if (!isMobile() && selectedRoom(); as room) {
+          <section class="room-details" aria-labelledby="selected-room-title">
+            <ng-container *ngTemplateOutlet="roomDetails; context: {$implicit: room}" />
+          </section>
+        }
+      </div>
+    }
+  </section>
+</main>
+
+@if (isMobile()) {
+  <dialog #roomSheet class="room-sheet" aria-labelledby="selected-room-title" (cancel)="cancelRoomSheet($event)"
+    (click)="dismissOnOutside($event, roomSheet)">
+    @if (mobileRoomOpen() && selectedRoom(); as room) {
+      <div class="room-sheet-content">
+        <div class="sheet-grab" aria-hidden="true"></div>
+        <ng-container *ngTemplateOutlet="roomDetails; context: {$implicit: room, mobile: true}" />
+      </div>
+    }
+  </dialog>
+}
+
+<ng-template #roomDetails let-room let-mobile="mobile">
+  @let vr = isPoeltenVr(room);
+  @let krampus = isKrampus(room);
+  @let catalog = roomGames(room.id);
+  @let equipment = roomDevices(room.id);
+  @let state = roomState(room);
+  <header class="room-detail-head">
+    <div class="detail-title">
+      <span class="room-icon"><ng-container *ngTemplateOutlet="glyph; context: {$implicit: roomIcon(room)}" /></span>
+      <div class="detail-name">
+        <div class="detail-name-line">
+          <h3 id="selected-room-title" [attr.tabindex]="mobile ? -1 : null" [attr.autofocus]="mobile ? '' : null">{{room.name}}</h3>
+          @if (!mobile) {
+            <ng-container *ngTemplateOutlet="connectionStatus; context: {$implicit: state}" />
+          }
+        </div>
+        <p>{{room.kind === 'VR' ? 'До' : 'Реальная · до'}} {{room.capacity}} игроков</p>
+      </div>
+    </div>
+    @if (mobile) {
+      <div class="detail-controls">
+        @if (!vr && !krampus) {
+          <ng-container *ngTemplateOutlet="roomActions; context: {$implicit: room, vr, krampus}" />
+        }
+        <button type="button" class="room-button room-icon-button" aria-label="Закрыть комнату" (click)="mobileRoomOpen.set(false)">
+          <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'close'}" />
+        </button>
+      </div>
+    } @else {
+      <ng-container *ngTemplateOutlet="roomActions; context: {$implicit: room, vr, krampus}" />
+    }
+  </header>
+  @if (mobile && (vr || krampus)) {
+    <ng-container *ngTemplateOutlet="roomActions; context: {$implicit: room, vr, krampus}" />
+  }
+
+  <div class="room-tabs" role="group" aria-label="Детали комнаты">
+    <button type="button" [attr.aria-pressed]="activeTab() === 'devices'" (click)="activeTab.set('devices')">
+      Устройства <span>{{equipment.length + (vr ? 1 : 0)}}</span>
+    </button>
+    <button type="button" [attr.aria-pressed]="activeTab() === 'games'" (click)="activeTab.set('games')">
+      Игры <span>{{catalog.length}}</span>
+    </button>
+  </div>
+
+  <div class="room-detail-body">
+    @if (mobile && error()) { <p class="error" role="alert">{{error()}}</p> }
+    @if (activeTab() === 'devices') {
+      @if (devicesUnavailable()) { <p class="rooms-empty">Не удалось загрузить список устройств</p> }
+      @if (equipment.length || vr) {
+        <ul class="room-device-list">
+          @if (vr) {
+            <li class="room-device">
+              <span class="device-icon"><ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'host'}" /></span>
+              <span class="device-name"><strong>VRP Agent</strong><small>ARVI · защищённый туннель</small></span>
+              <ng-container *ngTemplateOutlet="connectionStatus; context: {$implicit: vrConnection()}" />
+            </li>
+          }
+          @for (device of equipment; track device.id) {
+            <li class="room-device" [title]="device.type + (device.agent_id ? ' · ' + device.agent_id : '')">
+              <span class="device-icon"><ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'host'}" /></span>
+              <span class="device-name">
+                <strong>{{device.name}}</strong>
+                <small>{{device.last_seen ? 'Последний сигнал в ' + (device.last_seen | date:'HH:mm') : 'Сигналов пока нет'}}</small>
+              </span>
+              <ng-container *ngTemplateOutlet="connectionStatus; context: {$implicit: device.status === 'ONLINE' ? 'online' : 'offline'}" />
+            </li>
+          }
+        </ul>
+      } @else if (!devicesUnavailable()) {
+        <p class="rooms-empty">Устройства не привязаны</p>
+      }
+    } @else {
+      <div class="catalog-tools">
+        <label class="game-search">
+          <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'search'}" />
+          <input type="search" aria-label="Поиск игры" placeholder="Поиск игры"
+            [ngModel]="gameQuery()" (ngModelChange)="gameQuery.set($event)">
+        </label>
+        @if (isOwner()) {
+          <button type="button" class="room-button add-game" aria-haspopup="dialog" aria-label="Добавить игру" (click)="openGameEditor(room)">
+            <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'plus'}" /><span>Добавить игру</span>
+          </button>
+        }
+      </div>
+      @if (filteredGames().length) {
+        <ul class="room-game-list">
+          @for (game of filteredGames(); track game.id) {
+            <li class="room-game">
+              <span>{{game.name}}</span>
+              @if (isOwner()) {
+                <button type="button" class="room-button room-icon-button game-menu-trigger" [attr.popovertarget]="'room-game-'+game.id"
+                  [attr.aria-label]="'Действия игры ' + game.name">
+                  <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'more'}" />
+                </button>
+                <div popover class="room-menu" [id]="'room-game-'+game.id" #gameMenu>
+                  <button type="button" (click)="gameMenu.hidePopover(); openGameEditor(room, game)">Изменить</button>
+                  <button type="button" class="room-destructive" (click)="gameMenu.hidePopover(); removeGame(game)">Удалить игру</button>
+                </div>
+              }
+            </li>
+          }
+        </ul>
+      } @else {
+        <p class="rooms-empty">{{gameQuery().trim() ? 'Игры не найдены' : 'В этой комнате пока нет игр'}}</p>
+      }
+    }
+  </div>
+</ng-template>
+
+<ng-template #roomActions let-room let-vr="vr" let-krampus="krampus">
+  <div class="room-panel-actions">
+    @if (vr) {
+      <button type="button" class="room-button" [disabled]="launching() || !vrStatus()?.ready" (click)="launchVr()">
+        <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'external'}" />
+        {{launching() ? 'Открываем…' : 'VR-панель'}}
+      </button>
+      <a class="room-button" routerLink="/vr-sankt-poelten/logs">
+        <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'log'}" />Журнал
+      </a>
+    }
+    @if (krampus) {
+      <a class="room-button krampus-panel" routerLink="/krampus">
+        <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'external'}" />Открыть панель Krampus
+      </a>
+    }
+    <button type="button" class="room-button room-icon-button" [attr.popovertarget]="'room-actions-'+room.id" aria-label="Действия комнаты" title="Действия комнаты">
+      <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'more'}" />
+    </button>
+    <div popover class="room-menu" [id]="'room-actions-'+room.id" #roomMenu>
+      <button type="button" (click)="roomMenu.hidePopover(); edit(room)">Изменить</button>
+      @if (isOwner()) {
+        <button type="button" class="room-destructive" (click)="roomMenu.hidePopover(); remove(room)">Удалить комнату</button>
+      }
+    </div>
+  </div>
+</ng-template>
+
+<ng-template #connectionStatus let-state>
+  <span class="room-status" [attr.data-state]="state">{{statusLabels[state]}}</span>
+</ng-template>
+
+<ng-template #glyph let-name>
+  <svg class="room-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    @switch (name) {
+      @case ('door') { <path d="M6 21V4h12v17M3 21h18m-7-8h.01" /> }
+      @case ('box') { <path d="M21 8v8l-9 5-9-5V8l9-5 9 5Zm-18 0 9 5 9-5m-9 5v8" /> }
+      @case ('vr') { <rect x="3" y="7" width="18" height="10" rx="4" /><path d="M3 12H1m20 0h2m-11 0h.01M7 12h.01m10 0h.01" /> }
+      @case ('right') { <path d="m9 6 6 6-6 6" /> }
+      @case ('plus') { <path d="M12 5v14M5 12h14" /> }
+      @case ('close') { <path d="m6 6 12 12M18 6 6 18" /> }
+      @case ('more') { <path d="M5 12h.01m6.99 0h.01m6.99 0h.01" stroke-width="3.2" /> }
+      @case ('external') { <path d="M13 5h6v6m0-6-9 9m8-1v6H5V6h6" /> }
+      @case ('log') { <rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8 8h8m-8 4h8m-8 4h5" /> }
+      @case ('host') { <rect x="4" y="5" width="16" height="14" rx="3" /><path d="M8 10h.01M8 14h.01m4-4h5m-5 4h5" /> }
+      @case ('search') { <circle cx="10.5" cy="10.5" r="5.5" /><path d="m15 15 4 4" /> }
+    }
+  </svg>
+</ng-template>
+
+  <app-editor-drawer [opened]="editorOpen()" [busy]="saving()" [error]="editorError()"
+    [heading]="editingId() ? 'Изменить комнату' : 'Добавить комнату'" (dismissed)="editorOpen.set(false)">
+    <form id="room-editor-form" class="drawer-form" #roomForm="ngForm" (ngSubmit)="roomForm.valid && save()">
+        <label>Название
+          <input name="name" [(ngModel)]="draft.name" required minlength="2" maxlength="120" />
+        </label>
+        <label>Локация
+          <select name="location" [(ngModel)]="draft.locationId" required>
+            @for (location of locations(); track location.id) {
+              <option [value]="location.id">{{ location.name }}</option>
+            }
+          </select>
+        </label>
+        <div class="drawer-field-row">
+          <label>Тип
+            <select name="kind" [(ngModel)]="draft.kind">
+              <option value="REAL">Реальная</option>
+              <option value="VR">VR</option>
+            </select>
+          </label>
+          <label>Вместимость
+            <input name="capacity" type="number" min="1" max="100" step="1" [(ngModel)]="draft.capacity" required />
+          </label>
+        </div>
+    </form>
+    <button drawerActions drawerPrimary form="room-editor-form" type="submit" [disabled]="saving() || roomForm.invalid">
+      {{ saving() ? "Сохраняем…" : editingId() ? "Сохранить" : "Создать комнату" }}
+    </button>
+  </app-editor-drawer>
+  <app-editor-drawer [opened]="!!gameRoom()" [heading]="gameToEdit() ? 'Изменить игру' : 'Добавить игру'"
+    [busy]="savingGame()" [error]="gameError()" (dismissed)="gameRoom.set(null)">
+    <form id="room-game-form" class="drawer-form" #gameForm="ngForm" (ngSubmit)="gameForm.valid && saveGame()">
+      <label>Название<input name="gameName" [(ngModel)]="gameName" required /></label>
+    </form>
+    <button drawerActions drawerPrimary type="submit" form="room-game-form" [disabled]="savingGame() || !gameName.trim()">
+      {{ savingGame() ? "Сохраняем…" : gameToEdit() ? "Сохранить" : "Добавить игру" }}
+    </button>
+  </app-editor-drawer>
