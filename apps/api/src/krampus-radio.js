@@ -181,6 +181,15 @@ function suggestStartingPoint(book,turns,passed){
 }
 
 export async function resolveTopic(text,book,previous){
+  const lastPuzzle=previous?.puzzle??book.dialogue?.findLast(t=>t.role==="krampus")?.puzzle;
+  const asksNext=/^(?:ну |и |а |und |and )?(?:что дальше|что теперь|что нам делать дальше|как дальше|was jetzt|was nun|wie geht(?: es| s)? weiter|was mach(?:en wir| ma) jetzt|what(?: s| is)? next|what do we do next)$/u.test(tokens(text).join(" "));
+  if(asksNext&&!book.topicOverride&&book.automatic!==false&&(!lastPuzzle||["ankh","crystal","tiles"].includes(lastPuzzle))){
+    const events=book.evidence?.events??[];
+    if(events.some(e=>e.action==="activatedMask")&&!events.some(e=>e.action==="reachedTileThreshold")){
+      const tiles=book.cards.find(c=>c.id==="tiles"&&c.tileHints);
+      if(tiles)return {card:tiles,reason:"Маска уже сработала в этой игре. Продолжаем по её словам и книге."};
+    }
+  }
   const result=await matchTopic(text,book,previous);
   if(book.topicOverride)return result;
   const turns=book.dialogue??[];

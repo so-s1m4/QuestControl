@@ -8,7 +8,7 @@ export function ankhWasPlaced(sample){
 export function tileStage(book,question,sample){
   let stage=0;
   if(sample?.actions?.includes("pulledRope"))stage=1;
-  if(sample?.actions?.includes("activatedMask"))stage=3;
+  if(sample?.actions?.includes("activatedMask"))stage=4;
   const reports=[...(book.dialogue??[]).filter(t=>t.role==="player").map(t=>t.text),question];
   for(const text of reports){
     for(const sentence of text.toLowerCase().split(/[.!;,]|\s+(?=(?:как|what|wie)\s)/u)){
