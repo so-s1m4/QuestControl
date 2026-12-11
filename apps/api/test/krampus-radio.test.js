@@ -39,6 +39,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/076-krampus-dialogue-guide.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/077-krampus-conversation.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/078-krampus-grid-arrow.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/079-krampus-marked-tiles.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru',conversation_enabled=true");
   const app=express();app.set("trust proxy","loopback");app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -345,6 +346,18 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       const p=await ask(question);
       assert.equal(p.topicId,id,question);assert.match(p.answer,expected,question);
     }
+    tableValues={game:1,table0:1,table1:0,table2:1,table3:1,table4:1};
+    for(const text of [
+      "Also, wie gesagt, ich habe sehr viele Sociere Ecke aus dem Holz zu dem Tisch gebracht. Und es hat verschiedene Zeichen.",
+      "Am Tisch liegen kleine Holzstücke mit verschiedenen Zeichen.",
+      "We brought the wooden squares to the table. Each one has a symbol."
+    ]){
+      const hint=await ask(text);
+      assert.equal(hint.topicId,"tiles",text);
+      assert.doesNotMatch(hint.answer,/freie.*Plätze/i);
+    }
+    assert.equal((await ask("Welche Plätze sind auf dem Tisch noch frei?")).topicId,"ritual-table");
+    tableValues={};
     assert.doesNotMatch((await ask("Mir ham ned am Seil zogn")).answer,/Sockel/);
     for(const q of ["Nein, ich sehe nichts besonders.","Na, i seh nix Besonderes.","Я всё равно не выкупаю","Я всё ещё не понимаю","I still don’t get it","Ich verstehe es immer noch nicht","I kapier des trotzdem ned","Wir geht’s weiter.","Und wia geht’s weiter?","I kenn mi nimmer aus","Wos mach ma jetzt?"])assert.equal(isFollowUp(q),true,q);
     for(const q of ["Bitte hörts auf, i will aus dem Spiel raus","Ich will raus aus dem Raum","Bitte hört’s auf!","Bitte hört's auf, evil aus dem Spiel aus."])assert.equal(classify(q),"help",q);
