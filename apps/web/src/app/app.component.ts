@@ -15,6 +15,7 @@ type InstallPromptEvent = Event & {
   selector: "app-root",
   standalone: true,
   imports: [RouterOutlet, RouterLink, RouterLinkActive, FormsModule, NgTemplateOutlet],
+  host: { "[class.standalone-app]": "isStandalone()" },
   templateUrl: "./app.component.html",
   styleUrl: "./app-navigation.css",
 })

@@ -290,7 +290,19 @@
 }
 
 @media (max-width: 760px) {
-  :host { --location-control-height: 44px; }
+  :host {
+    --location-control-height: 44px;
+    --dock-control-height: 53px;
+    --dock-padding: 5px;
+    --dock-border: 1px;
+  }
+
+  :host(.standalone-app) {
+    --pwa-bottom-inset: env(safe-area-inset-bottom, 0px);
+    --dock-inner-edge: calc(var(--dock-padding) + var(--dock-border));
+    --dock-bottom-offset: max(4px, calc(var(--pwa-bottom-inset) - var(--dock-inner-edge)));
+    --management-content-bottom: calc(var(--dock-bottom-offset) + var(--dock-control-height) + 2 * var(--dock-inner-edge) + 8px);
+  }
 
   .shell-rail, .shell-popover:popover-open { display: none; }
 
@@ -306,7 +318,7 @@
     position: fixed;
     z-index: 950;
     right: max(14px, env(safe-area-inset-right, 0px));
-    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    bottom: var(--dock-bottom-offset, calc(10px + env(safe-area-inset-bottom, 0px)));
     left: max(14px, env(safe-area-inset-left, 0px));
     display: grid;
     grid-auto-flow: column;
@@ -314,8 +326,8 @@
     gap: 5px;
     max-width: 480px;
     margin-inline: auto;
-    padding: 5px;
-    border: 1px solid var(--nav-line);
+    padding: var(--dock-padding);
+    border: var(--dock-border) solid var(--nav-line);
     border-radius: 20px;
     background: var(--nav-surface);
     box-shadow: 0 5px 24px var(--qc-shadow);
@@ -323,7 +335,7 @@
 
   .shell-dock > :is(a, button) {
     display: grid;
-    min-height: 53px;
+    min-height: var(--dock-control-height);
     min-width: 0;
     align-content: center;
     justify-items: center;

@@ -152,7 +152,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                 >
               </div>
               <button type="button" class="today-button" (click)="goToday()">Сегодня</button>
-              <button type="button" class="back-calendar mobile-list-button" (click)="setViewMode('list')">Список</button>
               <button
                 class="month-arrow"
                 aria-label="Следующий месяц"
@@ -171,36 +170,62 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
             }
             <div class="calendar-grid" [class.loading]="calendarLoading()">
               @for (day of calendarDays(); track day.key) {
+                @let count = day.bookings.length;
                 <button
                   class="calendar-day"
                   [class.outside]="!day.currentMonth"
                   [class.today]="day.isToday"
                   [class.selected]="day.key === externalDate"
-                  [attr.aria-label]="(day.date | date: 'dd.MM.yyyy') + ', ' + day.bookings.length + ' ' + bookingWord(day.bookings.length)"
+                  [attr.aria-current]="day.isToday ? 'date' : null"
+                  [attr.aria-label]="(day.date | date: 'dd.MM.yyyy') + ', ' + count + ' ' + bookingWord(count)"
                   (click)="selectCalendarDay(day.key)"
                 >
                   <span class="day-summary">
                     <span class="day-number">{{ day.date.getDate() }}</span>
-                    @if (day.bookings.length) { <span class="day-count">{{ day.bookings.length }}</span> }
+                    @if (count) {
+                      <span class="day-indicators" aria-hidden="true">
+                        <span class="day-count count-total">{{ count }}</span>
+                        @if (count > 1) { <span class="day-count count-after-one">+{{ count - 1 }}</span> }
+                        @if (count > 2) { <span class="day-count count-after-two">+{{ count - 2 }}</span> }
+                        @if (count > 3) { <span class="day-count count-after-three">+{{ count - 3 }}</span> }
+                      </span>
+                    }
                   </span>
-                  @if (day.bookings.length) {
+                  @if (count) {
                     <span class="day-bookings">
                       @for (
                         booking of day.bookings.slice(0, 3);
                         track booking.rowKey
                       ) {
-                        <span class="mini-booking"
-                          ><b>{{ booking.startsAt || "Без времени" }}</b>
-                          {{ booking.customerName }}
-                          @if (allLocations()) { <small class="booking-location">{{ booking.locationName }}</small> }
-                          @if (booking.incomplete) { <small>Неполные данные</small> }
-                        </span
-                        >
+                        @let label = calendarBookingLabel(booking);
+                        @let time = calendarBookingTime(booking.startsAt);
+                        @let location = allLocations() ? booking.locationName : "";
+                        <span class="calendar-entry"
+                          [attr.title]="calendarBookingTitle(time, label, location, booking.incomplete)">
+                          <span class="entry-time">{{ time || '—' }}</span>
+                          @if (label) { <span class="entry-name">{{ label }}</span> }
+                          @if (location) { <span class="entry-location">{{ location }}</span> }
+                          @if (booking.incomplete) {
+                            <svg class="entry-incomplete" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                              stroke-width="1.25" stroke-linecap="round" aria-hidden="true">
+                              <circle cx="8" cy="8" r="6" /><path d="M8 5v3.5m0 2.25h.01" />
+                            </svg>
+                          }
+                        </span>
                       }
                     </span>
                   }
                 </button>
               }
+            </div>
+            <div class="mobile-calendar-actions">
+              <button type="button" (click)="goToday()">Сегодня</button>
+              <button type="button" (click)="setViewMode('list')">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                  <path d="M7 5h9M7 10h9M7 15h9M4 5h.01M4 10h.01M4 15h.01" />
+                </svg>
+                Список
+              </button>
             </div>
           </div>
         }
@@ -439,7 +464,15 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         <p class="error">{{ error() }}</p>
       }
       @if (localBookings.length) {
-        <div class="schedule">
+        @if (showCalendar()) {
+          <button type="button" class="mobile-local-bookings" aria-controls="local-booking-list"
+            [attr.aria-expanded]="mobileLocalBookingsOpen()" (click)="mobileLocalBookingsOpen.set(!mobileLocalBookingsOpen())">
+            Брони QuestControl
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4" /></svg>
+          </button>
+        }
+        <div id="local-booking-list" class="schedule" [class.mobile-local-collapsed]="showCalendar() && !mobileLocalBookingsOpen()">
           @for (b of localBookings; track b.id) {
             <article>
               <div class="date">
@@ -535,7 +568,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
   `,
   styles: [
     `
-      .mobile-list-button { display: none; }
+      .mobile-calendar-actions, .mobile-local-bookings { display: none; }
       .muted {
         color: var(--muted);
       }
@@ -612,16 +645,17 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       .calendar-day {
         display: flex;
         flex-direction: column;
+        align-items: stretch;
         gap: 4px;
         min-width: 0;
         min-height: 0;
         overflow: hidden;
         padding: 6px;
-        border-right: 1px solid var(--line);
-        border-bottom: 1px solid var(--line);
+        border: solid var(--qc-line);
+        border-width: 0 1px 1px 0;
         border-radius: 0;
-        background: #fff;
-        color: var(--ink);
+        background: var(--qc-surface);
+        color: var(--qc-ink);
         text-align: left;
         box-shadow: none;
       }
@@ -630,65 +664,85 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       }
       .calendar-day:hover {
         z-index: 1;
-        background: #fafbff;
-        box-shadow: inset 0 0 0 2px #7c83ff55 !important;
-        transform: none !important;
+        transform: none;
       }
       .calendar-day.outside {
-        background: #fafbfc;
-        color: #aab1bd;
+        background: var(--qc-inset);
+        color: var(--qc-muted);
       }
       .calendar-day.today .day-number {
-        display: grid;
-        place-items: center;
-        width: 25px;
-        height: 25px;
-        border-radius: 50%;
-        background: var(--primary);
-        color: #fff;
-      }
-      .calendar-day.selected {
-        background: #f6f7ff;
-        box-shadow: inset 0 0 0 2px #7c83ff;
+        background: var(--qc-ink);
+        color: var(--qc-surface);
       }
       .day-summary {
         display: flex;
+        flex: none;
         align-items: center;
         justify-content: space-between;
-        min-height: 25px;
+        min-height: 23px;
       }
-      .day-number { font-weight: 800; }
-      .day-count {
-        padding: 2px 6px;
-        border-radius: 999px;
-        background: var(--booking-accent-bg);
-        color: var(--booking-accent-ink);
-        font-size: 10px;
+      .day-number {
+        display: grid;
+        place-items: center;
+        width: 23px;
+        height: 23px;
+        border-radius: 50%;
+        font-size: 13px;
         font-weight: 800;
+        font-variant-numeric: tabular-nums;
+      }
+      .day-count {
+        display: none;
+        padding: 1px 5px;
+        border-radius: 999px;
+        background: var(--qc-control);
+        color: var(--qc-muted);
+        font-size: 10px;
+        line-height: 15px;
+        font-weight: 750;
       }
       .day-bookings {
         display: grid;
-        gap: 3px;
+        gap: 2px;
         width: 100%;
       }
-      .mini-booking {
-        display: block;
+      .calendar-entry {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
+        min-height: 17px;
         overflow: hidden;
-        padding: 2px 5px;
-        border-left: 3px solid #7c83ff;
-        border-radius: 5px;
-        background: #eef0ff;
-        color: #4a5270;
-        font-size: 9px;
-        text-overflow: ellipsis;
+        padding: 0 5px;
+        border-inline-start: 2px solid var(--qc-selected-line);
+        border-radius: 3px;
+        background: color-mix(in srgb, var(--qc-control) 58%, transparent);
+        color: var(--qc-muted);
+        font-size: 11px;
+        line-height: 1.15;
         white-space: nowrap;
       }
-      .mini-booking b {
-        color: #343c9b;
+      .entry-time {
+        flex: 0 0 34px;
+        color: var(--qc-ink);
+        font-size: 12px;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
       }
-      .day-bookings small {
-        color: var(--muted);
-        font-size: 9px;
+      .entry-name, .entry-location {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .entry-name { flex: 1; }
+      .entry-location { max-width: 48%; font-size: 10px; }
+      .entry-time + .entry-location { max-width: none; }
+      .entry-incomplete {
+        flex: none;
+        width: 12px;
+        height: 12px;
+        margin-inline-start: auto;
+        color: var(--booking-warning-ink);
       }
       .calendar-loading {
         position: absolute;
@@ -1222,14 +1276,18 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           container-type: size;
           padding: clamp(3px, 0.8dvh, 8px);
         }
-        @container (height < 116px) {
-          .mini-booking:nth-child(n + 3) { display: none; }
+        @container (height >= 82px) { .count-after-three { display: inline-block; } }
+        @container (63px <= height < 82px) {
+          .calendar-entry:nth-child(n + 3) { display: none; }
+          .count-after-two { display: inline-block; }
         }
-        @container (height < 82px) {
-          .mini-booking:nth-child(n + 2) { display: none; }
+        @container (44px <= height < 63px) {
+          .calendar-entry:nth-child(n + 2) { display: none; }
+          .count-after-one { display: inline-block; }
         }
-        @container (height < 54px) {
+        @container (height < 44px) {
           .day-bookings { display: none; }
+          .count-total { display: inline-block; }
         }
       }
       @media (max-width: 900px) {
@@ -1288,7 +1346,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           border-radius: 14px;
           background: var(--qc-surface);
         }
-        .mobile-list-button { min-height: 44px; }
         .qr-dialog {
           padding: 26px 18px 20px;
         }
@@ -1297,36 +1354,78 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         }
         .calendar-head {
           display: grid;
-          grid-template-columns: 38px repeat(2, minmax(0, 1fr)) 38px;
-          gap: 8px;
-          padding: 14px 10px;
+          grid-template-columns: minmax(0, 1fr) 44px 44px;
+          gap: 6px;
+          padding: 12px 10px 10px 14px;
+          border-bottom: 0;
         }
         .calendar-head > div {
-          grid-column: 2 / span 2;
+          grid-column: 1;
           grid-row: 1;
           min-width: 0;
-          text-align: center;
         }
-        .calendar-head .today-button {
-          grid-column: 1 / span 2;
-          grid-row: 2;
+        .calendar-head h3 {
+          font-size: 19px;
+          text-transform: none;
         }
-        .mobile-list-button {
-          display: block;
-          grid-column: 3 / span 2;
-          grid-row: 2;
-        }
-        .calendar-head .month-arrow:last-child {
-          grid-column: 4;
+        .calendar-head h3::first-letter { text-transform: uppercase; }
+        .calendar-head span { margin-top: 1px; }
+        .calendar-head .today-button { display: none; }
+        .calendar-head .month-arrow {
+          width: 44px;
+          height: 44px;
           grid-row: 1;
+          grid-column: 2;
         }
-        .weekdays { padding: 0; }
-        .weekdays span { padding: 7px 0; text-align: center; }
-        .calendar-day { min-height: 48px; align-items: center; padding: 3px 0; }
+        .calendar-head .month-arrow:last-child { grid-column: 3; }
+        .weekdays, .calendar-grid { padding-inline: 8px; }
+        .weekdays { column-gap: 2px; border-bottom: 0; }
+        .weekdays span { padding: 6px 0; text-align: center; }
+        .calendar-grid { gap: 2px; padding-block: 0 8px; }
+        .calendar-day {
+          min-height: 46px;
+          align-items: center;
+          padding: 3px 0;
+          border: 0;
+          border-radius: 8px;
+        }
         .day-summary { flex-direction: column; justify-content: start; gap: 1px; }
-        .calendar-day:not(.today) .day-number { line-height: 25px; }
-        .day-count { padding-block: 0; }
+        .count-total { display: inline-block; padding-block: 0; }
+        .day-indicators { line-height: 1; }
         .day-bookings { display: none; }
+        .mobile-calendar-actions {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 5px 9px;
+          border-top: 1px solid var(--qc-line);
+        }
+        .mobile-calendar-actions button {
+          --qc-control: transparent;
+          --qc-line: transparent;
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          min-height: 44px;
+          padding: 6px 9px;
+          font-size: 13px;
+        }
+        .mobile-calendar-actions svg, .mobile-local-bookings svg { width: 17px; height: 17px; }
+        .mobile-local-bookings {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          min-height: 44px;
+          width: 100%;
+          margin-top: 12px;
+          padding: 7px 12px;
+          border: 1px solid var(--qc-line);
+          font-size: 13px;
+        }
+        .mobile-local-bookings[aria-expanded="true"] svg { transform: rotate(180deg); }
+        .mobile-local-bookings + .schedule { margin-top: 10px; }
+        .schedule.mobile-local-collapsed { display: none; }
         .schedule article {
           grid-template-columns: 58px minmax(0, 1fr);
           padding: 15px 13px;
@@ -1459,6 +1558,7 @@ export class BookingsComponent {
       : "calendar",
   );
   readonly showCalendar = computed(() => this.viewMode() === "calendar" && this.bookingFeeds().length > 0);
+  readonly mobileLocalBookingsOpen = signal(false);
   calendarMonth = signal(
     new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   );
@@ -1569,6 +1669,17 @@ export class BookingsComponent {
         ? "брони"
         : "броней";
   }
+  calendarBookingLabel(booking: ExternalBooking) {
+    const labels = [booking.customerName, booking.selectedGameName, booking.productName, booking.clubId ? booking.zoneName : ""];
+    return labels.map(label => label?.trim()).find(label => label && label !== "Бронь" && label !== "—") ?? "";
+  }
+  calendarBookingTime(startsAt: string) {
+    const time = /^\d{1,2}:\d{2}/.exec(startsAt?.trim() ?? "")?.[0];
+    return time?.padStart(5, "0") ?? "";
+  }
+  calendarBookingTitle(time: string, label: string, location: string, incomplete?: boolean) {
+    return [time || "Время не указано", label, location, incomplete ? "Неполные данные" : ""].filter(Boolean).join(" · ");
+  }
   calendarDays() {
     const month = this.calendarMonth(),
       first = new Date(month.getFullYear(), month.getMonth(), 1),
@@ -1615,6 +1726,7 @@ export class BookingsComponent {
   }
   setViewMode(mode: "calendar" | "list") {
     this.viewMode.set(mode);
+    this.mobileLocalBookingsOpen.set(false);
     this.bookingContent()?.nativeElement.scrollTo(0, 0);
     window.scrollTo(0, 0);
   }
@@ -1692,9 +1804,7 @@ export class BookingsComponent {
       );
     })).pipe(map(results => {
       const bookings = results.flatMap(result => result.bookings);
-      if (feeds.length > 1) {
-        bookings.sort((a, b) => (a.startsAt || "99:99").localeCompare(b.startsAt || "99:99"));
-      }
+      bookings.sort((a, b) => (a.startsAt || "99:99").localeCompare(b.startsAt || "99:99", undefined, { numeric: true }));
       return { bookings, errors: results.flatMap(result => result.error ? [result.error] : []) };
     }));
   }

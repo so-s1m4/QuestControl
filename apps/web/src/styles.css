@@ -275,7 +275,7 @@ input:focus, select:focus { border-color: var(--qc-focus); box-shadow: 0 0 0 2px
     max-width: none;
     margin: 0;
     padding: calc(24px + var(--management-safe-top, env(safe-area-inset-top, 0px))) calc(20px + env(safe-area-inset-right, 0px)) 88px calc(20px + env(safe-area-inset-left, 0px));
-    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: var(--management-content-bottom, calc(88px + env(safe-area-inset-bottom, 0px)));
   }
   body.management-shell main:not(.checkin-page) > section {
     height: 100%;
@@ -384,7 +384,7 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section :is(
   .stock,.roster-head,.person,.time-head,.page-tabs,.mode-switch,.time-date-card,
   .time-booking-card,.time-range,.location-pill,.booking-list>div,.games,.devices>div,
   .game-list>span,.table-head,.weekdays,.queue-toolbar,.sample-list,.sample-card,
-  .calendar-day,.calendar-loading,.camera-row,.camera-list-head,
+  .calendar-loading,.camera-row,.camera-list-head,
   .tools-menu summary,.tools-menu>div,.contract label,.generator-format
 ) {
   border-color: #262626 !important;
@@ -429,7 +429,7 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section .booking
   color: #7bd7aa !important;
 }
 html.dark-theme body.management-shell main:not(.checkin-page) > section :is(
-  .quick-adjust,.calendar-head,.calendar-grid,.calendar-day,.weekdays,.queue-toolbar,
+  .quick-adjust,.calendar-head,.calendar-grid,.weekdays,.queue-toolbar,
   .sample-list,.sample-card,.sample-actions-bar,.camera-table article,.archived article,
   .dialog>header,.event,details
 ) {
@@ -442,18 +442,13 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section .quick-a
   background: #0d0d0d !important;
   color: #858581 !important;
 }
-html.dark-theme body.management-shell main:not(.checkin-page) > section :is(
-  .calendar-day:hover,.calendar-day.selected,.calendar-day.outside,.roster-cell.today
-) {
+html.dark-theme body.management-shell main:not(.checkin-page) > section .roster-cell.today {
   background: #1a1a1a !important;
 }
-html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.mini-booking,.page-tabs button.active) {
+html.dark-theme body.management-shell main:not(.checkin-page) > section .page-tabs button.active {
   border-color: #424242 !important;
   background: linear-gradient(145deg,#2a2a2a,#1b1b1b) !important;
   color: #f2f2ef !important;
-}
-html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.mini-booking b,.day-count) {
-  color: #e1e1dd !important;
 }
 html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.month-arrow,.today-button,.card-chevron,.queue-tabs button) {
   border-color: #363636 !important;
@@ -735,7 +730,7 @@ app-bookings > main > section :is(
   color: var(--booking-secondary-ink);
 }
 
-app-bookings > main:not(.checkin-page) > section :is(.booking-main,.mini-booking) small.booking-location {
+app-bookings > main:not(.checkin-page) > section .booking-main small.booking-location {
   display: block;
   width: fit-content;
   max-width: 100%;
@@ -747,14 +742,6 @@ app-bookings > main:not(.checkin-page) > section :is(.booking-main,.mini-booking
   font-weight: 700;
   overflow-wrap: anywhere;
   white-space: normal;
-}
-
-app-bookings > main:not(.checkin-page) > section .mini-booking small.booking-location {
-  overflow: hidden;
-  padding: 0;
-  background: transparent;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 app-bookings > main > section :is(.error,.checkin-errors) {
@@ -790,7 +777,7 @@ app-bookings > main > section :is(.schedule.external .booking-card,.calendar-day
   outline-offset: -2px;
 }
 
-html.dark-theme body.management-shell app-bookings > main > section :is(.booking-main,.mini-booking) small.booking-location {
+html.dark-theme body.management-shell app-bookings > main > section .booking-main small.booking-location {
   color: var(--booking-accent-ink);
 }
 
@@ -806,17 +793,7 @@ html.dark-theme body.management-shell app-bookings > main > section .date > span
   color: var(--booking-secondary-ink);
 }
 
-html.dark-theme body.management-shell app-bookings > main > section .calendar-day.today .day-number {
-  background: #e5e5e1;
-  color: #151515;
-}
-
-html.dark-theme body.management-shell app-bookings > main:not(.checkin-page) > section .calendar-day.selected {
-  background: var(--booking-accent-bg) !important;
-  box-shadow: inset 0 0 0 2px var(--booking-focus) !important;
-}
-
-html.dark-theme body.management-shell app-bookings > main > section :is(.calendar-day,.booking-card):hover {
+html.dark-theme body.management-shell app-bookings > main > section .booking-card:hover {
   border-color: var(--booking-neutral-line) !important;
 }
 

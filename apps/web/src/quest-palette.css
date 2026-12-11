@@ -109,8 +109,8 @@ app-inventory-count-phone, app-inventory-registration-phone {
     border-color: var(--qc-line) !important;
   }
 
-  :where(body.management-shell) :is(.booking-location,.payment-pill,.day-count,.day-total,.booking-count,
-      .mini-booking,.status-pill,.role-pill,.avatar,.pill,.dot,.tag):not(:where(button, a)) {
+  :where(body.management-shell) :is(.booking-location,.payment-pill,.day-total,.booking-count,
+      .status-pill,.role-pill,.avatar,.pill,.dot,.tag):not(:where(button, a)) {
     background-color: var(--qc-selected) !important;
     background-image: none !important;
     border-color: var(--qc-line) !important;
@@ -127,30 +127,31 @@ app-inventory-count-phone, app-inventory-registration-phone {
     color: var(--qc-ink) !important;
   }
 
-  :where(body.management-shell) .mini-booking :is(b,small) { color: inherit !important; }
-
   :where(app-bookings) .calendar-day {
+    border-width: 0 1px 1px 0 !important;
     background-color: var(--qc-surface) !important;
     border-color: var(--qc-line) !important;
     color: var(--qc-ink) !important;
     box-shadow: none !important;
   }
 
+  :where(app-bookings) .calendar-day:nth-child(7n) { border-right-width: 0 !important; }
+
   :where(app-bookings) .calendar-day.outside {
     background-color: var(--qc-inset) !important;
     color: var(--qc-muted) !important;
   }
 
-  :where(app-bookings) .calendar-day:hover,
-  :where(app-bookings) .calendar-day.selected {
-    background-color: var(--qc-selected) !important;
+  :where(app-bookings) .calendar-day:hover { background-color: var(--qc-control) !important; }
+
+  :where(app-bookings) .calendar-day.selected:not(.today) {
     box-shadow: inset 0 0 0 1px var(--qc-selected-line) !important;
   }
 
-  :where(app-bookings) .calendar-day.today .day-number {
-    background-color: var(--qc-selected) !important;
-    color: var(--qc-ink) !important;
-    box-shadow: inset 0 0 0 1px var(--qc-selected-line);
+  @media (max-width: 760px) {
+    :where(app-bookings) .calendar-day { border-width: 0 !important; }
+    :where(app-bookings) .calendar-day:has(.count-total) { background-color: var(--qc-control) !important; }
+    :where(app-bookings) .calendar-day.outside:not(:hover) { background-color: var(--qc-surface) !important; }
   }
 
 }
