@@ -18,12 +18,67 @@ type BookingOption={id:string;customer_name:string;product_name:string|null;star
 
 @Component({selector:"app-work-schedules",standalone:true,imports:[FormsModule,RouterLink,DatePipe,EditorDrawerComponent],template:`
 <main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="active" routerLink="/work-schedules">Графики работы</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
-<section><header><div><h2>{{activeView()==='schedule'?'Графики работы':'Учёт рабочего времени'}}</h2><p>{{activeView()==='schedule'?'Кто, когда и за что отвечает на каждой локации':'Фактические часы сотрудников и связь с бронированиями'}}</p></div><div class="header-buttons">@if(activeView()==='time'&&isOwner()){<button class="pdf-button" (click)="exportTimePdf()">⇩ Скачать PDF</button>}@if(activeView()==='time'){<button class="new-routine" (click)="openTimeEntry()">＋ Добавить запись</button>}@else if(canManageSchedules()){<button class="new-routine" (click)="openNewShift()">＋ Новый график</button>}</div></header>
-<div class="page-tabs"><button [class.active]="activeView()==='time'" (click)="activeView.set('time')"><span>◷</span><div><b>Учёт времени</b><small>Фактические часы за месяц</small></div></button><button [class.active]="activeView()==='schedule'" (click)="activeView.set('schedule')"><span>▦</span><div><b>График</b><small>План смен на неделю</small></div></button></div>
+<section aria-label="График и учёт времени">
+<header class="work-toolbar">
+  <div class="page-tabs" role="group" aria-label="Раздел">
+    <button type="button" [attr.aria-pressed]="activeView()==='time'" (click)="activeView.set('time')">Учёт времени</button>
+    <button type="button" [attr.aria-pressed]="activeView()==='schedule'" (click)="activeView.set('schedule')">График</button>
+  </div>
+  @if (activeView()==='time') {
+    <div class="work-actions">
+      <input class="summary-month" type="month" aria-label="Месяц учёта" [(ngModel)]="summaryMonth" (ngModelChange)="loadMonthly()">
+      @if (isOwner()) {
+        <button type="button" class="pdf-button" aria-label="Скачать PDF" (click)="exportTimePdf()">PDF</button>
+      }
+      <button type="button" class="new-routine" aria-label="Добавить запись" title="Добавить запись" aria-haspopup="dialog" (click)="openTimeEntry()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        <span>Добавить запись</span>
+      </button>
+    </div>
+  } @else if (canManageSchedules()) {
+    <button type="button" class="new-routine" aria-haspopup="dialog" (click)="openNewShift()">＋ Новый график</button>
+  }
+</header>
 @if(notice()){<p class="notice">{{notice()}}</p>}
 @if(error()){<p class="error">{{error()}}</p>}
 @if(activeView()==='schedule'){<div class="schedule-toolbar"><button class="today" (click)="goToday()">Сегодня</button><div class="week-nav"><button aria-label="Предыдущая неделя" (click)="moveWeek(-7)">←</button><b>{{weekLabel()}}</b><button aria-label="Следующая неделя" (click)="moveWeek(7)">→</button></div></div>@if(scheduleUsers().length){<div class="roster"><div class="roster-head"><span>Сотрудник</span>@for(day of days();track day.key){<div [class.today]="day.today"><b>{{dayTitle(day.date)}}</b><small>{{dayDate(day.date)}}</small></div>}</div>@for(person of scheduleUsers();track person.id){<div class="roster-row"><div class="person"><span>{{initials(person.name)}}</span><b>{{person.name}}</b></div>@for(day of days();track day.key){<div class="roster-cell" [class.today]="day.today">@for(s of shiftsForUserDay(person.id,day.key);track s.id){<article><div class="shift-head"><time>{{s.starts_at|date:'HH:mm'}}–{{s.ends_at|date:'HH:mm'}}</time>@if(canManageSchedules()){<button aria-label="Изменить смену" title="Изменить смену" (click)="editShift(s)">✎</button>}</div><strong>{{s.responsibility}}</strong><span>⌖ {{locationLabel(s.location_name)}}</span></article>}@empty{<i>—</i>}</div>}</div>}</div>}@else{<div class="empty-week"><span>☕</span><b>На этой неделе смен пока нет</b><p>Добавьте повторяющийся график или отдельную смену.</p>@if(canManageSchedules()){<button (click)="openNewShift()">＋ Добавить график</button>}</div>}}
-@else{<div class="time-section"><div class="time-title"><div><h3>Итоги за месяц</h3><span>Пересекающиеся записи одного сотрудника не считаются дважды</span></div><label>Показать месяц<input type="month" [(ngModel)]="summaryMonth" (ngModelChange)="loadMonthly()"></label></div><div class="month-summary"><article class="total"><span>Команда · всего</span><b>{{formatMinutes(monthTotalMinutes())}}</b><small>{{monthlyEntries().length}} записей</small></article>@for(item of monthlySummary();track item.userId){<article><span>{{item.userName}}</span><b>{{formatMinutes(item.minutes)}}</b><small>{{item.entries}} записей</small></article>}@empty{<p>За выбранный месяц записей пока нет.</p>}</div><div class="records-title"><h3>Все записи</h3><span>{{monthTitle()}}</span></div><div class="time-table"><div class="time-head"><span>Сотрудник</span><span>Пришёл</span><span>Ушёл</span><span>Время</span><span>Локация</span><span>Бронь</span><span></span></div>@for(entry of monthlyEntries();track entry.id){<article><b>{{entry.user_name}}</b><time>{{entry.arrived_at|date:'dd.MM, HH:mm'}}</time><time>{{entry.left_at|date:'dd.MM, HH:mm'}}</time><strong>{{duration(entry)}}</strong><span>{{locationLabel(entry.location_name)}}</span><div class="booking-ref">@if(entry.booking_id){<b>{{entry.customer_name}}</b><small>{{entry.booking_starts_at|date:'dd.MM, HH:mm'}} · {{entry.room_name}}</small>}@else{<i>Без привязки</i>}</div><button aria-label="Удалить запись" title="Удалить запись" (click)="removeTimeEntry(entry)">×</button></article>}@empty{<p>Записей за выбранный месяц пока нет.</p>}</div></div>}
+@else {
+  <div class="time-section">
+    @if (monthlyEntries().length) {
+      <details class="month-summary">
+        <summary>
+          <span class="team-total">Всего <strong>{{formatMinutes(monthTotalMinutes())}}</strong></span>
+          <span class="employee-summary">По сотрудникам
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </span>
+        </summary>
+        <ul>
+          @for (item of monthlySummary(); track item.userId) {
+            <li><span>{{item.userName}}</span><strong>{{formatMinutes(item.minutes)}}</strong></li>
+          }
+        </ul>
+      </details>
+    }
+    <h2 class="records-title">Записи</h2>
+    <div class="time-table">
+      @if (monthlyEntries().length) {
+        <div class="time-head"><span>Сотрудник</span><span>Пришёл</span><span>Ушёл</span><span>Время</span><span>Локация</span><span>Бронь</span><span></span></div>
+      }
+      @for (entry of monthlyEntries(); track entry.id) {
+        <article>
+          <b>{{entry.user_name}}</b><time>{{entry.arrived_at|date:'dd.MM, HH:mm'}}</time><time>{{entry.left_at|date:'dd.MM, HH:mm'}}</time>
+          <strong>{{duration(entry)}}</strong><span>{{locationLabel(entry.location_name)}}</span>
+          <div class="booking-ref">
+            @if (entry.booking_id) {
+              <b>{{entry.customer_name}}</b><small>{{entry.booking_starts_at|date:'dd.MM, HH:mm'}} · {{entry.room_name}}</small>
+            } @else {<i>Без привязки</i>}
+          </div>
+          <button type="button" aria-label="Удалить запись" title="Удалить запись" (click)="removeTimeEntry(entry)">×</button>
+        </article>
+      } @empty {<p>Записей за выбранный месяц пока нет.</p>}
+    </div>
+  </div>
+}
 </section></main>
 <app-editor-drawer [opened]="modalOpen()" [busy]="saving()" [error]="error()"
   [heading]="editingShift() ? 'Изменить смену' : 'Новый график'" (dismissed)="closeShiftModal()">
@@ -40,9 +95,109 @@ type BookingOption={id:string;customer_name:string;product_name:string|null;star
 <button drawerActions drawerPrimary type="submit" form="time-entry-form" [disabled]="savingTime()">{{savingTime()?"Сохраняем…":"Сохранить часы"}}</button>
 </app-editor-drawer>
 `,styles:[`
-.header-buttons{display:flex;gap:8px}.new-routine{font-size:13px}.pdf-button{background:#eef1f6;box-shadow:none;color:#344054}.page-tabs{display:flex;gap:4px;width:fit-content;margin-top:24px;padding:4px;border-radius:13px;background:#e9edf4}.page-tabs button{display:flex;align-items:center;gap:9px;min-width:190px;padding:9px 13px;background:transparent;box-shadow:none;color:#788295;text-align:left}.page-tabs button>span{font-size:18px}.page-tabs button div{display:grid}.page-tabs button b{font-size:12px}.page-tabs button small{font-size:8px;font-weight:500}.page-tabs button.active{background:#fff;box-shadow:0 3px 10px #18213a12;color:#303956}.schedule-toolbar{position:relative;display:flex;align-items:center;justify-content:center;margin-top:18px}.week-nav{display:flex;align-items:center;gap:12px}.week-nav button,.schedule-toolbar .today{padding:8px 12px;box-shadow:none}.week-nav b{min-width:170px;text-align:center}.schedule-toolbar .today{position:absolute;left:0;background:#eef0ff;color:var(--primary)}.notice{color:var(--success);font-weight:700}.roster{margin-top:12px;overflow:auto;border:1px solid #e1e5ec;border-radius:15px;background:#fff;box-shadow:0 8px 28px #18213a0a}.roster-head,.roster-row{display:grid;grid-template-columns:170px repeat(7,minmax(115px,1fr));min-width:980px}.roster-head{position:sticky;top:0;z-index:2;background:#f8f9fc;border-bottom:1px solid #e1e5ec}.roster-head>span,.roster-head>div{padding:11px 12px;border-right:1px solid #e7e9ef}.roster-head>span{color:#8a93a3;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}.roster-head>div{display:flex;align-items:baseline;justify-content:space-between}.roster-head b{text-transform:capitalize}.roster-head small{color:#8a93a3}.roster-head .today{background:#eff0ff;color:var(--primary)}.roster-row{min-height:96px;border-bottom:1px solid #edf0f4}.roster-row:last-child{border-bottom:0}.person{display:flex;align-items:center;gap:9px;padding:13px;border-right:1px solid #e7e9ef;background:#fcfcfd}.person>span{display:grid;flex:none;width:32px;height:32px;place-items:center;border-radius:10px;background:#eceeff;color:#4c51bf;font-size:10px;font-weight:900}.person b{min-width:0;overflow:hidden;text-overflow:ellipsis}.roster-cell{display:grid;align-content:start;gap:5px;min-width:0;padding:7px;border-right:1px solid #edf0f4}.roster-cell:last-child{border-right:0}.roster-cell.today{background:#fafaff}.roster-cell>i{align-self:center;margin:auto;color:#c5cad3;font-style:normal}.roster-cell article{min-width:0;padding:8px;border:1px solid #dedffc;border-radius:9px;background:linear-gradient(145deg,#f6f6ff,#eeeefe)}.shift-head{display:flex;align-items:center;justify-content:space-between;gap:4px}.shift-head time{color:#3f4784;font-size:10px;font-weight:800}.shift-head button{flex:none;padding:0;background:transparent;box-shadow:none;color:#a9b1c0;font-size:15px;line-height:1;opacity:0}.roster-cell article:hover .shift-head button,.shift-head button:focus-visible{opacity:1}.shift-head button:hover:not(:disabled){color:var(--danger);box-shadow:none;transform:none}.roster-cell strong,.roster-cell article>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.roster-cell strong{margin-top:5px;color:#222a43;font-size:10px}.roster-cell article>span{margin-top:3px;color:#7b8495;font-size:8px}.empty-week{display:grid;place-items:center;margin-top:18px;padding:52px 20px;border:1px dashed #cfd4df;border-radius:15px;background:#fff;text-align:center}.empty-week>span{font-size:30px}.empty-week b{margin-top:9px;font-size:16px}.empty-week p{margin:6px 0 16px;color:var(--muted)}.time-section{margin-top:20px}.time-title{display:flex;align-items:end;justify-content:space-between;gap:16px;padding:18px 20px;border:1px solid #e1e5ec;border-radius:14px;background:#fff}.time-title h3{margin:0}.time-title>div>span{color:var(--muted);font-size:11px}.time-title label{width:180px}.month-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:9px;margin-top:10px}.month-summary article{padding:14px 16px;border:1px solid #e1e5ec;border-radius:12px;background:#fff}.month-summary article.total{border-color:#b9c5ee;background:#f3f4ff}.month-summary span,.month-summary small,.month-summary b{display:block}.month-summary span{color:#667085;font-size:10px}.month-summary b{margin:5px 0;font-size:20px}.month-summary small{color:#98a2b3;font-size:9px}.month-summary>p{color:var(--muted)}.records-title{display:flex;align-items:center;justify-content:space-between;margin-top:24px}.records-title h3{margin:0}.records-title span{color:var(--muted);font-size:11px;text-transform:capitalize}.time-table{margin-top:10px;overflow:auto;border:1px solid #e1e5ec;border-radius:13px;background:#fff}.time-head,.time-table article{display:grid;grid-template-columns:1.1fr 110px 110px 75px 1fr 1.5fr 28px;min-width:880px;gap:10px;align-items:center;padding:11px 14px}.time-head{background:#f8f9fc;color:#8a93a3;font-size:9px;font-weight:800;text-transform:uppercase}.time-table article{border-top:1px solid #edf0f4}.time-table article time,.time-table article>span{color:#667085;font-size:10px}.time-table article>strong{color:#087443}.booking-ref b,.booking-ref small{display:block}.booking-ref small{margin-top:3px;color:#667085;font-size:9px}.booking-ref i{color:#98a2b3;font-size:10px}.time-table article>button{padding:0;background:transparent;box-shadow:none;color:#98a2b3;font-size:17px}.time-table>p{padding:24px;color:var(--muted);text-align:center}.error{color:var(--danger)}
+.work-toolbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+}
+.page-tabs {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--qc-line);
+  border-radius: 12px;
+}
+.page-tabs button {
+  min-height: 36px;
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+.work-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.work-actions button, .summary-month {
+  min-height: 44px;
+}
+.work-actions button {
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+.summary-month {
+  width: 168px;
+  min-width: 0;
+  padding: 8px 10px;
+}
+.work-actions .new-routine {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.work-actions svg, .employee-summary svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.schedule-toolbar{position:relative;display:flex;align-items:center;justify-content:center;margin-top:18px}.week-nav{display:flex;align-items:center;gap:12px}.week-nav button,.schedule-toolbar .today{padding:8px 12px;box-shadow:none}.week-nav b{min-width:170px;text-align:center}.schedule-toolbar .today{position:absolute;left:0;background:#eef0ff;color:var(--primary)}.notice{color:var(--success);font-weight:700}.roster{margin-top:12px;overflow:auto;border:1px solid #e1e5ec;border-radius:15px;background:#fff;box-shadow:0 8px 28px #18213a0a}.roster-head,.roster-row{display:grid;grid-template-columns:170px repeat(7,minmax(115px,1fr));min-width:980px}.roster-head{position:sticky;top:0;z-index:2;background:#f8f9fc;border-bottom:1px solid #e1e5ec}.roster-head>span,.roster-head>div{padding:11px 12px;border-right:1px solid #e7e9ef}.roster-head>span{color:#8a93a3;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}.roster-head>div{display:flex;align-items:baseline;justify-content:space-between}.roster-head b{text-transform:capitalize}.roster-head small{color:#8a93a3}.roster-head .today{background:#eff0ff;color:var(--primary)}.roster-row{min-height:96px;border-bottom:1px solid #edf0f4}.roster-row:last-child{border-bottom:0}.person{display:flex;align-items:center;gap:9px;padding:13px;border-right:1px solid #e7e9ef;background:#fcfcfd}.person>span{display:grid;flex:none;width:32px;height:32px;place-items:center;border-radius:10px;background:#eceeff;color:#4c51bf;font-size:10px;font-weight:900}.person b{min-width:0;overflow:hidden;text-overflow:ellipsis}.roster-cell{display:grid;align-content:start;gap:5px;min-width:0;padding:7px;border-right:1px solid #edf0f4}.roster-cell:last-child{border-right:0}.roster-cell.today{background:#fafaff}.roster-cell>i{align-self:center;margin:auto;color:#c5cad3;font-style:normal}.roster-cell article{min-width:0;padding:8px;border:1px solid #dedffc;border-radius:9px;background:linear-gradient(145deg,#f6f6ff,#eeeefe)}.shift-head{display:flex;align-items:center;justify-content:space-between;gap:4px}.shift-head time{color:#3f4784;font-size:10px;font-weight:800}.shift-head button{flex:none;padding:0;background:transparent;box-shadow:none;color:#a9b1c0;font-size:15px;line-height:1;opacity:0}.roster-cell article:hover .shift-head button,.shift-head button:focus-visible{opacity:1}.shift-head button:hover:not(:disabled){color:var(--danger);box-shadow:none;transform:none}.roster-cell strong,.roster-cell article>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.roster-cell strong{margin-top:5px;color:#222a43;font-size:10px}.roster-cell article>span{margin-top:3px;color:#7b8495;font-size:8px}.empty-week{display:grid;place-items:center;margin-top:18px;padding:52px 20px;border:1px dashed #cfd4df;border-radius:15px;background:#fff;text-align:center}.empty-week>span{font-size:30px}.empty-week b{margin-top:9px;font-size:16px}.empty-week p{margin:6px 0 16px;color:var(--muted)}
+.month-summary {
+  border: 1px solid var(--qc-line);
+  border-radius: 12px;
+  background: var(--qc-surface);
+}
+.month-summary summary, .month-summary li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+}
+.month-summary summary {
+  min-height: 44px;
+  list-style: none;
+  cursor: pointer;
+}
+.month-summary summary::-webkit-details-marker { display: none; }
+.month-summary summary:focus-visible {
+  outline: 2px solid var(--qc-focus);
+  outline-offset: -2px;
+  border-radius: inherit;
+}
+.team-total, .employee-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.employee-summary { color: var(--qc-muted); }
+.month-summary[open] .employee-summary svg { transform: rotate(180deg); }
+.month-summary ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.month-summary li { border-top: 1px solid var(--qc-line); }
+.month-summary li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.month-summary li strong { white-space: nowrap; }
+.records-title {
+  margin: 0;
+  font-size: 15px;
+}
+.month-summary + .records-title { margin-top: 16px; }
+.time-table{margin-top:10px;overflow:auto;border:1px solid #e1e5ec;border-radius:13px;background:#fff}.time-head,.time-table article{display:grid;grid-template-columns:1.1fr 110px 110px 75px 1fr 1.5fr 28px;min-width:880px;gap:10px;align-items:center;padding:11px 14px}.time-head{background:#f8f9fc;color:#8a93a3;font-size:9px;font-weight:800;text-transform:uppercase}.time-table article{border-top:1px solid #edf0f4}.time-table article time,.time-table article>span{color:#667085;font-size:10px}.time-table article>strong{color:#087443}.booking-ref b,.booking-ref small{display:block}.booking-ref small{margin-top:3px;color:#667085;font-size:9px}.booking-ref i{color:#98a2b3;font-size:10px}.time-table article>button{padding:0;background:transparent;box-shadow:none;color:#98a2b3;font-size:17px}.time-table>p{padding:24px;color:var(--muted);text-align:center}.error{color:var(--danger)}
 .mode-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:20px 0;padding:4px;border-radius:14px;background:#111214}.mode-switch button{background:transparent;box-shadow:none;color:#aaa}.mode-switch button.active{background:#303134;color:#fff}.booking-time-hint{color:#8f98a7;font-size:9px;font-weight:500}.responsibility,.weekday-block,.two-cols{grid-column:1/-1}.series-edit{grid-column:1/-1;display:grid;gap:12px;padding:15px;border:1px solid #41434a;border-radius:14px;background:#18191c}.series-edit .series-toggle{display:flex;align-items:center;gap:9px;color:#f2f3f5;font-weight:800}.series-edit .series-toggle input{width:16px;height:16px;accent-color:#686ff1}.series-edit small{color:#aeb6c6;line-height:1.45}.weekday-block{display:grid;gap:10px}.weekday-block>div:first-child{display:flex;align-items:center;justify-content:space-between;color:#b8b8bb;font-size:12px;font-weight:700}.quick-days{display:flex;gap:6px}.quick-days button{padding:6px 10px;background:#111214;box-shadow:none;color:#aaa}.weekday-picker{display:grid;grid-template-columns:repeat(7,1fr);gap:8px}.weekday-picker button{padding:12px 5px;border:1px solid #424348;background:#17181a;box-shadow:none;color:#aaa}.weekday-picker button.active{border-color:#fff;background:#f4f4f4;color:#14151a}.two-cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-.field-kicker{display:block;color:var(--nav-muted);font-size:10px;font-weight:900;letter-spacing:.08em}.time-person-grid{display:grid;grid-template-columns:1fr 1fr;gap:13px}.time-date-card{display:flex;align-items:center;justify-content:space-between;gap:16px}.time-date-card>div{display:grid;gap:3px}.time-editor b{font-size:14px}.time-date-card small,.time-booking-card>small{color:var(--nav-muted);font-size:10px}.time-date-card label{min-width:175px}.booking-card-heading,.time-range-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:10px}.booking-card-heading>div,.time-range-heading>div{display:grid;gap:3px}.booking-count{padding:4px 9px;border-radius:999px;background:var(--nav-active);color:var(--nav-accent);font-size:11px;font-weight:800}.time-editor .booking-select{display:block}.time-editor .booking-select select{width:100%}.time-booking-card>small{display:block;margin-top:8px}.time-range-heading>span{color:var(--nav-muted);font-size:10px}.time-range .two-cols{position:relative;grid-column:auto;grid-template-columns:1fr 28px 1fr;gap:8px;align-items:end}.time-range .two-cols i{display:grid;height:45px;place-items:center;color:#838a9a;font-style:normal}.time-range label>span{font-size:10px}.time-note>span{display:flex;align-items:center;gap:6px}.time-note em{color:#98a1b0;font-size:9px;font-style:normal;font-weight:600}@media(max-width:760px){main>section>header{display:grid!important}.header-buttons{display:flex}.header-buttons button{width:100%}.page-tabs{width:100%}.page-tabs button{min-width:0;flex:1}.page-tabs button small{display:none}.schedule-toolbar{justify-content:flex-end}.schedule-toolbar .today{left:0}.week-nav{gap:4px}.week-nav b{min-width:130px}.roster{margin-bottom:20px}.roster-head,.roster-row{grid-template-columns:130px repeat(7,125px);min-width:1005px}.shift-head button{opacity:1}.time-title{align-items:stretch;flex-direction:column}.time-title label{width:100%}.month-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.time-section{margin-bottom:85px}.responsibility,.weekday-block,.two-cols{grid-column:1}.weekday-picker{grid-template-columns:repeat(4,1fr)}.quick-days{flex-wrap:wrap}.weekday-block>div:first-child{align-items:start;flex-direction:column;gap:8px}.two-cols{grid-template-columns:1fr}.time-person-grid{grid-template-columns:1fr}.time-date-card{align-items:stretch;flex-direction:column}.time-date-card label{min-width:0}.time-range .two-cols{grid-template-columns:1fr 20px 1fr}.time-editor .responsibility,.time-editor .two-cols{grid-column:1/-1}}
+.field-kicker{display:block;color:var(--nav-muted);font-size:10px;font-weight:900;letter-spacing:.08em}.time-person-grid{display:grid;grid-template-columns:1fr 1fr;gap:13px}.time-date-card{display:flex;align-items:center;justify-content:space-between;gap:16px}.time-date-card>div{display:grid;gap:3px}.time-editor b{font-size:14px}.time-date-card small,.time-booking-card>small{color:var(--nav-muted);font-size:10px}.time-date-card label{min-width:175px}.booking-card-heading,.time-range-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:10px}.booking-card-heading>div,.time-range-heading>div{display:grid;gap:3px}.booking-count{padding:4px 9px;border-radius:999px;background:var(--nav-active);color:var(--nav-accent);font-size:11px;font-weight:800}.time-editor .booking-select{display:block}.time-editor .booking-select select{width:100%}.time-booking-card>small{display:block;margin-top:8px}.time-range-heading>span{color:var(--nav-muted);font-size:10px}.time-range .two-cols{position:relative;grid-column:auto;grid-template-columns:1fr 28px 1fr;gap:8px;align-items:end}.time-range .two-cols i{display:grid;height:45px;place-items:center;color:#838a9a;font-style:normal}.time-range label>span{font-size:10px}.time-note>span{display:flex;align-items:center;gap:6px}.time-note em{color:#98a1b0;font-size:9px;font-style:normal;font-weight:600}@media(max-width:760px){
+.work-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); }
+.page-tabs button { flex: 1; min-height: 44px; }
+.summary-month { flex: 1; width: auto; }
+.work-actions .new-routine { min-width: 44px; }
+.schedule-toolbar{justify-content:flex-end}.schedule-toolbar .today{left:0}.week-nav{gap:4px}.week-nav b{min-width:130px}.roster{margin-bottom:20px}.roster-head,.roster-row{grid-template-columns:130px repeat(7,125px);min-width:1005px}.shift-head button{opacity:1}.responsibility,.weekday-block,.two-cols{grid-column:1}.weekday-picker{grid-template-columns:repeat(4,1fr)}.quick-days{flex-wrap:wrap}.weekday-block>div:first-child{align-items:start;flex-direction:column;gap:8px}.two-cols{grid-template-columns:1fr}.time-person-grid{grid-template-columns:1fr}.time-date-card{align-items:stretch;flex-direction:column}.time-date-card label{min-width:0}.time-range .two-cols{grid-template-columns:1fr 20px 1fr}.time-editor .responsibility,.time-editor .two-cols{grid-column:1/-1}}
+@media (max-width: 400px) { .work-actions .new-routine span { display: none; } }
 `]})
 export class WorkSchedulesComponent{
  private readonly scope=inject(LocationScopeService);
@@ -90,7 +245,7 @@ export class WorkSchedulesComponent{
  entryMinutes(entry:TimeEntry){return Math.max(0,Math.round((new Date(entry.left_at).getTime()-new Date(entry.arrived_at).getTime())/60000))}
  workedMinutes(entries:TimeEntry[]){const intervals=entries.map(entry=>[new Date(entry.arrived_at).getTime(),new Date(entry.left_at).getTime()] as [number,number]).filter(([start,end])=>end>start).sort((a,b)=>a[0]-b[0]);let total=0,currentStart=0,currentEnd=0;for(const [start,end] of intervals){if(!currentEnd){currentStart=start;currentEnd=end}else if(start<=currentEnd){currentEnd=Math.max(currentEnd,end)}else{total+=currentEnd-currentStart;currentStart=start;currentEnd=end}}if(currentEnd)total+=currentEnd-currentStart;return Math.round(total/60000)}
  monthTotalMinutes(){return this.monthlySummary().reduce((sum,item)=>sum+item.minutes,0)}
- monthlySummary(){const groups=new Map<string,{userId:string;userName:string;items:TimeEntry[]}>();for(const entry of this.monthlyEntries()){const group=groups.get(entry.user_id)||{userId:entry.user_id,userName:entry.user_name,items:[]};group.items.push(entry);groups.set(entry.user_id,group)}return [...groups.values()].map(group=>({userId:group.userId,userName:group.userName,minutes:this.workedMinutes(group.items),entries:group.items.length})).sort((a,b)=>b.minutes-a.minutes)}
+ monthlySummary(){const groups=new Map<string,{userId:string;userName:string;items:TimeEntry[]}>();for(const entry of this.monthlyEntries()){const group=groups.get(entry.user_id)||{userId:entry.user_id,userName:entry.user_name,items:[]};group.items.push(entry);groups.set(entry.user_id,group)}return [...groups.values()].map(group=>({userId:group.userId,userName:group.userName,minutes:this.workedMinutes(group.items)})).sort((a,b)=>b.minutes-a.minutes)}
  formatMinutes(minutes:number){return `${Math.floor(minutes/60)} ч ${minutes%60} мин`}
  monthTitle(){return new Date(`${this.summaryMonth}-01T12:00:00`).toLocaleDateString("ru-RU",{month:"long",year:"numeric"})}
  shiftsFor(day:string){return this.shifts().filter(s=>this.localDate(new Date(s.starts_at))===day)}
@@ -111,7 +266,7 @@ export class WorkSchedulesComponent{
  removeTimeEntry(entry:TimeEntry){this.http.delete(`/api/work-time-entries/${entry.id}`).subscribe({next:()=>{this.timeEntries.update(items=>items.filter(item=>item.id!==entry.id));this.monthlyEntries.update(items=>items.filter(item=>item.id!==entry.id))},error:()=>this.error.set("Не удалось удалить запись времени.")})}
  isOwner(){try{return JSON.parse(atob((sessionStorage.getItem("access_token")||"").split(".")[1])).role==="OWNER"}catch{return false}}
  canManageSchedules(){try{return ["OWNER","ADMIN"].includes(JSON.parse(atob((sessionStorage.getItem("access_token")||"").split(".")[1])).role)}catch{return false}}
- async exportTimePdf(){const pdfMake=(await import("pdfmake/build/pdfmake")).default;const fonts=(await import("pdfmake/build/vfs_fonts")).default;pdfMake.vfs=fonts;const label=new Date(`${this.summaryMonth}-01T12:00:00`).toLocaleDateString("ru-RU",{month:"long",year:"numeric"});pdfMake.createPdf(buildWorkTimePdf({generatedAt:new Date().toISOString(),period:label,entries:this.monthlyEntries()})).download(`uchet-vremeni-${this.summaryMonth}.pdf`)}
+ async exportTimePdf(){const pdfMake=(await import("pdfmake/build/pdfmake")).default;const fonts=(await import("pdfmake/build/vfs_fonts")).default;pdfMake.vfs=fonts;pdfMake.createPdf(buildWorkTimePdf({generatedAt:new Date().toISOString(),period:this.monthTitle(),entries:this.monthlyEntries()})).download(`uchet-vremeni-${this.summaryMonth}.pdf`)}
  toggleWeekday(day:number){this.weekdays=this.weekdays.includes(day)?this.weekdays.filter(value=>value!==day):[...this.weekdays,day].sort()}
  setWeekdays(days:number[]){this.weekdays=[...days]}
  toggleSeriesWeekday(day:number){this.seriesWeekdays=this.seriesWeekdays.includes(day)?this.seriesWeekdays.filter(value=>value!==day):[...this.seriesWeekdays,day].sort()}

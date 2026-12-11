@@ -2,13 +2,12 @@ import { LocationScopeService } from "../../core/location-scope.service";
 import { Subscription } from "rxjs";
 import { EditorDrawerComponent } from "../../shared/editor-drawer.component";
 import { DatePipe } from "@angular/common";
-import { Component, effect, inject, signal, untracked } from "@angular/core";
+import { Component, computed, effect, inject, signal, untracked } from "@angular/core";
 import { FormsModule } from "@angular/forms";
 import { HttpClient } from "@angular/common/http";
 import { RouterLink } from "@angular/router";
 import { forkJoin } from "rxjs";
 
-type Location={id:string;name:string};
 type Room={id:string;name:string;location_id:string;location_name:string};
 type Game={id:string;name:string;room_id:string;room_name:string};
 type Session={
@@ -17,15 +16,16 @@ type Session={
   identified_player_count:number;anonymous_player_count:number;elapsed_seconds:number|null;
   sheet_sync_status:"PENDING"|"SYNCED"|"FAILED"|null;sheet_sync_error:string|null;sheet_sync_payload:unknown;
 };
-type Breakdown={player_plays:number;identified_unique_players:number;sessions?:number};
+type Breakdown={player_plays:number;identified_unique_players:number};
+type SessionBreakdown=Breakdown&{sessions:number};
 type Statistics={
   summary:{player_plays:number;identified_unique_players:number;anonymous_player_plays:number;cross_location_players:number;sessions:number};
   byCategory:(Breakdown&{category:string})[];
   byAgeBand:(Breakdown&{age_band:string})[];
-  byZone:(Breakdown&{room_id:string;zone:string})[];
-  byGame:(Breakdown&{game_id:string|null;game:string})[];
-  byProduct:(Breakdown&{product:string})[];
-  byLocation:(Breakdown&{location_id:string;location:string})[];
+  byZone:(SessionBreakdown&{room_id:string;zone:string})[];
+  byGame:(SessionBreakdown&{game_id:string|null;game:string})[];
+  byProduct:(SessionBreakdown&{product:string})[];
+  byLocation:(SessionBreakdown&{location_id:string;location:string})[];
 };
 
 @Component({
@@ -35,40 +35,111 @@ type Statistics={
   template:`
   <main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="active" routerLink="/sessions">Сессии</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
   <section>
-    <header><div><h2>Сессии</h2><p>История игр и статистика по всей сети</p></div><div class="header-actions">@if(canManageSessions()){<button type="button" aria-haspopup="dialog" (click)="newSession()">+ Добавить сессию</button>}<button class="secondary" (click)="load()" [disabled]="loading()">{{loading()?"Обновляем…":"↻ Обновить"}}</button></div></header>
-    <div class="filters">
-      <label>Локация<select [ngModel]="scope.locationId()" (ngModelChange)="scope.select($event)"><option value="">Все доступные локации</option>@for(location of locations();track location.id){<option [value]="location.id">{{location.name}}</option>}</select></label>
-      <label>С<input type="date" [(ngModel)]="from" (change)="load()"></label>
-      <label>По<input type="date" [(ngModel)]="to" (change)="load()"></label>
-    </div>
-    @if(error()){<p class="error">{{error()}}</p>}
-    @if(stats();as data){
-      <div class="metric-grid">
-        <article><span>Сыграло</span><b>{{data.summary.player_plays}}</b><small>участий в играх</small></article>
-        <article><span>Уникальных</span><b>{{data.summary.identified_unique_players}}</b><small>по защищённому идентификатору</small></article>
-        <article><span>Без email</span><b>{{data.summary.anonymous_player_plays}}</b><small>учтены без повторной связи</small></article>
-        <article><span>Между локациями</span><b>{{data.summary.cross_location_players}}</b><small>сыграли более чем на одной площадке</small></article>
-        <article><span>Сессий</span><b>{{data.summary.sessions}}</b><small>за выбранный период</small></article>
+    <header class="sessions-toolbar">
+      <h2>Сессии</h2>
+      <div class="session-period" role="group" aria-label="Период сессий">
+        <input type="date" aria-label="Дата начала периода" [(ngModel)]="from" (change)="load()">
+        <span aria-hidden="true">–</span>
+        <input type="date" aria-label="Дата конца периода" [(ngModel)]="to" (change)="load()">
+        <button type="button" class="icon-control" aria-label="Обновить сессии" title="Обновить сессии" (click)="load()" [disabled]="loading()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v5h-5M20 10a8 8 0 1 0-.8 7" /></svg>
+        </button>
       </div>
-      <div class="breakdowns">
-        <article><h3>По локациям</h3>@for(row of data.byLocation;track row.location_id){<div class="bar-row"><span>{{row.location}}</span><b>{{row.player_plays}}</b><small>{{row.sessions}} сесс.</small></div>}@empty{<p>Нет данных</p>}</article>
-        <article><h3>По зонам</h3>@for(row of data.byZone;track row.room_id){<div class="bar-row"><span>{{row.zone}}</span><b>{{row.player_plays}}</b><small>{{row.sessions}} сесс.</small></div>}@empty{<p>Нет данных</p>}</article>
-        <article><h3>По играм</h3>@for(row of data.byGame;track row.game_id){<div class="bar-row"><span>{{row.game}}</span><b>{{row.player_plays}}</b><small>{{row.sessions}} сесс.</small></div>}@empty{<p>Нет данных</p>}</article>
-        <article><h3>По билетам</h3>@for(row of data.byProduct;track row.product){<div class="bar-row"><span>{{row.product}}</span><b>{{row.player_plays}}</b><small>{{row.sessions}} сесс.</small></div>}@empty{<p>Нет данных</p>}</article>
+      <div class="session-tools">
+        <button type="button" aria-haspopup="dialog" (click)="showStatistics.set(true)">Статистика</button>
+        @if (canManageSessions()) {
+          <button type="button" aria-haspopup="dialog" aria-label="Добавить сессию" title="Добавить сессию" (click)="newSession()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            <span>Добавить сессию</span>
+          </button>
+        }
       </div>
-    }
-    <div class="list-head"><h3>История сессий</h3><span>Последние 250 запусков</span></div>
-    <div class="session-list">
-      @for(item of sessions();track item.id){<article>
-        <div class="when"><b>{{item.started_at?(item.started_at|date:'dd.MM.yyyy'):"—"}}</b><span>{{item.started_at?(item.started_at|date:'HH:mm'):"—"}}</span></div>
-        <div class="place"><strong>{{item.game_name||"Игра не выбрана"}}</strong><span>{{item.location_name}} · {{item.room_name}}</span></div>
-        <div class="players"><b>{{item.player_count}}</b><span>игроков</span></div>
-        <div class="duration"><b>{{duration(item.elapsed_seconds)}}</b><span>время</span></div>
-        <span class="status" [class.running]="item.status==='RUNNING'" [class.finished]="item.status==='FINISHED'">{{status(item.status)}}</span>
-        @if(canManageSessions()){<div class="row-actions"><button class="secondary edit-session" (click)="editSession(item)">Изменить</button>@if(isOwner()&&(item.sheet_sync_payload&&item.sheet_sync_status!=='SYNCED'||item.booking_id)){<details class="row-menu"><summary aria-label="Дополнительные действия" title="Дополнительные действия">•••</summary><div>@if(item.sheet_sync_payload&&item.sheet_sync_status!=='SYNCED'){<button class="sync" (click)="retrySheetSync(item)" [disabled]="syncingId()===item.id">{{syncingId()===item.id?'Отправляем…':'Отправить в таблицу'}}</button>}@if(item.booking_id){<button class="rollback" (click)="rollbackBookingRecord(item)" [disabled]="rollingBackId()===item.id">{{rollingBackId()===item.id?'Откатываем…':'Откатить запись'}}</button>}<button class="danger" (click)="deleteSession(item)">Удалить сессию</button></div></details>}@else if(isOwner()){<button class="icon-delete" aria-label="Удалить сессию" title="Удалить сессию" (click)="deleteSession(item)">×</button>}</div>}
-      </article>}@empty{@if(!loading()){<div class="empty"><b>Сессий за этот период нет</b><span>Измените фильтр локации или даты.</span></div>}}
+    </header>
+    @if (error()) { <p class="error" role="alert">{{error()}}</p> }
+
+    <div [attr.aria-busy]="loading()">
+      @for (day of sessionDays(); track day.date) {
+        <section class="session-day">
+          <h3>{{day.date ? (day.date | date:'dd.MM.yyyy') : 'Без даты'}}</h3>
+          <ul class="session-list">
+            @for (item of day.items; track item.id) {
+              <li class="session-row">
+                <time class="session-time" [attr.datetime]="item.started_at">{{item.started_at ? (item.started_at | date:'HH:mm') : '—'}}</time>
+                <div class="session-place">
+                  <strong>{{item.game_name || item.room_name || 'Сессия'}}</strong>
+                  @if (!scope.locationId() || item.game_name) {
+                    <small>
+                      @if (!scope.locationId()) { {{item.location_name}} }
+                      @if (!scope.locationId() && item.game_name && item.room_name) { · }
+                      @if (item.game_name) { {{item.room_name}} }
+                    </small>
+                  }
+                </div>
+                <div class="session-metrics">
+                  <span><span class="session-sr-only">Игроков </span>{{item.player_count}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="8" r="3" /><path d="M4 20v-2a6 6 0 0 1 12 0v2M17 5a3 3 0 0 1 0 6m1 3a5 5 0 0 1 2 4v2" /></svg></span>
+                  @if (item.elapsed_seconds !== null) { <span>{{duration(item.elapsed_seconds)}}</span> }
+                </div>
+                <span class="session-status" [class.running]="item.status==='RUNNING'">{{status(item.status)}}</span>
+                @if (canManageSessions()) {
+                  <button type="button" class="icon-control session-actions-trigger" [attr.popovertarget]="'session-actions-'+item.id"
+                    aria-label="Действия сессии" title="Действия сессии">
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></svg>
+                  </button>
+                  <div class="session-actions-menu" popover [id]="'session-actions-'+item.id" #actions>
+                    <button type="button" (click)="actions.hidePopover(); editSession(item)">Изменить</button>
+                    @if (isOwner()) {
+                      @if (item.sheet_sync_payload && item.sheet_sync_status!=='SYNCED') {
+                        <button type="button" (click)="actions.hidePopover(); retrySheetSync(item)" [disabled]="syncingId()===item.id">
+                          {{syncingId()===item.id ? 'Отправляем…' : 'Отправить в таблицу'}}
+                        </button>
+                      }
+                      @if (item.booking_id) {
+                        <button type="button" (click)="actions.hidePopover(); rollbackBookingRecord(item)" [disabled]="rollingBackId()===item.id">
+                          {{rollingBackId()===item.id ? 'Откатываем…' : 'Откатить запись'}}
+                        </button>
+                      }
+                      <button type="button" class="session-delete" (click)="actions.hidePopover(); deleteSession(item)">Удалить сессию</button>
+                    }
+                  </div>
+                }
+              </li>
+            }
+          </ul>
+        </section>
+      } @empty {
+        @if (loading()) {
+          <p class="session-empty" role="status">Загружаем сессии…</p>
+        } @else if (!error()) {
+          <p class="session-empty">Сессий за этот период нет</p>
+        }
+      }
     </div>
   </section></main>
+  <app-editor-drawer [opened]="showStatistics()" heading="Статистика сессий" cancelLabel="Готово" (dismissed)="showStatistics.set(false)">
+    @if (stats(); as data) {
+      <dl class="session-summary">
+        <div><dt>Сессии</dt><dd>{{data.summary.sessions}}</dd></div>
+        <div><dt>Участия в играх</dt><dd>{{data.summary.player_plays}}</dd></div>
+        <div><dt>Уникальные игроки с email</dt><dd>{{data.summary.identified_unique_players}}</dd></div>
+        <div><dt>Участия без email</dt><dd>{{data.summary.anonymous_player_plays}}</dd></div>
+        <div><dt>Игроки на нескольких локациях</dt><dd>{{data.summary.cross_location_players}}</dd></div>
+      </dl>
+      @for (group of statisticsGroups(); track group.title) {
+        <details class="session-breakdown">
+          <summary>{{group.title}}</summary>
+          <ul>
+            @for (row of group.rows; track row.id) {
+              <li><span>{{row.label}}</span><span>{{row.plays}} уч. · {{row.sessions}} сесс.</span></li>
+            } @empty { <li>Нет данных</li> }
+          </ul>
+        </details>
+      }
+    } @else if (loadingStatistics()) {
+      <p role="status">Загружаем статистику…</p>
+    } @else {
+      <p>Статистика недоступна.</p>
+    }
+  </app-editor-drawer>
   @if (canManageSessions()) {
     <app-editor-drawer [opened]="showForm()" [busy]="savingSession()" [error]="sessionError()"
       [heading]="editingId() ? 'Изменить сессию' : 'Добавить сессию'" (dismissed)="closeForm()">
@@ -85,46 +156,239 @@ type Statistics={
     </app-editor-drawer>
   }`,
   styles:[`
-    .secondary{background:#eef1f6;color:#344054;box-shadow:none}.rollback{background:#fff7ed;color:#b54708;box-shadow:none}.header-actions,.row-actions{display:flex;gap:8px}.filters{display:grid;grid-template-columns:minmax(240px,1fr) 180px 180px;gap:12px;margin:24px 0;padding:18px;background:#fff;border:1px solid var(--line);border-radius:14px}
-    .metric-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}.metric-grid article,.breakdowns article{padding:20px;background:#fff;border:1px solid var(--line);border-radius:15px;box-shadow:0 8px 24px #19213a08}.metric-grid span,.metric-grid small{display:block;color:var(--muted)}.metric-grid b{display:block;margin:8px 0 4px;font-size:30px}.metric-grid small{font-size:11px}
-    .breakdowns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:14px}.breakdowns h3{margin:0 0 14px}.breakdowns p{color:var(--muted)}.bar-row{display:grid;grid-template-columns:minmax(0,1fr) auto 72px;gap:10px;padding:10px 0;border-top:1px solid #eef0f4}.bar-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar-row small{color:var(--muted);text-align:right}
-    .list-head{display:flex;justify-content:space-between;align-items:center;margin:28px 0 12px}.list-head h3{margin:0}.list-head span{color:var(--muted);font-size:12px}.session-list{display:grid;gap:9px}.session-list article{display:grid;grid-template-columns:110px minmax(220px,1fr) 100px 110px 110px auto;gap:16px;align-items:center;padding:16px 18px;background:#fff;border:1px solid var(--line);border-radius:13px}.when b,.when span,.place strong,.place span,.players b,.players span,.duration b,.duration span{display:block}.when span,.place span,.players span,.duration span{margin-top:4px;color:var(--muted);font-size:11px}.players b,.duration b{font-size:16px}.status{justify-self:end;padding:7px 10px;border-radius:999px;background:#f2f4f7;color:#475467;font-size:10px;font-weight:800}.status.running{background:#e8f8ef;color:#087443}.status.finished{background:#eef4ff;color:#3448a5}.row-actions{position:relative;justify-content:flex-end}.row-actions button{padding:8px}.row-menu{position:relative}.row-menu summary{display:grid;width:38px;height:38px;place-items:center;border:1px solid var(--line);border-radius:10px;background:#f8fafc;color:#475467;cursor:pointer;font-size:17px;font-weight:900;letter-spacing:1px;list-style:none}.row-menu summary::-webkit-details-marker{display:none}.row-menu summary:hover{background:#eef1f6}.row-menu>div{position:absolute;z-index:10;right:0;top:calc(100% + 7px);display:grid;min-width:210px;gap:4px;padding:6px;border:1px solid var(--line);border-radius:12px;background:#fff;box-shadow:0 12px 30px #10182822}.row-menu>div button{width:100%;padding:9px 10px;text-align:left;box-shadow:none}.row-menu .danger{background:#fff1f2;color:#b42318}.icon-delete{width:38px;height:38px;padding:0!important;border:1px solid #f2b8bf;background:#fff;color:#b42318;box-shadow:none}:host-context(.dark-theme) .row-menu summary{border-color:#364258;background:#1c2636;color:#d8dfeb}:host-context(.dark-theme) .row-menu summary:hover{background:#253149}:host-context(.dark-theme) .row-menu>div{border-color:#344156;background:#111927;box-shadow:0 16px 36px #0009}:host-context(.dark-theme) .row-menu>div .rollback{background:#332718;color:#f7c17c}:host-context(.dark-theme) .row-menu>div .danger{background:#321f28;color:#ffb4bd}:host-context(.dark-theme) .icon-delete{border-color:#733846;background:#261923;color:#ffb4bd}
-    @media(max-width:1100px){.metric-grid{grid-template-columns:1fr 1fr}.breakdowns{grid-template-columns:1fr}.session-list article{grid-template-columns:90px 1fr 90px}.duration,.status{grid-column:auto}.status{justify-self:start}.row-actions{grid-column:2}}
-    @media(max-width:700px){.filters,.metric-grid{grid-template-columns:1fr}.filters{padding:15px}.session-list article{grid-template-columns:64px minmax(0,1fr);padding:14px 12px}.players,.duration,.status{grid-column:2}.place span{overflow-wrap:anywhere}.row-actions{display:grid;grid-template-columns:1fr;width:100%}.row-actions button{width:100%;min-height:40px}.bar-row{grid-template-columns:minmax(0,1fr) auto}.bar-row small{grid-column:1/-1;text-align:left}}
+    .sessions-toolbar {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas: "title period actions";
+      align-items: center;
+      gap: 10px 16px;
+      margin-bottom: 20px;
+    }
+    .sessions-toolbar h2 { grid-area: title; }
+    .session-period {
+      grid-area: period;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      color: var(--qc-muted);
+    }
+    .session-period input {
+      width: 138px;
+      min-width: 0;
+      min-height: 44px;
+      padding: 8px 10px;
+    }
+    .session-tools { grid-area: actions; display: flex; justify-content: flex-end; gap: 8px; }
+    .session-tools button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 44px;
+      padding: 8px 12px;
+      white-space: nowrap;
+    }
+    .icon-control {
+      display: grid;
+      flex: 0 0 44px;
+      width: 44px;
+      height: 44px;
+      place-items: center;
+      padding: 0;
+    }
+    .sessions-toolbar svg, .session-row svg { width: 17px; height: 17px; }
+    .session-day + .session-day { margin-top: 20px; }
+    .session-day h3 {
+      margin: 0 0 7px;
+      color: var(--qc-muted);
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    .session-list {
+      margin: 0;
+      padding: 0;
+      border: 1px solid var(--qc-line);
+      border-radius: 12px;
+      background: var(--qc-surface);
+      list-style: none;
+    }
+    .session-row {
+      display: grid;
+      grid-template-columns: 48px minmax(0, 1fr) minmax(110px, auto) auto auto;
+      grid-template-areas: "time place metrics status menu";
+      align-items: center;
+      gap: 8px 16px;
+      padding: 7px 12px;
+    }
+    .session-row + .session-row { border-top: 1px solid var(--qc-line); }
+    .session-time {
+      grid-area: time;
+      color: var(--qc-ink);
+      font-weight: 750;
+      font-variant-numeric: tabular-nums;
+    }
+    .session-place { grid-area: place; min-width: 0; overflow-wrap: anywhere; }
+    .session-place strong, .session-place small { display: block; }
+    .session-place small, .session-metrics, .session-empty { color: var(--qc-muted); }
+    .session-place small:not(:empty) { margin-top: 3px; }
+    .session-metrics {
+      grid-area: metrics;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 3px 12px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .session-metrics > span:first-child { display: inline-flex; align-items: center; gap: 3px; }
+    .session-metrics svg { width: 15px; height: 15px; }
+    .session-status {
+      grid-area: status;
+      justify-self: start;
+      padding: 4px 8px;
+      border: 1px solid var(--qc-line);
+      border-radius: 999px;
+      background: var(--qc-inset);
+      color: var(--qc-ink);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .session-status.running { background: var(--qc-selected); font-weight: 750; }
+    .session-actions-trigger { grid-area: menu; justify-self: end; }
+    .session-actions-menu {
+      position: fixed;
+      inset: auto 16px max(16px, env(safe-area-inset-bottom)) auto;
+      width: min(218px, calc(100vw - 32px));
+      margin: 0;
+      padding: 5px;
+      border: 1px solid var(--qc-line);
+      border-radius: 12px;
+      background: var(--qc-surface);
+      color: var(--qc-ink);
+      box-shadow: 0 10px 28px var(--qc-shadow);
+    }
+    @supports (position-area: bottom span-left) {
+      .session-actions-menu {
+        inset: auto;
+        margin-block: 5px;
+        justify-self: end;
+        position-area: bottom span-left;
+        position-try-fallbacks: flip-block;
+      }
+    }
+    .session-actions-menu:popover-open { display: grid; gap: 4px; }
+    .session-actions-menu button { min-height: 42px; padding: 8px 10px; text-align: left; }
+    .session-actions-menu .session-delete { color: var(--nav-danger) !important; }
+    .session-empty { margin: 0; padding: 22px 0; }
+    .session-summary, .session-breakdown ul { margin: 0; padding: 0; }
+    .session-summary > div, .session-breakdown li {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--qc-line);
+    }
+    .session-summary dd { margin: 0; color: var(--qc-ink); font-weight: 800; }
+    .session-breakdown { margin-top: 4px; }
+    .session-breakdown:first-of-type { margin-top: 14px; }
+    .session-breakdown summary {
+      padding: 9px 10px;
+      border: 1px solid var(--qc-line);
+      border-radius: 9px;
+      cursor: pointer;
+    }
+    .session-breakdown li > span:last-child { flex: none; color: var(--qc-muted); }
+    .session-sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    @media (max-width: 1080px) {
+      header.sessions-toolbar { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title actions" "period period"; }
+      .session-period { justify-content: flex-start; }
+    }
+    @media (max-width: 760px) {
+      .sessions-toolbar { align-items: center; }
+      .session-period input { flex: 1 1 0; width: auto; appearance: none; padding-inline: 6px; }
+      .session-period input::-webkit-date-and-time-value { min-width: 0; text-align: left; }
+      .session-row {
+        grid-template-columns: 40px minmax(0, 1fr) auto;
+        grid-template-areas: "time place menu" ". metrics status";
+        gap: 1px 9px;
+        padding: 6px 9px;
+      }
+      .session-status { justify-self: end; }
+      .session-tools [aria-label="Добавить сессию"] { min-width: 44px; }
+      .session-tools [aria-label="Добавить сессию"] span { display: none; }
+    }
   `]
 })
 export class SessionsComponent{
   private http=inject(HttpClient);
   readonly scope=inject(LocationScopeService);
   private listing?:Subscription;
-  locations=signal<Location[]>([]);rooms=signal<Room[]>([]);games=signal<Game[]>([]);sessions=signal<Session[]>([]);stats=signal<Statistics|null>(null);
+  rooms=signal<Room[]>([]);games=signal<Game[]>([]);sessions=signal<Session[]>([]);stats=signal<Statistics|null>(null);
   loading=signal(false);error=signal("");syncingId=signal<string|null>(null);rollingBackId=signal<string|null>(null);
+  readonly showStatistics = signal(false);
+  readonly loadingStatistics = signal(false);
+  readonly sessionDays = computed(() => {
+    const days = new Map<string, Session[]>();
+    for (const item of this.sessions()) {
+      const date = item.started_at ? this.localDateTime(new Date(item.started_at)).slice(0, 10) : "";
+      const items = days.get(date);
+      if (items) items.push(item);
+      else days.set(date, [item]);
+    }
+    return Array.from(days, ([date, items]) => ({ date, items }));
+  });
+  readonly statisticsGroups = computed(() => {
+    const data = this.stats();
+    if (!data) return [];
+    return [
+      { title: "По локациям", rows: data.byLocation.map(row => ({ id: row.location_id, label: row.location, plays: row.player_plays, sessions: row.sessions })) },
+      { title: "По зонам", rows: data.byZone.map(row => ({ id: row.room_id, label: row.zone, plays: row.player_plays, sessions: row.sessions })) },
+      { title: "По играм", rows: data.byGame.map(row => ({ id: row.game_id, label: row.game, plays: row.player_plays, sessions: row.sessions })) },
+      { title: "По билетам", rows: data.byProduct.map(row => ({ id: row.product, label: row.product, plays: row.player_plays, sessions: row.sessions })) },
+    ];
+  });
   showForm=signal(false);editingId=signal<string|null>(null);
   readonly savingSession = signal(false);
   readonly sessionError = signal("");
   draft={roomId:"",gameId:"",startedAt:this.localDateTime(new Date()),endedAt:"",status:"RUNNING"};
   from=this.iso(new Date(Date.now()-30*86_400_000));to=this.iso(new Date());
   constructor(){
-    forkJoin({locations:this.http.get<Location[]>("/api/locations"),rooms:this.http.get<Room[]>("/api/rooms"),games:this.http.get<Game[]>("/api/games")}).subscribe({
-      next:result=>{this.locations.set(result.locations);this.rooms.set(result.rooms);this.games.set(result.games);this.draft.roomId=this.scopedRooms()[0]?.id||"";},
-      error:()=>this.error.set("Не удалось загрузить доступные локации."),
+    forkJoin({rooms:this.http.get<Room[]>("/api/rooms"),games:this.http.get<Game[]>("/api/games")}).subscribe({
+      next:result=>{this.rooms.set(result.rooms);this.games.set(result.games);this.draft.roomId=this.scopedRooms()[0]?.id||"";},
+      error:()=>this.error.set("Не удалось загрузить комнаты и игры."),
     });
     effect(onCleanup=>{
       if(!this.scope.ready())return;
       const locationId=this.scope.locationId();
-      untracked(()=>{this.sessions.set([]);this.stats.set(null);this.load(locationId);});
+      untracked(()=>{this.sessions.set([]);this.load(locationId);});
       onCleanup(()=>this.listing?.unsubscribe());
     });
   }
   load(locationId=this.scope.locationId()){
     this.listing?.unsubscribe();
-    this.loading.set(true);this.error.set("");
+    this.loading.set(true);
+    this.loadingStatistics.set(true);
+    this.stats.set(null);
+    this.error.set("");
     const query=new URLSearchParams({from:this.from,to:this.to});
     if(locationId)query.set("locationId",locationId);
-    this.listing=forkJoin({sessions:this.http.get<Session[]>(`/api/sessions?${query}`),stats:this.http.get<Statistics>(`/api/statistics/players?${query}`)}).subscribe({
-      next:result=>{this.sessions.set(result.sessions);this.stats.set(result.stats);this.loading.set(false);},
+    this.listing = new Subscription();
+    this.listing.add(this.http.get<Session[]>(`/api/sessions?${query}`).subscribe({
+      next:sessions=>{this.sessions.set(sessions);this.loading.set(false);},
       error:()=>{this.loading.set(false);this.error.set("Не удалось загрузить историю сессий.");},
-    });
+    }));
+    this.listing.add(this.http.get<Statistics>(`/api/statistics/players?${query}`).subscribe({
+      next:stats=>{this.stats.set(stats);this.loadingStatistics.set(false);},
+      error:()=>this.loadingStatistics.set(false),
+    }));
   }
   scopedRooms(){
     const locationId=this.scope.locationId();
@@ -132,7 +396,6 @@ export class SessionsComponent{
   }
   duration(seconds:number|null){if(seconds===null)return"—";const hours=Math.floor(seconds/3600);const minutes=Math.floor(seconds%3600/60);return hours?`${hours} ч ${minutes} мин`:`${minutes} мин`;}
   status(value:string){return({RUNNING:"Идёт",PAUSED:"Пауза",FINISHED:"Завершена",CANCELLED:"Отменена"} as Record<string,string>)[value]||value;}
-  category(value:string){return value==="UNKNOWN"?"Не указана":value;}
   isOwner(){try{return JSON.parse(atob((sessionStorage.getItem("access_token")||"").split(".")[1])).role==="OWNER"}catch{return false}}
   canManageSessions(){try{return["OWNER","ADMIN","OPERATOR"].includes(JSON.parse(atob((sessionStorage.getItem("access_token")||"").split(".")[1])).role)}catch{return false}}
   gamesForRoom(roomId:string){return this.games().filter(game=>game.room_id===roomId);}

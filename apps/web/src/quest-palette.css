@@ -110,7 +110,7 @@ app-inventory-count-phone, app-inventory-registration-phone {
   }
 
   :where(body.management-shell) :is(.booking-location,.payment-pill,.day-count,.day-total,.booking-count,
-      .mini-booking,.status-pill,.role-pill,.session-list .status,.avatar,.pill,.dot,.tag):not(:where(button, a)) {
+      .mini-booking,.status-pill,.role-pill,.avatar,.pill,.dot,.tag):not(:where(button, a)) {
     background-color: var(--qc-selected) !important;
     background-image: none !important;
     border-color: var(--qc-line) !important;

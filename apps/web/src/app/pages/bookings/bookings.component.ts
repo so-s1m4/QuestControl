@@ -119,19 +119,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
     </aside>
     <section #bookingContent>
       @let localBookings = bookingsForView();
-      @if (bookingFeeds().length && viewMode() === "list") {
-        <div class="mobile-booking-controls">
-          <label>Дата<input type="date" [(ngModel)]="externalDate" (ngModelChange)="loadExternal()" /></label>
-          <button type="button" class="back-calendar" (click)="openCalendar()">Календарь</button>
-        </div>
-        <div class="external-toolbar">
-          <label>Дата<input
-            type="date"
-            [(ngModel)]="externalDate"
-            (ngModelChange)="loadExternal()"
-          /></label>
-        </div>
-      }
       <div [class.calendar-viewport]="showCalendar()">
         @if (externalError() || catalogError() || (showCalendar() && calendarErrors().length)) {
           <div [class.calendar-notices]="showCalendar()" role="status">
@@ -228,17 +215,25 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       }
       @if (bookingFeeds().length && viewMode() === "list") {
         <div class="day-page-head">
-          <button type="button" class="back-calendar" (click)="openCalendar()">
-            ← К календарю
-          </button>
-          <div>
-            <span>Расписание на день</span>
-            <h3>{{ selectedDateTitle() }}</h3>
+          <div class="booking-day-controls">
+            <input
+              type="date"
+              class="booking-list-date"
+              aria-label="Дата броней"
+              [(ngModel)]="externalDate"
+              (ngModelChange)="loadExternal()"
+            />
+            <button type="button" class="back-calendar" (click)="openCalendar()">Календарь</button>
           </div>
-          <span class="day-total"
-            >{{ externalBookings().length }}
-            {{ bookingWord(externalBookings().length) }}</span
-          >
+          <div class="booking-day-info">
+            <div>
+              <span class="day-kicker">Расписание на день</span>
+              <h3>{{ selectedDateTitle() }}</h3>
+            </div>
+            <span class="day-total">
+              {{ externalBookings().length }} {{ bookingWord(externalBookings().length) }}
+            </span>
+          </div>
         </div>
         @if (externalLoading()) {
           <p class="muted">Загружаем расписание…</p>
@@ -540,18 +535,9 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
   `,
   styles: [
     `
-      .mobile-booking-controls, .mobile-list-button { display: none; }
-      .external-toolbar {
-        display: flex;
-        justify-content: flex-end;
-        align-items: end;
-        margin-top: 24px;
-      }
+      .mobile-list-button { display: none; }
       .muted {
         color: var(--muted);
-      }
-      .external-toolbar label {
-        max-width: 220px;
       }
       .calendar-card {
         position: relative;
@@ -716,17 +702,24 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         font-weight: 700;
       }
       .day-page-head {
-        display: flex;
-        align-items: center;
-        gap: 16px;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: start;
+        gap: 12px 20px;
         margin-top: 18px;
         padding: 18px 20px;
-        border: 1px solid #dfe3f4;
+        border: 1px solid var(--qc-line);
         border-radius: 14px;
-        background: linear-gradient(135deg, #fff, #f7f8ff);
+        background: var(--qc-surface);
       }
-      .day-page-head div { flex: 1; }
-      .day-page-head div > span {
+      .booking-day-info {
+        grid-area: 1 / 1;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px 16px;
+      }
+      .day-kicker {
         color: var(--muted);
         font-size: 11px;
         font-weight: 700;
@@ -736,6 +729,24 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         margin: 4px 0 0;
         font-size: 22px;
         text-transform: capitalize;
+      }
+      .booking-day-controls {
+        grid-area: 1 / 2;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .booking-list-date {
+        order: 1;
+        width: 156px;
+        min-width: 0;
+        min-height: 44px;
+        padding: 8px 10px;
+      }
+      .booking-day-controls .back-calendar {
+        min-height: 44px;
+        padding: 8px 12px;
+        white-space: nowrap;
       }
       .back-calendar {
         background: #eef0ff;
@@ -1222,11 +1233,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         }
       }
       @media (max-width: 900px) {
-        .external-toolbar {
-          align-items: stretch;
-          flex-direction: column;
-          gap: 12px;
-        }
         .schedule article {
           grid-template-columns: 64px 1fr;
         }
@@ -1254,38 +1260,35 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         }
       }
       @media (max-width: 760px) {
-        .external-toolbar,
-        .day-page-head .back-calendar { display: none; }
-        .mobile-booking-controls {
+        .day-page-head { display: contents; }
+        .booking-day-controls {
           position: sticky;
           z-index: 15;
           top: 0;
           display: grid;
           grid-template-columns: minmax(0, 1fr) auto;
-          gap: 10px;
-          align-items: end;
-          width: 100%;
-          max-width: 100%;
-          overflow: hidden;
-          margin: -4px -2px 12px;
-          padding: 10px;
-          border: 1px solid #e1e5ed;
+          margin-bottom: 12px;
+          padding: 8px;
+          border: 1px solid var(--qc-line);
           border-radius: 14px;
-          background: #f4f6faed;
-          box-shadow: 0 8px 24px #19213a0d;
-          backdrop-filter: blur(14px);
+          background: var(--qc-surface);
+          box-shadow: 0 4px 12px var(--qc-shadow);
         }
-        :host-context(.dark-theme) .mobile-booking-controls {
-          border-color: var(--line);
-          background: var(--surface);
-          box-shadow: 0 8px 24px #0004;
+        .booking-list-date {
+          order: 0;
+          display: block;
+          width: 100%;
+          appearance: none;
+          -webkit-appearance: none;
         }
-        .mobile-booking-controls label { min-width: 0; max-width: 100%; overflow: hidden; gap: 5px; color: #788295; font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
-        :host-context(.dark-theme) .mobile-booking-controls label { color: var(--muted); }
-        .mobile-booking-controls input { display: block; width: 100%; min-width: 0; min-height: 44px; padding: 9px 10px; border-color: #d8dde7; background: #fff; font-size: 14px !important; text-transform: none; letter-spacing: 0; }
-        .mobile-booking-controls input[type="date"] { width: 100%; appearance: none; -webkit-appearance: none; }
-        .mobile-booking-controls input[type="date"]::-webkit-date-and-time-value { min-width: 0; text-align: left; }
-        .mobile-booking-controls .back-calendar, .mobile-list-button { min-height: 44px; }
+        .booking-list-date::-webkit-date-and-time-value { min-width: 0; text-align: left; }
+        .booking-day-info {
+          padding: 14px 16px;
+          border: 1px solid var(--qc-line);
+          border-radius: 14px;
+          background: var(--qc-surface);
+        }
+        .mobile-list-button { min-height: 44px; }
         .qr-dialog {
           padding: 26px 18px 20px;
         }
@@ -1324,13 +1327,6 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         .calendar-day:not(.today) .day-number { line-height: 25px; }
         .day-count { padding-block: 0; }
         .day-bookings { display: none; }
-        .day-page-head {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) auto;
-        }
-        .day-total {
-          justify-self: start;
-        }
         .schedule article {
           grid-template-columns: 58px minmax(0, 1fr);
           padding: 15px 13px;

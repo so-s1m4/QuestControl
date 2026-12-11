@@ -367,10 +367,10 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section :is(inpu
 }
 html.dark-theme body.management-shell main:not(.checkin-page) > section :is(
   article,.panel,.toolbar,.summary article,.inventory-list>article,.new-item,
-  .time-title,.month-summary article,.time-table,.roster,.empty-week,
+  .time-table,.roster,.empty-week,
   .item-modal,.item-settings,.modal-history,.today-panel,.cards article,.rooms article,
   .calendar-card,.day-page-head,.schedule article,.editor,.filters,
-  .metric-grid article,.breakdowns article,.session-list article,.headset-base-settings,
+  .headset-base-settings,
   .camera-table,.archived,.stat-card,.panel-section,.editor-panel,.sample-actions-bar,
   .card,.source,.event,.dialog,.room-grid>article,.workspace-bar,.camera-list,.my-shift,
   .editor-bar,.zone-editor,.tabs button,.signature-pad,.generator-side,.generator-heading
@@ -536,7 +536,7 @@ html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.bac
   background: #191919 !important;
   color: #c7c7c3 !important;
 }
-html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.stats-grid article.accent,.month-summary article.total,.my-shift.has-shift) {
+html.dark-theme body.management-shell main:not(.checkin-page) > section :is(.stats-grid article.accent,.my-shift.has-shift) {
   border-color: #3c3c3c !important;
   background: linear-gradient(145deg,#191919,#111) !important;
 }
@@ -730,8 +730,7 @@ html.dark-theme app-bookings {
 }
 
 app-bookings > main > section :is(
-  .mobile-booking-controls label,.weekdays span,.calendar-day.outside .day-number,
-  .calendar-head div > span,.day-page-head div > span
+  .weekdays span,.calendar-day.outside .day-number,.calendar-head div > span,.day-kicker
 ) {
   color: var(--booking-secondary-ink);
 }
@@ -803,7 +802,7 @@ html.dark-theme body.management-shell app-bookings .record-dialog p.record-error
   color: var(--booking-error-ink);
 }
 
-html.dark-theme body.management-shell app-bookings > main > section :is(.mobile-booking-controls label,.date > span:not(.pill)) {
+html.dark-theme body.management-shell app-bookings > main > section .date > span:not(.pill) {
   color: var(--booking-secondary-ink);
 }
 
