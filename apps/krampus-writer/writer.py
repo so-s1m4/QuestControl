@@ -31,27 +31,29 @@ class Writer(BaseHTTPRequestHandler):
                 topic = matcher.match(request["question"], request["cards"])
                 return self.reply({"id": topic})
             if self.path == "/guide":
-                # A multilingual similarity match nominates a reported checkpoint.
-                # A constrained second pass checks whether the player really reports it.
                 steps = request["steps"]
                 cards = [{"id": str(i), "examples": list(row.values())} for i, row in enumerate(steps)]
-                cards.append({"id": "stuck", "examples": ["I still cannot work out what to do.",
-                             "Mir ist noch immer nicht klar, wie es weitergeht.", "Нам всё ещё непонятно, подскажи подробнее."]})
-                match = matcher.match(request["question"], cards)
-                if match is None and not request["previous"]:
-                    return self.reply({})
-                context = {"recent_dialogue": request["previous"], "current_puzzle": request["puzzle"],
-                           "sensor_evidence": request["evidence"], "current_step": steps[request["step"]].get("en", steps[request["step"]]["de"]),
-                           "possible_report": steps[int(match)].get("en", steps[int(match)]["de"]) if match not in (None, "stuck") else None,
-                           "question": request["question"]}
-                task = ("Interpret the LAST player utterance in context. 0 unrelated, ambiguous or new topic. "
-                        "1 player is stuck on this same clue. 2 player explicitly reports completing possible_report. "
-                        "A hint or question does not establish completion. Respond with one digit.")
-                prompt = "<|im_start|>system\n" + task + "<|im_end|>\n<|im_start|>user\n" + json.dumps(context, ensure_ascii=False) + "<|im_end|>\n<|im_start|>assistant\n"
-                choice = model(prompt, grammar=grammar, max_tokens=1, temperature=0)["choices"][0]["text"].strip()
-                if choice == "2" and context["possible_report"]:
-                    return self.reply({"done": int(match)})
-                return self.reply({"intent":"stuck"} if choice == "1" and request["previous"] else {})
+                cards.append({"id": "stuck", "examples": [
+                    "I still cannot work out what to do. Can you explain that hint?",
+                    "Aber wie soll mir das weiterhelfen?", "Mir ist noch immer nicht klar, wie es weitergeht.",
+                    "Нам всё ещё непонятно, подскажи подробнее.", "И что мне теперь с этим делать?"]})
+                cards.append({"id": "other", "examples": [
+                    "What time is it?", "We want to talk about something else.",
+                    "Wir haben eine Frage zu einer anderen Aufgabe.", "Мы спрашиваем о другой загадке."]})
+                if request["previous"] and request["mode"] == "ask":
+                    cards.extend([
+                        {"id":"yes","examples":["Yes, we already did that.", "Das haben wir schon erledigt.", "Да, это уже сделали."]},
+                        {"id":"no","examples":["No, we have not done that yet.", "So weit sind wir noch nicht.", "Нет, мы этого ещё не делали."]}])
+                match = matcher.match(request.get("report") or request["question"], cards)
+                if match == "yes":
+                    return self.reply({"done":request["step"]})
+                if match == "no":
+                    return self.reply({"intent":"detail"})
+                if match == "stuck" and request["previous"]:
+                    return self.reply({"intent":"stuck"})
+                if match and match.isdigit() and request.get("report"):
+                    return self.reply({"done":int(match)})
+                return self.reply({})
             # The decoder can only select a rendering of the supplied level.
             context = {k: request[k] for k in ("question", "puzzle", "facts", "scene", "sensorEvidence", "struggle", "previous") if k in request}
             context["hint"] = request["options"][0]

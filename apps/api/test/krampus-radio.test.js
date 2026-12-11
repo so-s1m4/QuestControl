@@ -182,6 +182,27 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const questionKey=crypto.randomUUID();
   await pg.query("UPDATE krampus_radio_state SET question=$1 WHERE session_id=$2",[JSON.stringify({key:questionKey}),session]);
   const turn={session,epoch:1,questionKey};
+  await t.test("operator dialogue remembers only played instructions and branches on the reported step",async()=>{
+    const card=(await pg.query("SELECT cards FROM krampus_radio_book")).rows[0].cards.find(c=>c.id==="knife");
+    const steps=card.guide;
+    const ask=question=>call(base+"/proposal",{...turn,question});
+    const play=async(question)=>{
+      const hint=await ask(question);
+      const {createHash}=await import("node:crypto");
+      const key=createHash("sha256").update(JSON.stringify([hint.answer,"ru","winter",voiceProfile.version,null])).digest("hex");
+      await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[key,Buffer.from("fixture")]);
+      const draft=await call(base+"/draft",{...turn,question,answer:hint.answer});
+      await pg.query("UPDATE krampus_radio_draft SET status='finished',started_at=clock_timestamp() WHERE id=$1",[draft.id]);
+      return draft;
+    };
+    const first=await play(steps[0].done.ru);
+    assert.equal(first.answer,steps[1].hint.ru);
+    const second=await play("Я всё равно не понимаю");
+    assert.equal(second.answer,steps[1].ask.ru);
+    assert.equal((await ask("Уже выбрали")).answer,steps[2].hint.ru);
+    assert.equal((await ask("Ещё нет")).answer,steps[1].hint.ru);
+    await pg.query("DELETE FROM krampus_radio_draft WHERE id=ANY($1::uuid[])",[[first.id,second.id]]);
+  });
   await t.test("semantic matching can select a book topic but cannot compose a hint or override an alert",async()=>{
     const matcher=express();matcher.use(express.json());
     let id="grid",calls=0,prepared;
