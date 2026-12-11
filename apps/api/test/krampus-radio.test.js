@@ -464,6 +464,10 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await t.test("the conversation journal preserves original and corrected words, and only heard answers",async()=>{
     await pg.query("INSERT INTO krampus_radio_utterance(question_key,session_id,original,language,kind) VALUES($1,$2,'Ich sehe ein Kitter.','de','question')",[questionKey,session]);
     await call(base+"/correction",{session,key:questionKey,text:"Ich sehe ein Gitter."});
+    for(const answer of ["Nur am Bedienpult.","Schaut unten rechts."]){
+      const key=hashAudio("sha256").update(JSON.stringify([answer,"ru","winter",voiceProfile.version,null])).digest("hex");
+      await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[key,Buffer.from("fixture")]);
+    }
     const rejected=await call(base+"/draft",{...turn,question:"Ich sehe ein Gitter.",answer:"Nur am Bedienpult."});
     await call(base+"/"+rejected.id+"/reject",{});
     const played=await call(base+"/draft",{...turn,question:"Ich sehe ein Gitter.",answer:"Schaut unten rechts."});

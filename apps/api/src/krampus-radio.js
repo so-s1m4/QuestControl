@@ -274,7 +274,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     if(refresh && row.automatic!==false && row.cards.some(card=>card.sensor)){
       const response=await roomAgentRequest(room.id,"krampus",{operation:"sensors"});
       const values=response.success&&!response.result?.stale?response.result?.values:null;
-      const matches=row.cards.filter(card=>values&&card.sensor&&values[card.sensor.key]===card.sensor.value);
+      const matches=row.cards.filter(card=>values&&card.sensor&&card.sensor.key!=="spareTable"&&values[card.sensor.key]===card.sensor.value);
       const puzzle=matches.length===1?matches[0].id:null;
       if(puzzle!==row.puzzle){
         await db.query(`INSERT INTO krampus_radio_state(session_id,puzzle,epoch) VALUES($1,$2,1)
