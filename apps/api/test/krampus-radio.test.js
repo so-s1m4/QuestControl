@@ -300,13 +300,15 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       ["Aufm Tisch liegt a Buch und a Kelch","ritual-table",/Buch, Kelch/],
       ["Aufentisch liegt Abuch und Akech.","ritual-table",/Buch, Kelch/],
       ["Aufentisch liegt A-Buch und A-Kilch.","ritual-table",/Buch, Kelch/],
+      ["Ich habe erst angefangen, aber ich verstehe nicht, wie ich in andere Zimmer gehen kann. Was soll ich jetzt machen?","grid",/Gitter|Stäbe/i],
+      ["Ich sehe ein Kitter und sonst nichts.","grid",/rechten unteren Teil/i],
       ["Beim Gitter samma angstanden, wie kumm ma da raus?","grid",/Gitter|Stäbe/i]
     ]){
       const p=await ask(question);
       assert.equal(p.topicId,id,question);assert.match(p.answer,expected,question);
     }
     assert.doesNotMatch((await ask("Mir ham ned am Seil zogn")).answer,/Sockel/);
-    for(const q of ["Я всё равно не выкупаю","Я всё ещё не понимаю","I still don’t get it","Ich verstehe es immer noch nicht","I kapier des trotzdem ned","Wir geht’s weiter.","Und wia geht’s weiter?","I kenn mi nimmer aus","Wos mach ma jetzt?"])assert.equal(isFollowUp(q),true,q);
+    for(const q of ["Nein, ich sehe nichts besonders.","Na, i seh nix Besonderes.","Я всё равно не выкупаю","Я всё ещё не понимаю","I still don’t get it","Ich verstehe es immer noch nicht","I kapier des trotzdem ned","Wir geht’s weiter.","Und wia geht’s weiter?","I kenn mi nimmer aus","Wos mach ma jetzt?"])assert.equal(isFollowUp(q),true,q);
     for(const q of ["Bitte hörts auf, i will aus dem Spiel raus","Ich will raus aus dem Raum","Bitte hört’s auf!","Bitte hört's auf, evil aus dem Spiel aus."])assert.equal(classify(q),"help",q);
     assert.equal(classify("Die Maskn sagt nix"),"fault");
     await pg.query("UPDATE krampus_radio_book SET language='ru'");
@@ -436,6 +438,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const unheard=await call(base+"/draft",{...turn,question:"Что с решёткой?"});
     const next=await call(base+"/proposal",{...turn,question:"А что дальше?"});
     assert.equal(next.topicId,"ankh");assert.match(next.answer,/подставк/);
+    assert.equal((await call(base+"/proposal",{...turn,question:"Nein, ich sehe nichts besonders."})).topicId,"ankh");
     await call(base+"/"+unheard.id+"/reject",{});
     assert.equal((await call(base+"/proposal",{...turn,question:"Мы смотрели на решётку. Что делать с маской?"})).topicId,"crystal");
     await pg.query("UPDATE krampus_radio_draft SET started_at=now()-interval '6 minutes' WHERE id=$1",[rope.id]);

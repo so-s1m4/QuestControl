@@ -77,6 +77,7 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <button [disabled]="busy||!question.trim()" (click)="prepare()">Подготовить подсказку</button>
 @if(answer){<label>Что услышат игроки<textarea [readonly]="!editing" [ngModel]="answer" (ngModelChange)="answer=$event" rows="3"></textarea></label>
 @if(audio){<audio [src]="audio" controls preload="auto"></audio><small>Предпрослушивание на устройстве оператора</small>}
+@if(!audio && !editing && draft?.status==='draft'){<button [disabled]="busy" (click)="retryAudio()">Загрузить запись ещё раз</button>}
 <div class="actions">
 <button class="send" [disabled]="busy||editing||!audio||draft?.status!=='draft'" (click)="send()">Отправить в комнату</button>
 <button [disabled]="busy||clarifying||draft?.status!=='draft'||draft?.level===0" (click)="prepare((draft?.level||0)-1)">Мягче</button>
@@ -123,7 +124,7 @@ export class RadioComponent implements OnInit,OnDestroy{
     await this.run(async()=>{this.book=await firstValueFrom(this.http.get<Book|null>(this.base+"/book"));this.catalog=structuredClone(this.book?.cards||[]);});
     void this.poll();
   }
-  private async run(fn:()=>Promise<void>){if(this.busy)return;this.busy=true;this.error="";try{await fn();}catch(e:any){this.error=e.error?.error||e.message||"Нет соединения";}finally{this.busy=false;this.cd.markForCheck();}}
+  private async run(fn:()=>Promise<void>){if(this.busy)return;this.busy=true;this.error="";try{await fn();}catch(e:any){this.error=e.status===429?"Слишком много запросов. Повторите после короткой паузы.":e.error?.error||e.message||"Нет соединения";}finally{this.busy=false;this.cd.markForCheck();}}
   private clear(){this.generation++;this.clarifying=false;this.topicName="";this.sensorReason="";this.tableReading=undefined;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
   private async discard(){const old=this.draft;this.clear();if(old?.status==="draft")await this.post("/"+old.id+"/reject",{});}
   private async poll(){
@@ -232,10 +233,15 @@ export class RadioComponent implements OnInit,OnDestroy{
     this.sensorReason=proposed.reason||"";this.tableReading=proposed.tableReading;this.clarifying=proposed.clarifying;this.topicName=input.questionKey?(this.book?.cards.find(c=>c.id===proposed.topicId)?.name||""):"";
     this.answer=proposed.answer;this.cd.markForCheck();
     const d=await this.post<Draft>("/draft",{...input,tableReading:proposed.tableReading,level:proposed.level,answer:proposed.answer});
-    const blob=await firstValueFrom(this.http.get(this.base+"/"+d.id+"/audio",{responseType:"blob"}));
     if(this.closed||this.generation!==version||this.session!==sid)return;
-    this.answer=d.answer;this.audio=URL.createObjectURL(blob);this.draft=d;
+    this.answer=d.answer;this.draft=d;await this.loadAudio(d,sid);
   });}
+  retryAudio(){return this.run(async()=>{if(this.draft?.status==="draft")await this.loadAudio(this.draft,this.session);});}
+  private async loadAudio(d:Draft,sid:string){
+    const blob=await firstValueFrom(this.http.get(this.base+"/"+d.id+"/audio",{responseType:"blob"}));
+    if(this.closed||this.draft!==d||this.session!==sid)return;
+    this.audio=URL.createObjectURL(blob);
+  }
   edit(){if(this.editing)return this.prepare(this.draft?.level,this.answer);
     return this.run(async()=>{if(this.draft)await this.post("/"+this.draft.id+"/reject",{});this.editing=true;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";});}
   reject(){return this.run(async()=>{await this.discard();this.questionKey="";this.qr="";this.alert="";this.questionKey=this.state?.question?.key||"";this.alert="Подсказка отклонена";});}

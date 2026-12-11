@@ -123,6 +123,10 @@ function continuesObservedStep(card,preceding,question,mentioned){
   return card.observations?.some(row=>!row.contextOnly&&row.clues.some(clue=>
     tokens(clue).some(term=>term.length>=3&&shared.some(word=>word.startsWith(term)))));
 }
+function gridObservationLevel(card,text){
+  if(card?.id!=="grid")return 0;
+  return /\b(?:sehe?|sehen) (?:nur (?:ein|das) gitter|(?:ein|das) gitter und sonst nichts)\b/iu.test(matchingTranscript(text))?1:0;
+}
 async function resolveTopic(text,book,previous){
   text=matchingTranscript(text);
   const clauses=text.trim().split(/[.!?;]+|,\s*(?=(?:aber|а теперь|but now)\s)/iu).map(s=>s.trim()).filter(Boolean);
@@ -161,6 +165,12 @@ async function resolveTopic(text,book,previous){
   if(matches.length){
     const selected=selectTopic(matches,focused);
     return {card:selected??(matches.length>1&&!words.some(w=>["или","oder","or"].includes(w))?matches.find(c=>c.id===previous?.puzzle):undefined)};
+  }
+  if(/\b(?:erst|gerade|grad|eben) (?:angefangen|begonnen|gestartet)\b/iu.test(text)
+    && /\b(?:ins?|in (?:den|einen|das|die)) (?:andere[nms]?|nächste[nms]?) (?:zimmer|raum|räume)\b/iu.test(text)
+    && /\b(?:gehen|kommen|komme|gelangen|gelange|weiter)\b/iu.test(text)){
+    const card=book.cards.find(c=>c.id==="grid");
+    if(card)return {card,reason:"Команда только начала игру и ищет проход в следующую комнату."};
   }
   const contextual=book.cards.filter(card=>observations(card,words).some(row=>row.contextOnly));
   if(contextual.length){
@@ -430,7 +440,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const same=card&&prior?.puzzle===card.id;
       const reports=card&&!tentative?reportedObservations(card,text):[];
       if(card&&row)reports.unshift(row);
-      const level=tentative?1:Math.max(same?Math.min(2,prior.level+(followUp?1:0)):0,observedLevel(reports));
+      const level=tentative?1:Math.max(same?Math.min(2,prior.level+(followUp?1:0)):0,observedLevel(reports),gridObservationLevel(card,text));
       const mentioned=(same?prior.inventory:0)|(inventory??0);
       const report=reports.find(row=>row.next);
       const observation=report?card.observations.indexOf(report):same?prior.observation:-1;
@@ -448,7 +458,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const intent=decision??(!tentative&&!followUp&&!inventory&&card?await interpretGuide(text,card,priorGuide,null):null);
       const useGuide=Number.isInteger(intent?.done)||priorGuide?.mode!=="legacy"||answer===clarification[language];
       const firstStep=!same&&!tentative&&!report&&!level&&card?.id!=="ritual-table"&&!card?.recordings?.[language]?.[0];
-      const guided=!tentative&&(!report||Number.isInteger(intent?.done))&&useGuide?guideReply(card,priorGuide,intent??(firstStep?{intent:"start"}:null),language,text):null;
+      const guided=!tentative&&!gridObservationLevel(card,text)&&(!report||Number.isInteger(intent?.done))&&useGuide?guideReply(card,priorGuide,intent??(firstStep?{intent:"start"}:null),language,text):null;
       if(guided)answer=guided.answer;
       const memory=guided?.memory??legacyGuide(card,priorGuide,text,answer,language);
       // Audio comes only from the server-selected hint. The demo has no room command.
@@ -565,7 +575,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       fixedAnswer=report.next[c.language]??clarification[c.language];
       observation=card.observations.indexOf(report);
     }
-    if(v.questionKey&&!confirmed&&(!fixedAnswer||Number.isInteger(decision?.done)&&!withTable)&&!rule&&!inventory&&v.level===undefined){
+    if(v.questionKey&&!confirmed&&!gridObservationLevel(card,v.question)&&(!fixedAnswer||Number.isInteger(decision?.done)&&!withTable)&&!rule&&!inventory&&v.level===undefined){
       const memory=previous?.puzzle===card.id?previous.guide_memory:null;
       const intent=decision??await interpretGuide(v.question,card,memory,reason??reading);
       if(Number.isInteger(intent?.done)||memory?.mode!=="legacy"||previous?.level===2){
@@ -576,7 +586,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     if(fixedAnswer)return {c,card,answer:v.answer||fixedAnswer,level:v.level??0,reading,reason,fixed:true,observation};
     const prior=await one(`SELECT max(level) AS level FROM krampus_radio_draft WHERE session_id=$1 AND puzzle=$2
       AND epoch=$3 AND revision=$4 AND table_reading IS NOT DISTINCT FROM $5 AND started_at IS NOT NULL`,[c.id,card.id,c.epoch,c.revision,reading]);
-    const floor=confirmed?0:observedLevel(reports);
+    const floor=confirmed?0:Math.max(observedLevel(reports),gridObservationLevel(card,v.question));
     const level=v.level??Math.max(floor,Math.min(2,(prior.level??-1)+1));
     if(floor>0)reason=[reason,"Команда уже описала этот признак загадки."].filter(Boolean).join(" ");
     const previousRow=previous?.puzzle===card.id?card.observations?.[previous.dialogue_observation]:null;

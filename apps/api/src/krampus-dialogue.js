@@ -9,10 +9,12 @@ const spokenGerman=new Map(Object.entries({
   samma:"sind wir",san:"sind",hamma:"haben wir",gemma:"gehen wir",jetza:"jetzt"
 }));
 export function matchingTranscript(text){
-  return text.replace(/[\p{L}]+/gu,w=>spokenGerman.get(w.toLowerCase())??w);
+  return text.replace(/[\p{L}]+/gu,w=>spokenGerman.get(w.toLowerCase())??w)
+    .replace(/(\b(?:sehe?|sehen|seh ma) (?:nur )?(?:ein|das) )kitter\b/giu,"$1Gitter");
 }
 
 const followUps=[
+  /^(?:nein |na )?(?:ich sehe?|wir sehen|i seh) (?:da |hier |dort )?nichts (?:besonderes|besonders|besonder s)$/,
   /^(?:(?:но|ну|да|я|мы|так|всё|все|равно|ещё|еще|пока|вообще|ничего|это|до сих пор) )*не (?:понимаю|понимаем|понял[аи]?|понятно|выкупаю|выкупаем|догоняю)(?: (?:это|что делать|что делать дальше))?$/,
   /^(?:(?:ja|also|aber|ich|wir|i|des|das|es) )*(?:versteh(?:e|en)?|kapier(?:e|en)?|check(?:e|en)?|verstehs|checks)(?: (?:ich|i|wir|es|s|das|des|immer|noch|trotzdem|einfach|halt|überhaupt|gar|irgendwie|leider))* (?:nicht|nichts)(?: (?:was (?:ich|wir|i|ma) (?:jetzt |da )?(?:machen|tun) (?:soll|sollen|muss|müssen)|wie (?:das|es|des) (?:jetzt )?(?:geht|weitergeht)))?$/,
   /^(?:but |yeah |sorry )*(?:i|we) (?:still |really )?(?:don t|do not|can t|cannot) (?:understand(?: (?:it|that))?|get (?:it|that)|figure (?:it|that) out)$/,

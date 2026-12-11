@@ -139,10 +139,21 @@ app.set("trust proxy", env.TRUST_PROXY);
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: env.CORS_ORIGIN.split(","), credentials: true }));
 app.use(express.json({ limit: "9mb" }));
-app.use(rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true, legacyHeaders: false, skip:req=>req.path==="/krampus-radio/channel"||req.path.startsWith("/vr/sankt-poelten/proxy/")||/^\/rooms\/[0-9a-f-]{36}\/krampus-radio\/(session\/[0-9a-f-]{36}|[0-9a-f-]{36}\/status)$/.test(req.path) }));
+const radioRoomPath=/^\/rooms\/[0-9a-f-]{36}\/krampus-radio(?:\/|$)/;
+const radioPollPath=/^\/(?:session\/[0-9a-f-]{36}|[0-9a-f-]{36}\/status)$/;
+const radioAudioPath=/^\/[0-9a-f-]{36}\/audio$/;
+app.use(rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true, legacyHeaders: false,
+  skip:req=>req.path==="/krampus-radio/channel"||req.path.startsWith("/vr/sankt-poelten/proxy/")||radioRoomPath.test(req.path) }));
 
 app.use("/krampus-radio/channel",rateLimit({windowMs:60000,limit:120,standardHeaders:true,legacyHeaders:false}));
-app.use("/rooms/:id/krampus-radio",rateLimit({windowMs:60000,limit:180,standardHeaders:true,legacyHeaders:false}));
+const radioPollLimit=rateLimit({windowMs:60000,limit:600,standardHeaders:true,legacyHeaders:false});
+const radioAudioLimit=rateLimit({windowMs:60000,limit:120,standardHeaders:true,legacyHeaders:false});
+const radioCommandLimit=rateLimit({windowMs:60000,limit:180,standardHeaders:true,legacyHeaders:false});
+app.use("/rooms/:id/krampus-radio",(req,res,next)=>{
+  if(req.method==="GET"&&radioPollPath.test(req.path))return radioPollLimit(req,res,next);
+  if(req.method==="GET"&&radioAudioPath.test(req.path))return radioAudioLimit(req,res,next);
+  return radioCommandLimit(req,res,next);
+});
 
 const server = http.createServer(app);
 const vrVncServer = new WebSocketServer({ noServer:true });
