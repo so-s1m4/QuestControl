@@ -144,11 +144,47 @@ const afterGate={
 function passedGate(text){
   return text.toLowerCase().split(/[.!?;,]+|\b(?:aber|but)\b| но /u).some(clause=>{
     if(/\b(?:nicht|noch nicht|wenn|if|not|aren.t|haven.t|wie|how)\b|(?:^| )(?:не|если|как) /u.test(clause))return false;
-    return /\b(?:bin|sind|samma) (?:eh |ja )?(?:schon|bereits) (?:auf (?:der )?andere[nr]? seite|drüben|durch|drin)\b|\b(?:already (?:on the other side|through|inside)|got (?:through|past) the gate)\b|(?:мы|я) (?:уже )?(?:на другой стороне|прошли|прош[её]л|прошла|пролезли)/u.test(clause);
+    return /\b(?:bin|sind|samma) (?:eh |ja )?(?:schon|bereits) (?:(?:seit )?(?:[0-9]+|[a-zäöü]+) minuten? )?(?:auf (?:der )?andere[nr]? seite|drüben|durch|drin)\b|\b(?:already (?:on the other side|through|inside)|got (?:through|past) the gate)\b|(?:мы|я) (?:уже )?(?:на другой стороне|прошли|прош[её]л|прошла|пролезли)/u.test(clause);
   });
 }
 const starQuestion={de:"Meint ihr den Stern am Tisch oder die Sterne über euch?",en:"Do you mean the star on the table or the stars overhead?",ru:"Вы про звезду на столе или про звёзды над головой?"};
-async function resolveTopic(text,book,previous){
+const chooseObject={
+  de:"Wählt einen Gegenstand, den ihr zuletzt untersucht habt. Was habt ihr damit gemacht, und was hat sich dabei verändert?",
+  en:"Pick one object you just examined. What did you do with it, and what changed?",
+  ru:"Выберите один предмет, который вы уже осмотрели. Что вы с ним сделали и что изменилось?"
+};
+const askOperator={
+  de:"Die Spielleitung hört mit. Sagt ihr kurz, wobei ihr gerade feststeckt.",
+  en:"Tell the operator where you are stuck so they can help you directly.",
+  ru:"Скажите оператору, на чём вы застряли, чтобы он мог помочь вам напрямую."
+};
+
+export async function resolveTopic(text,book,previous){
+  const result=await matchTopic(text,book,previous);
+  if(book.topicOverride)return result;
+  const turns=book.dialogue??[];
+  const lastHint=turns.findLast(t=>t.role==="krampus")?.text??previous?.asked;
+  const gridTurn=turns.findLastIndex(t=>t.role==="krampus"&&t.puzzle);
+  const gridWasLast=gridTurn>=0?turns[gridTurn].puzzle==="grid":previous?.puzzle==="grid"||book.puzzle==="grid";
+  const passed=gridWasLast&&(passedGate(text)||turns.slice(gridTurn+1).some(t=>t.role==="player"&&passedGate(t.text)));
+  if(result.card&&!(passed&&result.card.id==="grid"&&!questionTopic(text,book.cards).some(c=>c.id==="grid")))return result;
+  if(result.prompt&&result.prompt!==afterGate&&result.prompt!==clarification)return result;
+  if(Object.values(chooseObject).includes(lastHint)||Object.values(askOperator).includes(lastHint))
+    return {prompt:askOperator,reason:"Тему не удалось уточнить. Оператор может ответить сам."};
+  if(Object.values(clarification).includes(lastHint)||Object.values(afterGate).includes(lastHint)){
+    const wantsDirection=/(?:was (?:soll ich|sollen wir|mach ma|machen wir)|what (?:should|can|do) (?:we|i)|что (?:нам |мне )?(?:делать|попробовать))/iu.test(text);
+    const bear=book.cards.find(card=>card.id==="ankh");
+    const alreadyDiscussed=turns.some(t=>t.puzzle==="ankh"||/(?:bär|bear|медвед|вер[её]в|schnur|ankh|анкх)/iu.test(t.text));
+    const alreadyTriggered=book.evidence?.events?.some(e=>["pulledRope","activatedMask"].includes(e.action))
+      ||book.evidence?.readings?.some(r=>r.key==="table4"&&r.value===0);
+    if(passed&&wantsDirection&&bear&&!alreadyDiscussed&&!alreadyTriggered)
+      return {card:bear,reason:"Команда прошла решётку и просит направление. Предлагаем начать с медведя."};
+    return {prompt:chooseObject,reason:passed?"Команда уже прошла решётку. Уточняем действие с одним предметом.":"Общий вопрос уже звучал. Просим описать действие с одним предметом."};
+  }
+  if(passed)return {prompt:afterGate,reason:"Команда сообщила, что прошла решётку."};
+  return result;
+}
+async function matchTopic(text,book,previous){
   const request=tokens(text).join(" ").replace(/^(?:(?:hallo|hey|hello|hi|привет|здравствуйте|bitte|please|пожалуйста) )+/u,"").replace(/ (?:bitte|please|пожалуйста)$/u,"");
   const generic=/^(?:(?:wie )?(?:wir brauchen|brauchen wir|ich brauche|wir hätten gern|können wir|mir brauchen|mia brauchn) (?:einen |an |a )?(?:tipp|hinweis|hilfe)(?: bekommen)?|(?:we need|i need|can we get|could we have) (?:a )?(?:hint|clue)|(?:нам нужна|мне нужна|можно|дайте)(?: нам)? подсказк[ау]|подсказка|ein tipp|a hint)$/u.test(request);
   if(generic&&!previous?.puzzle&&!book.topicOverride&&!(book.automatic===false&&book.puzzle)){
