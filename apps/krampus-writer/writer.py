@@ -19,7 +19,7 @@ class Writer(BaseHTTPRequestHandler):
         try:
             length = int(self.headers["Content-Length"])
             limit = 128000 if self.path == "/phrase" else 4 * 1024 * 1024
-            if self.path not in ("/phrase", "/topic", "/topics/prepare") or not 1 <= length <= limit:
+            if self.path not in ("/phrase", "/topic", "/topics/prepare", "/guide") or not 1 <= length <= limit:
                 return self.send_error(400)
             request = json.loads(self.rfile.read(length))
             if self.path == "/topics/prepare":
@@ -30,6 +30,28 @@ class Writer(BaseHTTPRequestHandler):
             if self.path == "/topic":
                 topic = matcher.match(request["question"], request["cards"])
                 return self.reply({"id": topic})
+            if self.path == "/guide":
+                # A multilingual similarity match nominates a reported checkpoint.
+                # A constrained second pass checks whether the player really reports it.
+                steps = request["steps"]
+                cards = [{"id": str(i), "examples": list(row.values())} for i, row in enumerate(steps)]
+                cards.append({"id": "stuck", "examples": ["I still cannot work out what to do.",
+                             "Mir ist noch immer nicht klar, wie es weitergeht.", "Нам всё ещё непонятно, подскажи подробнее."]})
+                match = matcher.match(request["question"], cards)
+                if match is None and not request["previous"]:
+                    return self.reply({})
+                context = {"recent_dialogue": request["previous"], "current_puzzle": request["puzzle"],
+                           "sensor_evidence": request["evidence"], "current_step": steps[request["step"]].get("en", steps[request["step"]]["de"]),
+                           "possible_report": steps[int(match)].get("en", steps[int(match)]["de"]) if match not in (None, "stuck") else None,
+                           "question": request["question"]}
+                task = ("Interpret the LAST player utterance in context. 0 unrelated, ambiguous or new topic. "
+                        "1 player is stuck on this same clue. 2 player explicitly reports completing possible_report. "
+                        "A hint or question does not establish completion. Respond with one digit.")
+                prompt = "<|im_start|>system\n" + task + "<|im_end|>\n<|im_start|>user\n" + json.dumps(context, ensure_ascii=False) + "<|im_end|>\n<|im_start|>assistant\n"
+                choice = model(prompt, grammar=grammar, max_tokens=1, temperature=0)["choices"][0]["text"].strip()
+                if choice == "2" and context["possible_report"]:
+                    return self.reply({"done": int(match)})
+                return self.reply({"intent":"stuck"} if choice == "1" and request["previous"] else {})
             # The decoder can only select a rendering of the supplied level.
             context = {k: request[k] for k in ("question", "puzzle", "facts", "scene", "sensorEvidence", "struggle", "previous") if k in request}
             context["hint"] = request["options"][0]

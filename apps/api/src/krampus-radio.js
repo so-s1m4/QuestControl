@@ -1,3 +1,4 @@
+import {guideReply,interpretGuide,legacyGuide} from "./krampus-guide.js";
 import voiceProfile from "./krampus-voice.json" with {type:"json"};
 import { access, readFile } from "node:fs/promises";
 import {tableItems,tableReading,tableReadingKey,tableAdvice,tableReport,reportedTableHint} from "./krampus-table.js";
@@ -15,6 +16,7 @@ const levels=z.array(phrase).length(3);
 const translated=z.object({ru:phrase,de:phrase,en:phrase.optional()});
 const cards=z.array(z.object({
   id:z.string().regex(/^[a-z0-9_-]{1,60}$/),name:phrase,signs:phrase,facts:phrase,difficulty:phrase,
+  guideEnd:translated.optional(),guide:z.array(z.object({done:translated,ask:translated,hint:translated})).min(1).max(16).optional(),
   scene:z.string().max(2500).optional(),placementHint:translated.optional(),
   sensorHints:z.array(z.object({when:z.array(z.tuple([z.string().max(40),z.union([z.number(),z.string().max(20)])])).min(1).max(10),reason:phrase,levels:z.object({ru:levels,de:levels,en:levels.optional()})})).max(32).optional(),
   sensor:z.object({key:z.string().regex(/^[A-Za-z0-9_]{1,60}$/),value:z.union([z.number(),z.boolean(),z.string().max(80)])}).optional(),
@@ -143,6 +145,18 @@ async function resolveTopic(text,book,previous){
       Object.values(row.ask).includes(previous.asked)&&words.some(w=>row.replies?.some(clue=>w.startsWith(normalize(clue))))).map(row=>({card,row})));
     if(choices.length===1)return {...choices[0],reason:"Команда ответила на предыдущий уточняющий вопрос."};
   }
+  const direct=book.cards.flatMap(card=>(card.guide??[]).flatMap((step,i)=>
+    Object.values(step.done).some(t=>normalize(t)===normalize(focused.replace(/[.!]+$/u,"")))?[{card,decision:{done:i}}]:[]));
+  if(direct.length===1)return direct[0];
+  const lastCard=book.cards.find(c=>c.id===previous?.puzzle);
+  const memory=previous?.guide_memory;
+  if(memory&&lastCard?.guide?.length){
+    const matches=questionTopic(focused,book.cards);
+    if(!matches.length||matches.every(c=>c.id===lastCard.id)){
+      const decision=await interpretGuide(focused,lastCard,memory,previous.table_reading??null);
+      if(decision)return {card:lastCard,followUp:!Number.isInteger(decision.done),decision};
+    }
+  }
   const matches=questionTopic(focused,book.cards);
   if(matches.length){
     const selected=selectTopic(matches,focused);
@@ -183,8 +197,8 @@ const live=`FROM krampus_radio_draft d JOIN sessions s ON s.id=d.session_id AND 
  WHERE d.id=$1 AND s.status='RUNNING' AND d.expires>now()`;
 export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,io,verifyOperator,radioSecret=crypto.randomBytes(32)}){
   const sign=value=>crypto.createHmac("sha256",radioSecret).update(value).digest("hex");
-  function demoTurn(book,card,level,observation,inventory=0){
-    const data=[book.cards.indexOf(card),level,observation,Date.now(),inventory].join(".");
+  function demoTurn(book,card,level,observation,inventory=0,memory=null){
+    const data=[book.cards.indexOf(card),level,observation,Date.now(),inventory,Buffer.from(JSON.stringify(memory)).toString("base64url")].join(".");
     return data+"."+sign(["demo",book.game_id,book.revision,data].join("/"));
   }
   function previousDemoTurn(book,token){
@@ -192,11 +206,11 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     const parts=token.split(".");
     const signature=parts.pop();
     const data=parts.join(".");
-    const [index,level,observation,at,inventory]=parts;
+    const [index,level,observation,at,inventory,encoded]=parts;
     if(signature!==sign(["demo",book.game_id,book.revision,data].join("/"))||Date.now()-Number(at)>300000)return null;
     const card=book.cards[Number(index)];
     if(card&&level==="-1")return {asked:card.observations?.[Number(observation)]?.ask?.ru};
-    return card?{puzzle:card.id,level:Number(level),observation:Number(observation),inventory:Number(inventory)||0}:null;
+    return card?{puzzle:card.id,level:Number(level),observation:Number(observation),inventory:Number(inventory)||0,guide_memory:encoded?JSON.parse(Buffer.from(encoded,"base64url").toString()):null}:null;
   }
   const one=async(sql,args)=>(await db.query(sql,args)).rows[0];
   const wrap=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){
@@ -391,7 +405,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
   app.post("/krampus-radio/demo/question",wrap(async(req,res)=>{
     res.set("Cache-Control","no-store");
     const {data,previous}=z.object({data:z.string().min(4).max(640344).regex(/^[A-Za-z0-9+/]+={0,2}$/),
-      previous:z.string().max(120).nullish()}).parse(req.body);
+      previous:z.string().max(12000).nullish()}).parse(req.body);
     const now=Date.now();
     while(demoRequests.length && demoRequests[0].at<=now-60000)demoRequests.shift();
     if(demoBusy || demoRequests.length>=20 || demoRequests.filter(item=>item.ip===req.ip).length>=8)
@@ -412,7 +426,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const prior=previousDemoTurn(book,previous);
       const continuation=prior?.puzzle&&isFollowUp(text);
       if(!language || !text.trim() || (unclear&&!tentative&&!continuation))return res.json({text,language,kind:"unclear",answer:null,context:previousDemoTurn(book,previous)?previous:null});
-      const {card,followUp,prompt,anchor,row,inventory}=tentative?{card:tentative}:await resolveTopic(text,book,prior);
+      const {card,followUp,prompt,anchor,row,inventory,decision}=tentative?{card:tentative}:await resolveTopic(text,book,prior);
       const same=card&&prior?.puzzle===card.id;
       const reports=card&&!tentative?reportedObservations(card,text):[];
       if(card&&row)reports.unshift(row);
@@ -430,11 +444,18 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       else if(card&&!(followUp&&prior?.level===2)){
         answer=observation>=0?nextObservationHint(card,observation,language,level,answer):card.levels[language]?.[level]??answer;
       }
+      const priorGuide=same?prior.guide_memory:null;
+      const intent=decision??(!tentative&&!followUp&&!inventory&&card?await interpretGuide(text,card,priorGuide,null):null);
+      const useGuide=Number.isInteger(intent?.done)||priorGuide?.mode!=="legacy"||answer===clarification[language];
+      const firstStep=!same&&!tentative&&!report&&!level&&card?.id!=="ritual-table"&&!card?.recordings?.[language]?.[0];
+      const guided=!tentative&&(!report||Number.isInteger(intent?.done))&&useGuide?guideReply(card,priorGuide,intent??(firstStep?{intent:"start"}:null),language,text):null;
+      if(guided)answer=guided.answer;
+      const memory=guided?.memory??legacyGuide(card,priorGuide,text,answer,language);
       // Audio comes only from the server-selected hint. The demo has no room command.
       const audio=await generatedClip(answer,language,book.voice).then(bytes=>"data:audio/mpeg;base64,"+bytes.toString("base64")).catch(()=>null);
       const hint=card&&answer!==clarification[language];
       res.json({text,language,audio,kind:hint?"hint":"clarification",answer,
-        context:hint?demoTurn(book,card,report?0:level,observation,mentioned):anchor&&row?demoTurn(book,anchor,-1,anchor.observations.indexOf(row)):prior?previous:null});
+        context:hint?demoTurn(book,card,report?0:level,observation,mentioned,memory):anchor&&row?demoTurn(book,anchor,-1,anchor.observations.indexOf(row)):prior?previous:null});
     }finally{demoBusy=false;}
   }));
   app.post("/krampus-radio/question",wrap(async(req,res)=>{
@@ -481,13 +502,13 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     const kind=classify(v.question,c.cards);
     if(kind==="fault" || (kind==="help"&&!ordinaryHelp(v.question,c.cards)))fail("Нужно вмешательство оператора");
     let card;
-    let reading,reason,previous,followUp,prompt,row,inventory;
+    let reading,reason,previous,followUp,prompt,row,inventory,decision;
     if(v.questionKey){
       if(c.question?.key!==v.questionKey)fail("Вопрос команды изменился");
       if(["en","ru","de"].includes(c.question.language))c.language=c.question.language;
-      previous=await one(`SELECT puzzle,level,dialogue_observation,table_reading,CASE WHEN puzzle IS NULL THEN answer END AS asked FROM krampus_radio_draft WHERE session_id=$1 AND epoch=$2 AND revision=$3
+      previous=await one(`SELECT puzzle,level,guide_memory,dialogue_observation,table_reading,CASE WHEN puzzle IS NULL THEN answer END AS asked FROM krampus_radio_draft WHERE session_id=$1 AND epoch=$2 AND revision=$3
         AND started_at>now()-interval '5 minutes' ORDER BY started_at DESC LIMIT 1`,[c.id,c.epoch,c.revision]);
-      ({card,followUp,reason,prompt,row,inventory}=await resolveTopic(v.question,c,previous));
+      ({card,followUp,reason,prompt,row,inventory,decision}=await resolveTopic(v.question,c,previous));
       if(!card&&followUp&&!previous&&c.puzzle){
         card=c.cards.find(x=>x.id===c.puzzle);
         reason=c.automatic?"Использован текущий этап игры.":"Использован этап, выбранный оператором.";
@@ -544,6 +565,14 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       fixedAnswer=report.next[c.language]??clarification[c.language];
       observation=card.observations.indexOf(report);
     }
+    if(v.questionKey&&!confirmed&&(!fixedAnswer||Number.isInteger(decision?.done)&&!withTable)&&!rule&&!inventory&&v.level===undefined){
+      const memory=previous?.puzzle===card.id?previous.guide_memory:null;
+      const intent=decision??await interpretGuide(v.question,card,memory,reason??reading);
+      if(Number.isInteger(intent?.done)||memory?.mode!=="legacy"||previous?.level===2){
+        const guided=guideReply(card,memory,intent,c.language,v.question);
+        if(guided)return {c,card,reason,answer:v.answer||guided.answer,level:0,reading,observation:-1,fixed:true,memory:guided.memory};
+      }
+    }
     if(fixedAnswer)return {c,card,answer:v.answer||fixedAnswer,level:v.level??0,reading,reason,fixed:true,observation};
     const prior=await one(`SELECT max(level) AS level FROM krampus_radio_draft WHERE session_id=$1 AND puzzle=$2
       AND epoch=$3 AND revision=$4 AND table_reading IS NOT DISTINCT FROM $5 AND started_at IS NOT NULL`,[c.id,card.id,c.epoch,c.revision,reading]);
@@ -557,6 +586,12 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     }
     if(followUp&&previous?.level===2&&previous.table_reading===reading&&v.level===undefined)
       return {c,card,answer:v.answer||clarification[c.language],level,reason,reading,fixed:true};
+    if(v.questionKey&&!v.answer&&v.level===undefined&&level===0&&!rule&&!withTable&&!card.recordings?.[c.language]?.[0]){
+      const guided=guideReply(card,null,{intent:"start"},c.language,v.question);
+      const original=card.levels[c.language]?.[0];
+      const available=original&&await access(phraseFile(audioKey(original,c.language,c.voice,null))).then(()=>true,()=>false);
+      if(guided&&!available)return {c,card,answer:guided.answer,level,reason,reading,fixed:true,memory:guided.memory};
+    }
     const answer=v.answer||(rule?.levels??card.levels)[c.language]?.[level]||clarification[c.language];
     return {c,card,answer,level,reason,reading};
   }
@@ -582,7 +617,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     res.json({answer,level,...topic});
   });
   route("post","/draft","devices:command",async(req,res,r)=>{
-    const {c,card,answer,level,reading,observation}=await proposal(req,r);
+    const {c,card,answer,level,reading,observation,memory}=await proposal(req,r);
     const rec=card&&answer===card.levels[c.language]?.[level]&&card.recordings?.[c.language]?.[level];
     const key=audioKey(answer,c.language,c.voice,rec);
     if(!rec)await generatedClip(answer,c.language,c.voice);
@@ -591,9 +626,9 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       if(!row)fail("Готовая запись удалена");
       await db.query("INSERT INTO krampus_radio_audio VALUES($1,$2,$3) ON CONFLICT DO NOTHING",[key,row.audio_data,row.content_type]);
     }
-    const draft=await one(`INSERT INTO krampus_radio_draft(session_id,location_id,room_id,puzzle,epoch,revision,level,answer,audio_key,expires,question_key,table_reading,dialogue_observation)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+$10*interval '1 second',$11,$12,$13) RETURNING id,answer,level,expires,status`,
-      [c.id,r.location_id,r.id,req.body.questionKey?(card?.id??null):c.puzzle,c.epoch,c.revision,level,answer,key,c.ttl,req.body.questionKey||null,reading??null,observation??null]);
+    const draft=await one(`INSERT INTO krampus_radio_draft(session_id,location_id,room_id,puzzle,epoch,revision,level,answer,audio_key,expires,question_key,table_reading,dialogue_observation,guide_memory)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+$10*interval '1 second',$11,$12,$13,$14) RETURNING id,answer,level,expires,status`,
+      [c.id,r.location_id,r.id,req.body.questionKey?(card?.id??null):c.puzzle,c.epoch,c.revision,level,answer,key,c.ttl,req.body.questionKey||null,reading??null,observation??null,req.body.questionKey?(memory?.turns.at(-1)?.answer===answer?memory:legacyGuide(card,null,req.body.question,answer,c.language)):null]);
     res.json(draft);
   });
   route("get","/:draft/audio","rooms:read",async(req,res,r)=>{

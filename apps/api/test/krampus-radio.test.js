@@ -35,6 +35,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/072-krampus-observed-light.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/074-krampus-constellation.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/075-krampus-spoken-landmarks.sql",import.meta.url),"utf8"));
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/076-krampus-dialogue-guide.sql",import.meta.url),"utf8"));
   await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
   const app=express();app.set("trust proxy","loopback");app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
@@ -93,7 +94,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       assert.match(follow.answer,/Sockel.*allen Seiten/);
       assert.equal((await demo()).kind,"clarification");
       transcript={text:"What should we do with the mask?",language:"en",unclear:false};
-      const english=await demo();assert.equal(english.language,"en");assert.match(english.answer,/mask.*spell/i);
+      const english=await demo();assert.equal(english.language,"en");assert.match(english.answer,/mark.*mask/i);
       transcript={text:"Was machen wir mit der Maske?",language:"de",unclear:false};
       assert.match((await demo()).answer,/Masken/);
       transcript={text:"что дальше",unclear:false};

@@ -7,7 +7,8 @@ import QRCode from "qrcode";
 
 type SensorHint={reason:string;when:[string,string|number][];levels:Record<string,string[]>};
 type Observation={clues:string[];hintLevel?:number;contextOnly?:boolean;next?:Record<string,string>;follow?:Record<string,string>;ask?:Record<string,string>;replies?:string[]};
-type Card={observations?:Observation[];scene?:string;placementHint?:Record<string,string>;sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
+type GuideStep={done:Record<string,string>;ask:Record<string,string>;hint:Record<string,string>};
+type Card={guideEnd?:Record<string,string>;guide?:GuideStep[];observations?:Observation[];scene?:string;placementHint?:Record<string,string>;sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
 type Question={phase?:string;key:string;text:string;kind:string;ms:number};
 type State={actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
@@ -35,6 +36,15 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <label>Что видит команда и как меняется загадка <textarea rows="5" maxlength="2500" [(ngModel)]="newCard.scene"></textarea></label>
 @if(newCard.placementHint;as placement){@for(lang of ['de','ru','en'];track lang){<label>Когда место на столе свободно · {{lang}} <input [(ngModel)]="placement[lang]"></label>}}
 <label>Слова вопроса через запятую <input [(ngModel)]="keywordText"></label>
+<details><summary>Шаги подсказки</summary>
+@for(step of newCard.guide;track $index;let n=$index){<fieldset><legend>Шаг {{n+1}}</legend>
+@for(lang of ['de','ru','en'];track lang){<details><summary>{{lang}}</summary>
+<label>Как команда сообщает о выполнении <input [(ngModel)]="step.done[lang]"></label>
+<label>Что предложить сделать <textarea [(ngModel)]="step.hint[lang]"></textarea></label>
+<label>Как уточнить, выполнен ли шаг <input [(ngModel)]="step.ask[lang]"></label></details>}
+<button (click)="removeGuideStep(n)">Удалить шаг</button></fieldset>}
+@if(newCard.guideEnd;as end){@for(lang of ['de','ru','en'];track lang){<label>После последнего шага · {{lang}} <input [(ngModel)]="end[lang]"></label>}}
+<button (click)="addGuideStep()">Добавить шаг</button></details>
 <button (click)="addObservation()">Добавить описание игроков</button>
 @for(row of newCard.observations;track $index){
 <label>Как игроки описывают увиденное <textarea rows="2" [ngModel]="row.clues.join(' | ')" (change)="setClues(row,$event)"></textarea></label>
@@ -158,6 +168,8 @@ export class RadioComponent implements OnInit,OnDestroy{
     this.keywordText=this.newCard?.keywords.join(", ")||"";
     this.sensorKey=this.newCard?.sensor?.key||"";this.sensorValue=String(this.newCard?.sensor?.value??"");
   }
+  addGuideStep(){if(this.newCard)(this.newCard.guide??=[]).push({done:{},ask:{},hint:{}});}
+  removeGuideStep(index:number){this.newCard?.guide?.splice(index,1);if(this.newCard?.guide?.length===0)delete this.newCard.guide;}
   addObservation(){if(this.newCard)(this.newCard.observations??=[]).push({clues:[]});}
   splitClues(event:Event){return (event.target as HTMLInputElement).value.split("|").map(s=>s.trim()).filter(Boolean);}
   setClues(row:{clues:string[]},event:Event){row.clues=this.splitClues(event);}
