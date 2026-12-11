@@ -86,3 +86,12 @@ export function nextObservationHint(card,index,language,level,clarification) {
   const branch=card.sensorHints?.find(rule=>rule.levels[language]?.[0]===next[language]);
   return branch?.levels[language]?.[level]??clarification;
 }
+
+// The local matcher classifies a turn. Only the API may select approved speech.
+export async function conversationIntent(question,context){
+  try{
+    const response=await requestMatcher("/conversation",{question,...context},4000);
+    if(response.ok)return await response.json();
+  }catch{/* Explicit observations and approved hints also work offline. */}
+  return {};
+}

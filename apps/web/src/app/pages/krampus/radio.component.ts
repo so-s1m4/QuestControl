@@ -8,9 +8,9 @@ import QRCode from "qrcode";
 type SensorHint={reason:string;when:[string,string|number][];levels:Record<string,string[]>};
 type Observation={clues:string[];hintLevel?:number;contextOnly?:boolean;next?:Record<string,string>;follow?:Record<string,string>;ask?:Record<string,string>;replies?:string[]};
 type GuideStep={done:Record<string,string>;ask:Record<string,string>;hint:Record<string,string>};
-type Card={guideEnd?:Record<string,string>;guide?:GuideStep[];observations?:Observation[];scene?:string;placementHint?:Record<string,string>;sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
-type Book={writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
-type Question={phase?:string;key:string;text:string;kind:string;ms:number};
+type Card={spoilers?:string;guideEnd?:Record<string,string>;guide?:GuideStep[];observations?:Observation[];scene?:string;placementHint?:Record<string,string>;sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
+type Book={conversation_enabled?:boolean;writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
+type Question={corrected?:string;evidence?:string;phase?:string;key:string;text:string;kind:string;ms:number};
 type State={actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
 type Draft={id:string;answer:string;level:number;expires:string;status:string;accepted_at?:string;started_at?:string;finished_at?:string};
 const actionNames:Record<string,string>={pulledRope:"Натяжение верёвки",activatedMask:"Срабатывание маски",triggeredTooth:"Геркон у зуба медведя",reachedTileThreshold:"Порог пятнашек"};
@@ -21,6 +21,7 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <article><header><h3>Рация Крампуса</h3>@if(admin){<button (click)="toggleSettings()">Настройки</button>}</header>
 @if(settings){<fieldset><legend>База игры</legend><label><input type="checkbox" [(ngModel)]="book.enabled"> Включить для локации</label>
 <label>Язык <select [(ngModel)]="book.language"><option value="de">Deutsch</option><option value="ru">Русский</option></select></label>
+<label><input type="checkbox" [(ngModel)]="book.conversation_enabled"> Использовать историю всей игры в подсказках оператора</label>
 <label>Срок отправки, секунд <input type="number" min="15" max="600" [(ngModel)]="book.ttl"></label>
 <label>Источник записи <select [(ngModel)]="book.microphone"><option value="phone">Телефон игроков</option><option value="operator">Устройство оператора</option></select></label>
 <label>Модель формулировки <select [(ngModel)]="book.writer"><option value="qwen">Qwen 2.5 · сказочный голос</option><option value="book">Точные фразы базы</option></select></label>
@@ -35,6 +36,7 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <label>Типичные затруднения <input [(ngModel)]="newCard.difficulty"></label>
 <label>Что видит команда и как меняется загадка <textarea rows="5" maxlength="2500" [(ngModel)]="newCard.scene"></textarea></label>
 @if(newCard.placementHint;as placement){@for(lang of ['de','ru','en'];track lang){<label>Когда место на столе свободно · {{lang}} <input [(ngModel)]="placement[lang]"></label>}}
+<label>Что пока остаётся секретом <textarea maxlength="1200" [(ngModel)]="newCard.spoilers"></textarea></label>
 <label>Слова вопроса через запятую <input [(ngModel)]="keywordText"></label>
 <details><summary>Шаги подсказки</summary>
 @for(step of newCard.guide;track $index;let n=$index){<fieldset><legend>Шаг {{n+1}}</legend>
@@ -69,8 +71,11 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <button [disabled]="busy" (click)="save()">Сохранить</button></fieldset>}
 @if(book.enabled){<small aria-live="polite">{{radioStatus}}</small><small>{{session?(book.microphone==='phone'?'Источник — телефон игроков':'Источник — микрофон устройства оператора'):'Для записи запустите игровую сессию'}}</small>
 @if(!questionKey && session){<p>{{phase==='recording'?'Команда задаёт вопрос…':phase==='processing'?'Распознаём вопрос…':'Ожидаем вопрос команды'}}</p>}
-@if(questionKey){<label>Что услышала система<textarea [ngModel]="question" (ngModelChange)="correct($event)" rows="2"></textarea></label>
-@if(alert){<p role="alert" class="alert">{{alert}}</p>}
+@if(questionKey){<label>Что услышала система<textarea [ngModel]="question" (ngModelChange)="correct($event)" (blur)="saveCorrection()" rows="2"></textarea></label>
+@if(alert){<p role="alert" class="alert">{{alert}} {{state?.question?.evidence}}</p>}
+@if(state?.question?.text && state?.question?.text!==question){<small>Исходная расшифровка · {{state?.question?.text}}</small>}
+<label>Загадка для этого вопроса <select [disabled]="busy" [ngModel]="topicOverride" (ngModelChange)="overrideTopic($event)">
+<option value="">Определить по разговору</option>@for(card of book.cards;track card.id){<option [value]="card.id">{{card.name}}</option>}</select></label>
 @if(topicName){<p>Загадка — {{topicName}}</p>}
 @if(sensorReason){<p>{{sensorReason}}</p>}
 @if(clarifying){<p>Тема неясна. Крампус может уточнить, над чем работает команда.</p>}
@@ -106,7 +111,7 @@ export class RadioComponent implements OnInit,OnDestroy{
   clarifying=false;topicName="";sensorReason="";private tableReading?:string|null;
   receiver?:Socket;radioStatus="";private receiverSession="";private speaker?:AudioContext;private nextAudio=0;
   readonly actionNames=actionNames;
-  questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";
+  topicOverride="";questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";
   get base(){return "/api/rooms/"+this.room+"/krampus-radio";}
   private post<T>(path:string,body:unknown){return firstValueFrom(this.http.post<T>(this.base+path,body));}
   hasCard(id:string){return this.book?.cards.some(card=>card.id===id);}
@@ -138,7 +143,7 @@ export class RadioComponent implements OnInit,OnDestroy{
         if(this.state&&this.state.epoch!==s.epoch){this.clear();this.error="Этап изменился. Предыдущая карточка закрыта."; }
         this.state=s;this.phase=s.question?.phase||"";
         if(s.question?.key&&s.question.key!==this.questionKey){
-          this.clear();this.qr="";this.questionKey=s.question.key;this.question=s.question.text;
+          this.clear();this.qr="";this.topicOverride="";this.questionKey=s.question.key;this.question=s.question.corrected??s.question.text;
           this.alert=({assistance:"Команда просит о помощи. Проверьте запрос перед отправкой.",help:"Вызов помощи или просьба остановить игру. Свяжитесь с командой.",fault:"Возможна неисправность. Свяжитесь с командой и проверьте механизм.",unclear:"Вопрос неразборчив. Уточните у команды."} as Record<string,string>)[s.question.kind]||"";
           this.cd.markForCheck();
           if(s.question.kind==="question"||s.question.kind==="assistance")await this.prepare();
@@ -223,11 +228,16 @@ export class RadioComponent implements OnInit,OnDestroy{
     });
   });}
   private closeRadio(){this.receiverSession="";this.receiver?.disconnect();this.receiver=undefined;void this.speaker?.close().catch(()=>{});this.speaker=undefined;this.nextAudio=0;this.radioStatus="";}
+  overrideTopic(topic:string){this.topicOverride=topic;return this.prepare();}
+  saveCorrection(){
+    if(!this.question.trim()||this.question===(this.state?.question?.corrected??this.state?.question?.text))return;
+    void this.post("/correction",{session:this.session,key:this.questionKey,text:this.question}).catch(()=>{this.error="Не удалось сохранить исправление вопроса.";this.cd.markForCheck();});
+  }
   correct(value:string){this.question=value;const old=this.draft;this.clear();this.alert="";if(old?.status==="draft")void this.post("/"+old.id+"/reject",{}).catch(()=>{});}
   prepare(level?:number,answer?:string){return this.run(async()=>{
     const previousReading=this.tableReading;
     await this.discard();const version=this.generation;const sid=this.session;
-    const input={session:sid,epoch:this.state?.epoch,puzzle:this.state?.puzzle,question:this.question,questionKey:this.state?.question?.key,level,answer,tableReading:answer!==undefined?previousReading:undefined};
+    const input={session:sid,epoch:this.state?.epoch,puzzle:this.state?.puzzle,question:this.question,topicOverride:this.topicOverride||undefined,questionKey:this.state?.question?.key,level,answer,tableReading:answer!==undefined?previousReading:undefined};
     const proposed=await this.post<{answer:string;level:number;clarifying:boolean;topicId:string|null;reason?:string;tableReading?:string|null}>("/proposal",input);
     if(this.closed||this.generation!==version||this.session!==sid)return;
     this.sensorReason=proposed.reason||"";this.tableReading=proposed.tableReading;this.clarifying=proposed.clarifying;this.topicName=input.questionKey?(this.book?.cards.find(c=>c.id===proposed.topicId)?.name||""):"";

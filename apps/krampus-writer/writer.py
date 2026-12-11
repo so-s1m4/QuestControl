@@ -19,7 +19,7 @@ class Writer(BaseHTTPRequestHandler):
         try:
             length = int(self.headers["Content-Length"])
             limit = 128000 if self.path == "/phrase" else 4 * 1024 * 1024
-            if self.path not in ("/phrase", "/topic", "/topics/prepare", "/guide") or not 1 <= length <= limit:
+            if self.path not in ("/phrase", "/topic", "/topics/prepare", "/guide", "/conversation") or not 1 <= length <= limit:
                 return self.send_error(400)
             request = json.loads(self.rfile.read(length))
             if self.path == "/topics/prepare":
@@ -30,6 +30,40 @@ class Writer(BaseHTTPRequestHandler):
             if self.path == "/topic":
                 topic = matcher.match(request["question"], request["cards"])
                 return self.reply({"id": topic})
+            if self.path == "/conversation":
+                history = request.get("dialogue", [])
+                last = next((t for t in reversed(history) if t.get("role") == "krampus"), None)
+                intents = [
+                    {"id":"observation","examples":["Here is what we see in the room.", "Ich sehe eine Öffnung.", "Вижу предмет."]},
+                    {"id":"change","examples":["We want to ask about something else.", "Jetzt sind wir bei einer anderen Aufgabe."]},
+                    {"id":"done","examples":["We already tried that.", "Das haben wir schon gemacht.", "Уже пробовали именно это."]},
+                    {"id":"stuck","examples":["I still don't understand your hint.", "Ich komme damit nicht weiter.", "Не понимаю твою подсказку."]},
+                    {"id":"reply","examples":["No, nothing special.", "Nein, sonst nichts.", "Да, это уже есть."]}
+                ]
+                intent = matcher.match(request["question"], intents)
+                # A reference to earlier speech can only point to a real, delivered or displayed turn.
+                topic = last.get("puzzle") if last and intent in ("stuck","reply","done") else None
+                if not topic:
+                    # Associate player descriptions with the topic of the next spoken reply.
+                    # Never treat a unilateral claim as a completed physical step.
+                    examples, observations = {}, []
+                    allowed = {c["id"] for c in request.get("book", [])}
+                    for turn in history:
+                        if turn.get("role") == "player":
+                            if turn.get("text") and turn["text"] != request["question"]:
+                                observations.append(turn["text"])
+                        else:
+                            key = turn.get("puzzle")
+                            if key in allowed and turn.get("delivery") != "interrupted":
+                                examples.setdefault(key, []).extend(observations)
+                            observations = []
+                    contexts = [{"id":key,"examples":list(dict.fromkeys(rows))}
+                                for key, rows in examples.items() if rows]
+                    if contexts:
+                        topic = matcher.match(request["question"], contexts)
+                        if topic:
+                            intent = "revisit"
+                return self.reply({"intent":intent,"puzzle":topic})
             if self.path == "/guide":
                 steps = request["steps"]
                 cards = [{"id": str(i), "examples": list(row.values())} for i, row in enumerate(steps)]

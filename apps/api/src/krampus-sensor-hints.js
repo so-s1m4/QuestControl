@@ -30,3 +30,32 @@ export function hintReading(card,sample,withTable){
     sensorValue(sample,"tableTop")===1&&sensorValue(sample,"tableBottom")===1;
   return JSON.stringify({v:2,card:card?.id??null,withTable,table,rule,mode,lidConflict});
 }
+
+const meanings={
+  tableTop:"Верхний концевик крышки",tableBottom:"Нижний концевик крышки",mortar:"Вход ступы",
+  rope:"Верёвка медведя, 1 — натянута",ir:"ИК-вход медведя",mask:"Геркон маски",bearItem:"Геркон у медведя",
+  bearHead:"Аналоговый вход пасти: выше 200 поднята, ниже 100 опущена",puzzle15:"Поле рун: значение до 428 включительно достигает порога",
+  start:"Кнопка старта",game:"Режим контроллера: 1 — игра",spareTable:"A6, дополнительный вход стола",
+  ropePullAgeMs:"Миллисекунды с последней тяги в этой игре, -1 — тяги не зафиксировано"
+};
+for(const [i,name] of ["кристалл","книга","кубок","нож","анкх"].entries())meanings["table"+i]="Место предмета «"+name+"», 0 — занято";
+for(let n=1;n<=4;n++){
+  meanings["plate"+n+"Move"]="Контакт движения диска "+n;
+  meanings["plate"+n+"Home"]="Контакт исходного положения диска "+n;
+}
+export function sensorEvidence(sample){
+  return {fresh:sample?.success===true&&sample.result?.stale===false&&sample.result?.ok!==false,
+    measuredAt:sample?.result?.updatedAt??null,
+    readings:Object.entries(meanings).map(([key,meaning])=>({key,meaning,value:sample?.result?.values?.[key]??null})),
+    events:sample?.events??[]};
+}
+
+export function ropeDisagreement(text,sample){
+  const value=sensorValue(sample,"rope");
+  if(value===null)return null;
+  const pulling=/(?:держим|держу|halten|halte|holding).{0,30}(?:вер[её]в|seil|schnur|rope|cord)/iu.test(text);
+  const released=/(?:отпустили|отпустил|losgelassen|released|let go)/iu.test(text)&&/(?:вер[её]в|seil|schnur|rope|cord)/iu.test(text);
+  if(pulling&&!released&&value===0||released&&value===1)
+    return "Игроки сообщили: «"+text+"». Датчик верёвки показывает: "+(value?"натянута":"отпущена")+". Проверьте с командой.";
+  return null;
+}

@@ -1,3 +1,4 @@
+import {tableItems} from "./krampus-table.js";
 import {sensorValue} from "./krampus-sensor-hints.js";
 
 // Store only observations with lasting significance. Table occupancy, plate position
@@ -12,6 +13,15 @@ export async function observeKrampus(db,roomId,sessionId,sample){
   const now=Date.now();
   const measured=Date.parse(sample?.result?.updatedAt);
   if(sensorValue(sample,"game")===1 && Number.isFinite(measured) && measured<=now+1000 && now-measured<=4000){
+    const readings={};
+    for(const key of Object.keys(sample.result.values??{})){
+      const value=/^table[0-4]$/.test(key)&&Number(key.slice(5))<tableItems.length?sample.result.values[key]:sensorValue(sample,key);
+      if(value!=null)readings[key]=value;
+    }
+    await db.query(`INSERT INTO krampus_sensor_state(session_id,measured_at,readings)
+      SELECT id,$3,$4::jsonb FROM sessions WHERE id=$1 AND room_id=$2 AND status='RUNNING' AND started_at<=$3
+      ON CONFLICT(session_id) DO UPDATE SET measured_at=excluded.measured_at,readings=krampus_sensor_state.readings||excluded.readings
+      WHERE excluded.measured_at>krampus_sensor_state.measured_at`,[sessionId,roomId,new Date(measured),JSON.stringify(readings)]);
     for(const [action,key,value] of actions){
       if(sensorValue(sample,key)===value)events.push([action,measured]);
     }

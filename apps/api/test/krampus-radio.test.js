@@ -1,3 +1,4 @@
+import {liveDialogue} from "../src/krampus-conversation.js";
 import voiceProfile from "../src/krampus-voice.json" with {type:"json"};
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -36,7 +37,8 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/074-krampus-constellation.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/075-krampus-spoken-landmarks.sql",import.meta.url),"utf8"));
   await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/076-krampus-dialogue-guide.sql",import.meta.url),"utf8"));
-  await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru'");
+  await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/077-krampus-conversation.sql",import.meta.url),"utf8"));
+  await pg.exec("UPDATE krampus_radio_location SET enabled=true;UPDATE krampus_radio_book SET language='ru',conversation_enabled=true");
   const app=express();app.set("trust proxy","loopback");app.use(express.json({limit:"4mb"}));
   const server=app.listen(0,"127.0.0.1");await new Promise(r=>server.once("listening",r));
   const origin="http://127.0.0.1:"+server.address().port;
@@ -141,6 +143,19 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       assert.doesNotMatch(followTable.answer,/ankh/i);
       const changed=await turn("Was machen wir mit der Maske?","de",followTable.context);
       assert.match(changed.answer,/Masken/);
+      const entry=await turn("Ich habe erst angefangen. Wie komme ich in den nächsten Raum?","de");
+      assert.match(entry.answer,/Gitter/);assert.doesNotMatch(entry.answer,/unten rechts|rechten unteren/);
+      const gateOnly=await turn("Ich sehe ein Kitter und sonst nichts.","de",entry.context);
+      assert.match(gateOnly.answer,/rechten unteren/);
+      const nothing=await turn("Nothing special.","en",gateOnly.context);
+      assert.match(nothing.answer,/mov|order|sequence/i);
+      const firstNo=await turn("Nein, ich sehe nichts Besonderes.","de",entry.context);
+      assert.match(firstNo.answer,/rechten unteren/);
+      const looked=await turn("Мы уже осмотрели правый нижний угол","ru",firstNo.context);
+      assert.match(looked.answer,/подвиж|последовательност/);
+      assert.equal((await turn("Nein, ich sehe nichts Besonderes.","de")).kind,"clarification");
+      const ambiguous=await turn("Was soll ich mit dem Stern machen?","de");
+      assert.match(ambiguous.answer,/Tisch.*über euch/);
       assert.deepEqual(deliveries,[]);
       assert.equal((await pg.query("SELECT * FROM krampus_radio_state")).rows.length,0);
     }finally{
@@ -444,7 +459,24 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     await call(base+"/"+unheard.id+"/reject",{});
     assert.equal((await call(base+"/proposal",{...turn,question:"Мы смотрели на решётку. Что делать с маской?"})).topicId,"crystal");
     await pg.query("UPDATE krampus_radio_draft SET started_at=now()-interval '6 minutes' WHERE id=$1",[rope.id]);
-    assert.notEqual((await call(base+"/proposal",{...turn,question:"А что дальше?"})).topicId,"ankh");
+    assert.equal((await call(base+"/proposal",{...turn,question:"А что дальше?"})).topicId,"ankh");
+  });
+  await t.test("the conversation journal preserves original and corrected words, and only heard answers",async()=>{
+    await pg.query("INSERT INTO krampus_radio_utterance(question_key,session_id,original,language,kind) VALUES($1,$2,'Ich sehe ein Kitter.','de','question')",[questionKey,session]);
+    await call(base+"/correction",{session,key:questionKey,text:"Ich sehe ein Gitter."});
+    const rejected=await call(base+"/draft",{...turn,question:"Ich sehe ein Gitter.",answer:"Nur am Bedienpult."});
+    await call(base+"/"+rejected.id+"/reject",{});
+    const played=await call(base+"/draft",{...turn,question:"Ich sehe ein Gitter.",answer:"Schaut unten rechts."});
+    await pg.query("UPDATE krampus_radio_draft SET status='error',started_at=now() WHERE id=$1",[played.id]);
+    const journal=await liveDialogue(pg,session);
+    assert.ok(journal.some(e=>e.original==="Ich sehe ein Kitter."&&e.text==="Ich sehe ein Gitter."));
+    assert.ok(journal.some(e=>e.text==="Schaut unten rechts."&&e.delivery==="interrupted"));
+    assert.ok(!journal.some(e=>e.text==="Nur am Bedienpult."));
+    assert.deepEqual(await liveDialogue(pg,crypto.randomUUID()),[]);
+    await pg.query("DELETE FROM krampus_radio_draft WHERE id=$1",[played.id]);
+    tableValues={game:1,rope:0};
+    const mismatch=await call(base+"/proposal",{...turn,question:"Wir halten das Seil fest."},409);
+    assert.match(mismatch.error,/halten das Seil.*отпущена/);
   });
   const nextSession=crypto.randomUUID();
   await pg.query("INSERT INTO sessions(id,game_id,room_id,status) VALUES($1,$2,$3,'RUNNING')",[nextSession,game,room]);
