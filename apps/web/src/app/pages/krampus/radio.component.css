@@ -1,0 +1,153 @@
+:host {
+  display: block;
+}
+.radio {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+header,
+.actions,
+.pair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+header {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+h3 {
+  margin: 0;
+  font-size: 19px;
+  letter-spacing: -0.025em;
+}
+p,
+small,
+label,
+summary {
+  font-size: 14px;
+  line-height: 1.4;
+}
+label,
+small {
+  display: block;
+  margin: 10px 0;
+  color: var(--qc-muted);
+  font-size: 13px;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 24rem;
+  overflow: auto;
+}
+.radio-tools {
+  border-top: 1px solid var(--qc-line);
+  margin-top: 10px;
+}
+summary {
+  padding: 12px 0;
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  gap: 8px;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary:after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border: solid var(--qc-muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  margin: 0 4px 4px 5px;
+}
+details[open] > summary:after {
+  transform: rotate(225deg);
+  margin-bottom: -3px;
+}
+:is(button, input, summary, select, textarea) {
+  scroll-margin-block: 130px 88px;
+}
+@media (max-width: 1020px) {
+  :is(button, input, summary, select, textarea) {
+    scroll-margin-top: 240px;
+  }
+}
+textarea,
+select,
+input:not([type="checkbox"]) {
+  font-family: inherit;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--qc-line);
+  border-radius: 10px;
+  min-height: 44px;
+  margin-top: 5px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+button {
+  padding: 10px 12px;
+  min-height: 42px;
+  border: 1px solid var(--qc-line);
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+}
+header button {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.actions {
+  margin-top: 12px;
+}
+.actions button {
+  flex: 1;
+}
+.actions .send {
+  flex: 1 0 100%;
+}
+button:disabled {
+  opacity: 0.5;
+}
+.alert {
+  padding: 10px;
+  background: color-mix(in srgb, #cc394c 14%, var(--qc-surface));
+}
+.pair img {
+  width: 138px;
+  max-width: 100%;
+}
+.pair div {
+  flex: 1;
+}
+audio {
+  max-width: 100%;
+}
+fieldset {
+  min-width: 0;
+  margin: 12px 0;
+  padding: 10px;
+  border: 1px solid var(--qc-line);
+  border-radius: 12px;
+}
+@media (max-width: 800px) {
+  header button {
+    min-height: 42px;
+  }
+  textarea,
+  select,
+  input:not([type="checkbox"]) {
+    font-size: 16px;
+  }
+}

@@ -1,0 +1,379 @@
+<main>
+  <section #screen>
+    <div class="room-heading">
+      <h2>Krampus House</h2>
+      <div class="connections" role="status">
+        <span [attr.aria-label]="agentOnline() ? 'Pi на связи' : 'Pi без связи'" [class.online]="agentOnline()">Pi{{ agentOnline() ? "" : " · нет связи" }}</span>
+        <span [attr.aria-label]="arduinoOnline() ? 'Arduino на связи' : 'Arduino без связи'" [class.online]="arduinoOnline()">Arduino{{ arduinoOnline() ? "" : " · нет связи" }}</span>
+      </div>
+      <a routerLink="/krampus/power" class="power-link"
+        ><svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 2v10 M6.2 5.2a9 9 0 1 0 11.6 0" /></svg
+        >Питание</a
+      >
+    </div>
+    @if (error() && !roomId()) {
+      <p class="error">{{ error() }} <button (click)="loadRoom()">Повторить</button></p>
+    }
+    @if (loading()) {
+      <div class="empty" role="status">Подключение к Krampus…</div>
+    } @else if (!roomId() && !error()) {
+      <div class="empty">Комната Krampus не настроена. Проверьте название комнаты и привязку устройства.</div>
+    }
+    @if (roomId() && !loading()) {
+      <div class="console-bar">
+        <div class="session-timer">
+          <div class="clock">
+            <strong>{{ timerText() }}</strong>
+            <span [class.online]="activeSession()?.status === 'RUNNING'">{{
+              activeSession()?.status === "PAUSED" ? "Пауза" : activeSession() ? "Игра идёт" : "Новая игра"
+            }}</span>
+          </div>
+          <div class="session-action">
+            @if (activeSession()) {
+              <button [disabled]="sessionBusy()" (click)="finishSession()" title="Завершить игру и сбросить комнату">
+                {{ sessionBusy() ? "Завершаем…" : "Завершить" }}
+              </button>
+            } @else {
+              <label
+                ><input
+                  aria-label="Длительность игры в минутах"
+                  type="number"
+                  min="5"
+                  max="240"
+                  step="5"
+                  [ngModel]="sessionMinutes()"
+                  (ngModelChange)="sessionMinutes.set(+$event)"
+                />
+                мин</label
+              >
+              <button class="primary" [disabled]="sessionBusy()" (click)="startSession()">
+                {{ sessionBusy() ? "Запускаем…" : "Начать игру" }}
+              </button>
+            }
+          </div>
+          <button
+            class="room-talk"
+            [class.recording]="recording()"
+            [attr.aria-pressed]="recording()"
+            [disabled]="!roomId()"
+            (pointerdown)="startTalking($event)"
+            (pointerup)="stopTalking()"
+            (pointercancel)="stopTalking()"
+            (lostpointercapture)="stopTalking()"
+            (blur)="stopTalking()"
+            (window:blur)="stopTalking()"
+            (keydown.space)="startTalking($event)"
+            (keyup.space)="stopTalking()"
+            (keydown.enter)="startTalking($event)"
+            (keyup.enter)="stopTalking()"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 10v2a7 7 0 0 0 14 0v-2M12 19v3" /></svg
+            >{{ recording() ? "Говорите…" : "Удерживать и говорить" }}
+          </button>
+          <button class="danger-solid" [disabled]="busy()" (click)="command('ESTOP', true)">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <path d="M8 2h8l6 6v8l-6 6H8l-6-6V8z" />
+              <rect x="9" y="9" width="6" height="6" fill="currentColor" /></svg
+            >Аварийный стоп
+          </button>
+        </div>
+        <div role="status" class="feedback">
+          @if (voiceStatus()) {
+            <span>{{ voiceStatus() }}</span>
+          }
+          @if (notice()) {
+            <span>{{ notice() }}</span>
+          }
+        </div>
+        @if (activeDoorbellCall(); as call) {
+          <div class="help-call" role="alert" aria-live="assertive">
+            <div class="help-call-copy">
+              <span class="help-pulse">!</span>
+              <div>
+                <small>ЗВОНОК ИЗ КОМНАТЫ</small>
+                <h3>Запрошена помощь</h3>
+                <p>{{ call.camera_name }} · {{ call.rang_at | date: "HH:mm:ss" }}</p>
+              </div>
+            </div>
+            <div class="help-call-actions">
+              <button class="ack-button" (click)="acknowledgeDoorbell(call)">Вызов принят</button>
+            </div>
+          </div>
+        }
+
+        @if (radio.state?.question?.kind === "help") {
+          <div role="alert" class="help-call">Команда просит остановить игру или зовёт на помощь.</div>
+        }
+        <div class="mobile-panes" role="group" aria-label="Разделы управления">
+          <button [attr.aria-pressed]="mobilePane() === 'controls'" (click)="selectPane(screen, 'controls')">
+            Управление
+          </button>
+          <button [attr.aria-pressed]="mobilePane() === 'game'" (click)="selectPane(screen, 'game')">
+            Датчики
+          </button>
+          <button [attr.aria-pressed]="mobilePane() === 'team'" (click)="selectPane(screen, 'team')">
+            Связь
+            @if (
+              radio.questionKey && (!radio.draft || radio.draft.status === "draft") && mobilePane() !== "team"
+            ) {
+              <i aria-label="Есть вопрос" role="img"></i>
+            }
+          </button>
+        </div>
+      </div>
+      @if (connectionChecked() && !agentOnline()) {
+        <div class="error" role="alert">Нет связи с комнатой. Повторяем подключение…</div>
+      }
+      @if (error()) {
+        <div role="alert" class="error">{{ error() }} <button (click)="error.set('')">Закрыть</button></div>
+      }
+      <div class="workspace" [attr.data-pane]="mobilePane()">
+        <section class="block mechanisms" aria-label="Управление">
+          <h3>Управление</h3>
+          <div class="tiles" role="group" aria-label="Механизмы комнаты">
+            @for (group of manualGroups; track group.name) {
+              <button [attr.aria-pressed]="manualGroup() === group" (click)="manualGroup.set(group)">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path [attr.d]="group.icon" /></svg
+                >{{ group.name }}
+              </button>
+            }
+          </div>
+          <div class="mechanism-detail" [class.conflict]="manualGroup() === manualGroups[0] && lidConflict()">
+            <h4>{{ manualGroup().name }}</h4>
+            @if (manualGroup() === manualGroups[0]) {
+              <span aria-live="polite">{{ lidStatus() }}</span>
+            }
+            @if (!agentOnline()) {
+              <span>Ожидаем связь с Raspberry Pi</span>
+            }
+            <div class="button-grid">
+              @for (action of manualGroup().actions; track action[1]) {
+                <button [disabled]="busy() || !agentOnline()" (click)="manualCommand(action)">
+                  {{ action[0] }}
+                </button>
+              }
+            </div>
+          </div>
+        </section>
+        <section class="block game" aria-label="Датчики">
+          <h3>
+            Датчики
+            @if (freshSensors()) {
+              <span class="online">Обновляются</span>
+            }
+          </h3>
+          @if (lidConflict()) {
+            <p role="alert">Противоречивые показания концевиков крышки стола</p>
+          }
+          @if (!freshSensors()) {
+            <p role="status">
+              {{ sensorTime() ? "Последние данные в " + (sensorTime() | date: "HH:mm:ss") : "Ожидаем показания" }}
+            </p>
+          }
+          @for (zone of zones; track zone.name) {
+            <details class="zone">
+              <summary [class.conflict]="zone.keys[0] === 'tableTop' && lidConflict()">
+                <b>{{ zone.name }}</b
+                ><span>{{ zoneStatus(zone.keys) }}</span>
+              </summary>
+              @for (key of zone.keys; track key) {
+                <div class="reading">
+                  <span>{{ sensorLabel(key) }}</span
+                  ><b
+                    [class.detected]="
+                      freshSensors() && sensors()[key] != null && sensorActive(key, sensors()[key])
+                    "
+                    >{{
+                      !freshSensors() || sensors()[key] == null ? "Нет данных" : sensorValue(key, sensors()[key])
+                    }}</b
+                  >
+                </div>
+                @if (radio.observation(key, activeSession()?.id); as observation) {
+                  <small>{{ observation }}</small>
+                }
+              }
+
+              @if (zone.commands?.length) {
+                <div class="button-grid">
+                  @for (action of zone.commands; track action[1]) {
+                    <button
+                      [disabled]="busy() || !agentOnline()"
+                      (click)="command(action[1], action[1].includes('RESET'))"
+                    >
+                      {{ action[0] }}
+                    </button>
+                  }
+                </div>
+              }
+              @if (
+                zone.puzzle &&
+                radio.book?.enabled &&
+                radio.book.cards.length &&
+                activeSession() &&
+                radio.hasCard(zone.puzzle)
+              ) {
+                <button [disabled]="radio.busy" (click)="radio.stage(zone.puzzle)">Выбрать тему вопроса</button>
+              }
+            </details>
+          }
+          <details class="maintenance">
+            <summary>Диагностика и порт Arduino</summary>
+            <div class="krampus-actions">
+              <button class="start" [disabled]="busy()" (click)="command('START')">Старт контроллера</button
+              ><button [disabled]="busy()" (click)="command('STATUS')">Статус</button
+              ><button class="danger-solid" [disabled]="busy()" (click)="command('RESET', true)">Сброс</button>
+            </div>
+            <div class="reading">
+              <span>Резервный вход стола</span
+              ><b>{{
+                !freshSensors() || sensors()["spareTable"] == null
+                  ? "Нет данных"
+                  : sensorValue("spareTable", sensors()["spareTable"])
+              }}</b>
+            </div>
+            <h3>Serial-консоль</h3>
+            <div class="terminal">
+              @for (line of logLines(); track $index) {
+                <div>
+                  <time>{{ logTime(line) }}</time
+                  ><b>{{ line.direction || "—" }}</b
+                  ><code>{{ line.line || "" }}</code>
+                </div>
+              } @empty {
+                <span>Нет данных</span>
+              }
+            </div>
+            <div class="service-settings">
+              <article class="serial-settings">
+                <div>
+                  <span>ARDUINO SERIAL</span>
+                  <h3>Порт подключения</h3>
+                  <p>
+                    Для клонов чаще всего используется <code>/dev/ttyUSB0</code>, для оригинальных плат —
+                    <code>/dev/ttyACM0</code>.
+                  </p>
+                </div>
+                <label
+                  ><span>Путь устройства</span
+                  ><input
+                    list="serial-ports"
+                    [ngModel]="serialPort()"
+                    (ngModelChange)="serialPort.set($event)"
+                    placeholder="/dev/ttyUSB0"
+                    autocomplete="off" /><datalist id="serial-ports">
+                    <option value="/dev/ttyUSB0"></option>
+                    <option value="/dev/ttyUSB1"></option>
+                    <option value="/dev/ttyACM0"></option>
+                    <option value="/dev/ttyACM1"></option></datalist
+                ></label>
+                <button [disabled]="savingSerial() || !serialPort().trim()" (click)="saveSerialPort()">
+                  {{ savingSerial() ? "Подключение…" : "Применить порт" }}
+                </button>
+              </article>
+            </div>
+          </details>
+        </section>
+        <section class="block team" aria-label="Связь с командой">
+          <app-krampus-radio #radio [room]="roomId()" [session]="activeSession()?.id || ''" />
+          <div class="voice-hints">
+            <h3>
+              Записи <span>{{ voiceHints().length }}</span>
+            </h3>
+            <details class="upload-details">
+              <summary>Добавить запись</summary>
+              <div class="hint-upload">
+                <label
+                  >Название<input
+                    maxlength="120"
+                    placeholder="Например: Посмотрите под столом"
+                    [ngModel]="hintName()"
+                    (ngModelChange)="hintName.set($event)"
+                /></label>
+                <label class="file-picker"
+                  >{{ hintFileName() || "Выбрать аудиофайл"
+                  }}<input
+                    type="file"
+                    accept=".mp3,.wav,.ogg,.webm,.m4a,audio/mpeg,audio/wav,audio/ogg,audio/webm,audio/mp4"
+                    (change)="selectHintFile($event)"
+                /></label>
+                <button [disabled]="busy() || !hintName().trim() || !hintFile()" (click)="uploadHint()">
+                  Добавить
+                </button>
+              </div>
+            </details>
+            <div class="hint-list">
+              @for (hint of voiceHints(); track hint.id) {
+                <div class="hint-row">
+                  <span
+                    ><b>{{ hint.name }}</b
+                    ><small>{{ hint.file_name }} · {{ fileSize(hint.size_bytes) }}</small></span
+                  >
+                  <div>
+                    <button
+                      class="hint-preview"
+                      title="Прослушать на этом компьютере"
+                      [disabled]="busy()"
+                      (click)="previewHint(hint)"
+                      [attr.aria-label]="'Прослушать ' + hint.name"
+                    >
+                      ▶
+                    </button>
+                    <button class="hint-send" [disabled]="busy() || !agentOnline()" (click)="playHint(hint)">
+                      Отправить
+                    </button>
+                    <button
+                      class="hint-delete"
+                      title="Удалить"
+                      [disabled]="busy()"
+                      (click)="deleteHint(hint)"
+                      [attr.aria-label]="'Удалить ' + hint.name"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              } @empty {
+                <div class="no-hints">Сохранённых подсказок пока нет.</div>
+              }
+            </div>
+          </div>
+        </section>
+      </div>
+    }
+  </section>
+</main>

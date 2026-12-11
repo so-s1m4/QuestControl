@@ -1,4 +1,5 @@
 import { krampusRoomId, registerKrampusPower } from "./krampus-power.js";
+import { finishKrampusSession } from "./krampus-finish.js";
 import {startKrampusObserver} from "./krampus-progress.js";
 import {registerRadio} from "./krampus-radio.js";
 import {prepareRadioTopics} from "./krampus-dialogue.js";
@@ -2781,6 +2782,19 @@ app.patch(["/sessions/:id","/krampus/sessions/:id"], auth, permit("sessions:mana
   const sessionRoom = (await db.query("SELECT location_id FROM rooms WHERE id=$1",[before.room_id])).rows[0];
   if (!sessionRoom || !(await locationAllowed(req,sessionRoom.location_id))) return res.status(403).json({ error:"LOCATION_FORBIDDEN" });
   const actionInput=z.object({action:z.enum(["PAUSE","RESUME","FINISH"])}).safeParse(req.body);
+  if (req.path.startsWith("/krampus/") && actionInput.success && actionInput.data.action === "FINISH") {
+    const finished = await finishKrampusSession({
+      db, sessionId: before.id, canCommand: hasPermission(req.user, "devices:command"), roomAgentRequest,
+    });
+    if (!finished) return res.status(409).json({ error: "SESSION_NOT_ACTIVE" });
+    const { session, roomReset, result } = finished;
+    await audit(req, "session.finish", "session", session.id, before, session);
+    await audit(req, "krampus.command", "room", session.room_id, null, {
+      command: "ADMIN RESET", sessionId: session.id, roomReset, result,
+    });
+    void sendTelegramImportantLog("sessionFinished", "Сессия завершена", [["Сессия", session.id]]);
+    return res.json({ ...session, roomReset });
+  }
   let rows;
   let auditAction;
   if (actionInput.success) {
@@ -3742,12 +3756,16 @@ app.post("/rooms/:id/command", auth, permit("devices:command"), async (req, res)
   });
 });
 
-async function roomAgentRequest(roomId, event, payload, timeoutMs = 8000) {
+async function roomAgentRequest(roomId, event, payload, timeoutMs = 8000, { requireIdle = false } = {}) {
+  const idleCheck = requireIdle ? `, EXISTS (
+    SELECT 1 FROM sessions WHERE room_id=$1 AND status IN ('RUNNING','PAUSED')
+  ) AS room_in_use` : "";
   const agent = await db.query(
-    "SELECT agent_id FROM devices WHERE room_id=$1 AND agent_id IS NOT NULL ORDER BY last_seen DESC NULLS LAST, id LIMIT 1",
+    `SELECT agent_id${idleCheck} FROM devices WHERE room_id=$1 AND agent_id IS NOT NULL ORDER BY last_seen DESC NULLS LAST, id LIMIT 1`,
     [roomId]
   );
   if (!agent.rowCount) return { success:false, error:"AGENT_NOT_CONFIGURED" };
+  if (agent.rows[0].room_in_use) return { success:false, error:"ROOM_IN_USE" };
   return new Promise(resolve => {
     io.of("/agent").to(`agent:${agent.rows[0].agent_id}`).timeout(timeoutMs).emit(event, payload, (err, responses) => {
       resolve(err ? { success:false, error:"AGENT_TIMEOUT" } : responses?.[0] || { success:false, error:"EMPTY_AGENT_RESPONSE" });

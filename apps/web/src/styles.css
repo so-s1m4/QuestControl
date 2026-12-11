@@ -805,17 +805,6 @@ html.dark-theme body.management-shell app-bookings > main > section .confirmatio
   app-bookings .booking-details-drawer .editor-drawer-layout { height: 100%; }
 }
 
-html.dark-theme body.management-shell app-krampus main > section .session-timer button.danger-solid {
-  background: #882934 !important;
-  border-color: #bc5260 !important;
-  color: #fff !important;
-}
-html.dark-theme body.management-shell app-krampus main > section .connection.online {
-  background: #182c22;
-  color: #a6e7bf;
-}
-
-
 @media (min-width: 761px) {
   body.management-shell app-root:has(> .shell-rail) main:not(.checkin-page) > section {
     --workspace-content-start: calc(2 * var(--rail-inset) + var(--rail-size) + env(safe-area-inset-left, 0px));

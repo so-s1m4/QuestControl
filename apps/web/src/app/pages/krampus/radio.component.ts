@@ -20,7 +20,7 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 
 @Component({selector:"app-krampus-radio",standalone:true,imports:[FormsModule,JsonPipe],template:`
 @if(book && (book.enabled||admin)){
-<article><header><h3>Рация Крампуса</h3>@if(admin){<button (click)="toggleSettings()">Настройки</button>}</header>
+<div class="radio"><header><h3>Связь с командой</h3>@if(admin){<button (click)="toggleSettings()" [attr.aria-expanded]="settings">Настройки</button>}</header>
 @if(settings){<fieldset><legend>База игры</legend><label><input type="checkbox" [(ngModel)]="book.enabled"> Включить для локации</label>
 <label>Язык <select [(ngModel)]="book.language"><option value="de">Deutsch</option><option value="ru">Русский</option></select></label>
 <label><input type="checkbox" [(ngModel)]="book.conversation_enabled"> Использовать историю всей игры в подсказках оператора</label>
@@ -73,24 +73,25 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <button (click)="appendCard()">Внести в базу</button>}</fieldset><fieldset>
 
 <button [disabled]="busy" (click)="save()">Сохранить</button></fieldset>}
+@if(!book.enabled){<small>Рация выключена</small>}
 @if(book.enabled){<small aria-live="polite">{{radioStatus}}</small><small>{{session?(book.microphone==='phone'?'Источник — телефон игроков':'Источник — микрофон устройства оператора'):'Для записи запустите игровую сессию'}}</small>
 @if(!questionKey && session){<p>{{phase==='recording'?'Команда задаёт вопрос…':phase==='processing'?'Распознаём вопрос…':'Ожидаем вопрос команды'}}</p>}
-@if(questionKey){<label>Что услышала система<textarea [ngModel]="question" (ngModelChange)="correct($event)" (blur)="saveCorrection()" rows="2"></textarea></label>
+@if(questionKey){<label>Вопрос команды<textarea [ngModel]="question" (ngModelChange)="correct($event)" (blur)="saveCorrection()" rows="2"></textarea></label>
 @if(alert){<p role="alert" class="alert">{{alert}} {{state?.question?.evidence}}</p>}
-@if(state?.question?.text && state?.question?.text!==question){<small>Исходная расшифровка · {{state?.question?.text}}</small>}
-<label>Загадка для этого вопроса <select [disabled]="busy" [ngModel]="topicOverride" (ngModelChange)="overrideTopic($event)">
+@if(state?.question?.text && state.question.text!==question){<small>Исходная расшифровка · {{state.question.text}}</small>}
+<label>Тема <select [disabled]="busy" [ngModel]="topicOverride" (ngModelChange)="overrideTopic($event)">
 <option value="">Определить по разговору</option>@for(card of book.cards;track card.id){<option [value]="card.id">{{card.name}}</option>}</select></label>
 @if(topicName){<p>Загадка — {{topicName}}</p>}
 @if(sensorReason){<p>{{sensorReason}}</p>}
 @if(clarifying){<p>Тема неясна. Крампус может уточнить, над чем работает команда.</p>}
-<button [disabled]="busy||!question.trim()" (click)="prepare()">Подготовить подсказку</button>
+<button [disabled]="busy||!question.trim()" (click)="prepare()">{{answer?"Обновить подсказку":"Подготовить подсказку"}}</button>
 @if(answer){<label>Что услышат игроки<textarea [readonly]="!editing" [ngModel]="answer" (ngModelChange)="answer=$event" rows="3"></textarea></label>
 @if(audio){<audio [src]="audio" controls preload="auto"></audio><small>Предпрослушивание на устройстве оператора</small>}
 @if(!audio && !editing && draft?.status==='draft'){<button [disabled]="busy" (click)="retryAudio()">Загрузить запись ещё раз</button>}
 <div class="actions">
 <button class="send" [disabled]="busy||editing||!audio||draft?.status!=='draft'" (click)="send()">Отправить в комнату</button>
-<button [disabled]="busy||clarifying||draft?.status!=='draft'||draft?.level===0" (click)="prepare((draft?.level||0)-1)">Мягче</button>
-<button [disabled]="busy||clarifying||draft?.status!=='draft'||draft?.level===2" (click)="prepare((draft?.level||0)+1)">Конкретнее</button>
+<button [disabled]="busy||clarifying||draft?.status!=='draft'||draft.level===0" (click)="prepare((draft?.level||0)-1)">Мягче</button>
+<button [disabled]="busy||clarifying||draft?.status!=='draft'||draft.level===2" (click)="prepare((draft?.level||0)+1)">Конкретнее</button>
 <button [disabled]="busy||(!editing && draft?.status!=='draft')" (click)="edit()">{{editing?'Озвучить версию':'Редактировать'}}</button>
 <button [disabled]="busy||(!editing && draft?.status!=='draft')" (click)="reject()">Отклонить</button></div>}
 @if(draft){<p aria-live="polite">{{statusLabel()}}</p>@if(draft.accepted_at){<small>Агент принял · {{time(draft.accepted_at)}}</small>}@if(draft.started_at){<small>Начало · {{time(draft.started_at)}}</small>}@if(draft.finished_at){<small>Конец · {{time(draft.finished_at)}}</small>}}}
@@ -110,11 +111,11 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <option value="">Этап неизвестен</option>@for(c of book.cards;track c.id){<option [value]="c.id">{{c.name}}</option>}</select></label>
 <p>{{card()? (state?.automatic?'Совпал признак датчика. ':'Этап подтвердил оператор. ')+card()?.signs : 'Команда может начать с любой загадки.'}}</p>
 @if(state?.actions?.length){<details><summary>Что уже сработало в этой игре</summary>
-@for(event of state?.actions;track event.action){<small>{{time(event.observed_at)}} · {{actionNames[event.action]}}</small>}</details>}
+@for(event of state.actions;track event.action){<small>{{time(event.observed_at)}} · {{actionNames[event.action]}}</small>}</details>}
 </details>
-}</article>}
+}</div>}
 @if(error){<p role="alert" class="alert">{{error}}</p>}`,
-styles:[`pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto}.radio-tools{border-top:1px solid var(--line);margin-top:10px}.radio-tools summary{padding:10px 0;cursor:pointer}article{margin:16px 0;padding:18px;background:white;border:1px solid #d8deea;border-radius:12px;color:#273248}header,.actions,.pair{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between}h3{margin:0}label,small{display:block;margin:10px 0}textarea,select{width:100%;padding:9px;border:1px solid #cfd6e2;border-radius:8px}button{padding:9px;border:0;border-radius:7px;cursor:pointer}.primary{background:#4058df;color:white}.send{background:#137344;color:white}button:disabled{opacity:.5}p,small{font-size:13px}.alert{background:#fff0ef;padding:10px;color:#962e20}.pair img{width:138px}.pair div{flex:1}audio{max-width:100%}fieldset{margin:12px 0;border:1px solid #d8deea}`]})
+styleUrl:"./radio.component.css"})
 export class RadioComponent implements OnInit,OnDestroy{
   @Input({required:true}) room="";@Input() session="";
   private http=inject(HttpClient);private cd=inject(ChangeDetectorRef);

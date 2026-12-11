@@ -61,6 +61,16 @@ app-inventory-count-phone, app-inventory-registration-phone {
     box-shadow: inset 0 0 0 1px var(--qc-selected-line) !important;
   }
 
+  /* The stop control must remain distinct even when the shared button theme applies. */
+  app-krampus .session-timer button.danger-solid {
+    background-color: #ad2536 !important;
+    border-color: #c7404c !important;
+    color: #fff !important;
+  }
+  app-krampus .session-timer button.danger-solid:hover:not(:disabled) {
+    background-color: #8e1929 !important;
+  }
+
   :where(body.management-shell) :is(.page-tabs,.tabs,.inventory-tabs,.location-tabs,.mode-switch,.queue-tabs)
   :is(button, a) :is(b, small, span, strong) {
     color: inherit !important;
