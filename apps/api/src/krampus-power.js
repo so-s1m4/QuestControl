@@ -1,5 +1,6 @@
 // Physical installation in St. Pölten. Other locations cannot address this relay.
-const room = "e0b682df-0692-43d7-b8ab-c0495c92b1bb";
+export const krampusRoomId = "e0b682df-0692-43d7-b8ab-c0495c92b1bb";
+const room = krampusRoomId;
 const idleMs = 2 * 60 * 60 * 1000;
 const pollMs = 60_000;
 

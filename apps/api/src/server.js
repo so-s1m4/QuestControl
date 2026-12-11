@@ -1,4 +1,4 @@
-import { registerKrampusPower } from "./krampus-power.js";
+import { krampusRoomId, registerKrampusPower } from "./krampus-power.js";
 import {startKrampusObserver} from "./krampus-progress.js";
 import {registerRadio} from "./krampus-radio.js";
 import {prepareRadioTopics} from "./krampus-dialogue.js";
@@ -139,21 +139,11 @@ app.set("trust proxy", env.TRUST_PROXY);
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: env.CORS_ORIGIN.split(","), credentials: true }));
 app.use(express.json({ limit: "9mb" }));
-const radioRoomPath=/^\/rooms\/[0-9a-f-]{36}\/krampus-radio(?:\/|$)/;
-const radioPollPath=/^\/(?:session\/[0-9a-f-]{36}|[0-9a-f-]{36}\/status)$/;
-const radioAudioPath=/^\/[0-9a-f-]{36}\/audio$/;
+const krampusRoomPath=/^\/rooms\/[0-9a-f-]{36}\/krampus(?:-radio|-power)?(?:\/|$)/i;
+const krampusSharedPath=new RegExp("^/rooms/"+krampusRoomId+"/(?:doorbell-calls|voice-hints)(?:/|$)","i");
 app.use(rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true, legacyHeaders: false,
-  skip:req=>req.path==="/krampus-radio/channel"||req.path.startsWith("/vr/sankt-poelten/proxy/")||radioRoomPath.test(req.path) }));
-
-app.use("/krampus-radio/channel",rateLimit({windowMs:60000,limit:120,standardHeaders:true,legacyHeaders:false}));
-const radioPollLimit=rateLimit({windowMs:60000,limit:600,standardHeaders:true,legacyHeaders:false});
-const radioAudioLimit=rateLimit({windowMs:60000,limit:120,standardHeaders:true,legacyHeaders:false});
-const radioCommandLimit=rateLimit({windowMs:60000,limit:180,standardHeaders:true,legacyHeaders:false});
-app.use("/rooms/:id/krampus-radio",(req,res,next)=>{
-  if(req.method==="GET"&&radioPollPath.test(req.path))return radioPollLimit(req,res,next);
-  if(req.method==="GET"&&radioAudioPath.test(req.path))return radioAudioLimit(req,res,next);
-  return radioCommandLimit(req,res,next);
-});
+  skip:req=>/^\/(?:krampus|krampus-radio|agent-radio)(?:\/|$)/i.test(req.path)||krampusRoomPath.test(req.path)
+    ||krampusSharedPath.test(req.path)||req.path.startsWith("/vr/sankt-poelten/proxy/") }));
 
 const server = http.createServer(app);
 const vrVncServer = new WebSocketServer({ noServer:true });
@@ -2340,7 +2330,8 @@ app.get("/sessions", auth, permit("sessions:read"), async (req, res) => {
   res.json(rows);
 });
 
-app.post("/sessions", auth, permit("sessions:create"), async (req, res) => {
+app.post(["/sessions","/krampus/sessions"], auth, permit("sessions:create"), async (req, res) => {
+  if(req.path.startsWith("/krampus/")&&(req.body?.roomId!==krampusRoomId||Object.hasOwn(req.body,"bookingId")))return res.sendStatus(400);
   if (!Object.hasOwn(req.body || {},"bookingId")) {
     if (!["OWNER","ADMIN","OPERATOR"].includes(req.user?.role)) return res.status(403).json({ error:"SESSION_CREATE_FORBIDDEN" });
     const input=z.object({
@@ -2784,9 +2775,9 @@ app.post("/sessions/:id/google-sheets/retry",auth,async(req,res)=>{
   catch(error){console.error("Google Sheets retry failed",session.id,error);res.status(error.code==="SHEET_SYNC_DATA_MISSING"?409:502).json({error:error.code||"GOOGLE_SHEETS_SYNC_FAILED"});}
 });
 
-app.patch("/sessions/:id", auth, permit("sessions:manage"), async (req, res) => {
+app.patch(["/sessions/:id","/krampus/sessions/:id"], auth, permit("sessions:manage"), async (req, res) => {
   const before = (await db.query("SELECT * FROM sessions WHERE id=$1", [req.params.id])).rows[0];
-  if (!before) return res.status(404).json({ error:"SESSION_NOT_FOUND" });
+  if (!before || (req.path.startsWith("/krampus/")&&before.room_id!==krampusRoomId)) return res.status(404).json({ error:"SESSION_NOT_FOUND" });
   const sessionRoom = (await db.query("SELECT location_id FROM rooms WHERE id=$1",[before.room_id])).rows[0];
   if (!sessionRoom || !(await locationAllowed(req,sessionRoom.location_id))) return res.status(403).json({ error:"LOCATION_FORBIDDEN" });
   const actionInput=z.object({action:z.enum(["PAUSE","RESUME","FINISH"])}).safeParse(req.body);
@@ -3660,6 +3651,15 @@ app.post("/inventory/:id/adjust", auth, async (req,res) => {
   } finally { client.release(); }
 });
 
+app.get("/krampus/rooms",auth,permit("rooms:read"),async(req,res)=>{
+  if(!await allowedRoom(req,krampusRoomId))return res.json([]);
+  res.json((await db.query("SELECT r.id,r.name,l.name location_name FROM rooms r JOIN locations l ON l.id=r.location_id WHERE r.id=$1",[krampusRoomId])).rows);
+});
+app.get("/krampus/sessions",auth,permit("sessions:read"),async(req,res)=>{
+  if(!["OWNER","ADMIN","OPERATOR"].includes(req.user?.role)||!await allowedRoom(req,krampusRoomId))return res.sendStatus(403);
+  res.json((await db.query("SELECT id,room_id,status,started_at,remaining_seconds FROM sessions WHERE room_id=$1 AND status IN ('RUNNING','PAUSED') ORDER BY started_at DESC LIMIT 1",[krampusRoomId])).rows);
+});
+
 app.get("/rooms", auth, permit("rooms:read"), async (req,res) => {
   const { rows } = isOwner(req)
     ? await db.query("SELECT r.*,l.name location_name FROM rooms r JOIN locations l ON l.id=r.location_id ORDER BY l.name,r.name")
@@ -3667,8 +3667,9 @@ app.get("/rooms", auth, permit("rooms:read"), async (req,res) => {
   res.json(rows);
 });
 
-app.get("/games", auth, permit("rooms:read"), async (req,res) => {
+app.get(["/games","/krampus/games"], auth, permit("rooms:read"), async (req,res) => {
   const input=z.object({roomId:z.string().uuid().optional()}).parse(req.query);
+  if(req.path.startsWith("/krampus/"))input.roomId=krampusRoomId;
   const values=isOwner(req) ? [] : [req.user.sub];
   let clause=isOwner(req)
     ? "TRUE"

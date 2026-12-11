@@ -98,7 +98,7 @@ export class RadioPhoneComponent implements OnDestroy {
           socket.emit("end");
           const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());
           let data="";for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode(...bytes.slice(i,i+8192));
-          const response=await fetch("/api/krampus-radio/question",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ticket,data:btoa(data)}),signal:AbortSignal.timeout(35000)});
+          const response=await fetch("/api/krampus-radio/question",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ticket,data:btoa(data)}),signal:AbortSignal.timeout(120000)});
           if(!response.ok)throw Error();
           this.message.set(this.de()?'Gesendet. Bereit für den nächsten Funkspruch.':'Передано. Можно говорить снова.');
         }catch{if(!this.ended)this.message.set(this.de()?'Übertragung fehlgeschlagen. Bitte erneut versuchen.':'Не удалось передать вопрос. Попробуйте ещё раз.');}
@@ -117,11 +117,7 @@ export class RadioPhoneComponent implements OnDestroy {
       const previous=this.lastDemo;
       const response=await fetch("/api/krampus-radio/demo/question",{method:"POST",
         headers:{"Content-Type":"application/json"},body:JSON.stringify({data:btoa(data),previous}),
-        signal:AbortSignal.timeout(35000)});
-      if(response.status===429){
-        this.message.set(this.de()?"Demo belegt. Bitte gleich erneut versuchen.":"Демо занято. Попробуйте чуть позже.");
-        return;
-      }
+        signal:AbortSignal.timeout(120000)});
       if(!response.ok)throw Error();
       const reply=await response.json();
       this.lastDemo=reply.context??null;

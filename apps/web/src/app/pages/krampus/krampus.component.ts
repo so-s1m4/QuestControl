@@ -258,7 +258,7 @@ export class KrampusComponent implements OnDestroy {
 
   loadRoom(){
     this.poll?.unsubscribe(); this.loading.set(true); this.error.set("");
-    this.http.get<Room[]>("/api/rooms").subscribe({
+    this.http.get<Room[]>("/api/krampus/rooms").subscribe({
       next:rooms=>{
         const room=rooms.find(r=>/krampus/i.test(r.name));
         this.loading.set(false);
@@ -268,18 +268,18 @@ export class KrampusComponent implements OnDestroy {
       error:error=>{ this.loading.set(false); this.error.set(this.message(error,"Не удалось загрузить комнаты.")); }
     });
   }
-  loadRoomGame(){ this.http.get<Game[]>("/api/games").subscribe({next:games=>this.roomGameId.set(games.find(game=>game.room_id===this.roomId())?.id||null)}); }
+  loadRoomGame(){ this.http.get<Game[]>("/api/krampus/games").subscribe({next:games=>this.roomGameId.set(games.find(game=>game.room_id===this.roomId())?.id||null)}); }
   startSession(){
     if(this.sessionBusy()||this.activeSession()) return;
     const minutes=Math.max(5,Math.min(240,Math.round(this.sessionMinutes()||60)));
     this.sessionMinutes.set(minutes); this.sessionBusy.set(true); this.error.set("");
-    this.http.post<GameSession>("/api/sessions",{roomId:this.roomId(),gameId:this.roomGameId(),status:"RUNNING",startedAt:new Date().toISOString(),endedAt:null,remainingSeconds:minutes*60}).subscribe({
+    this.http.post<GameSession>("/api/krampus/sessions",{roomId:this.roomId(),gameId:this.roomGameId(),status:"RUNNING",startedAt:new Date().toISOString(),endedAt:null,remainingSeconds:minutes*60}).subscribe({
       next:session=>{this.activeSession.set(session);this.sessionBusy.set(false);this.notice.set("Игровая сессия и таймер запущены на всех устройствах.");this.command("START");},
       error:({status})=>{this.sessionBusy.set(false);if(status===409){this.notice.set("Сессия уже запущена на другом устройстве.");this.refreshSession();}else this.error.set("Не удалось запустить игровую сессию.");}
     });
   }
-  finishSession(){ const session=this.activeSession();if(!session||this.sessionBusy())return;this.sessionBusy.set(true);this.http.patch<GameSession>(`/api/sessions/${session.id}`,{action:"FINISH"}).subscribe({next:()=>{this.activeSession.set(null);this.sessionBusy.set(false);this.notice.set("Игровая сессия завершена.");},error:()=>{this.sessionBusy.set(false);this.error.set("Не удалось завершить игровую сессию.");}}); }
-  refreshSession(){ this.http.get<GameSession[]>("/api/sessions").subscribe({next:sessions=>this.activeSession.set(sessions.find(session=>session.room_id===this.roomId()&&(session.status==="RUNNING"||session.status==="PAUSED"))||null)}); }
+  finishSession(){ const session=this.activeSession();if(!session||this.sessionBusy())return;this.sessionBusy.set(true);this.http.patch<GameSession>(`/api/krampus/sessions/${session.id}`,{action:"FINISH"}).subscribe({next:()=>{this.activeSession.set(null);this.sessionBusy.set(false);this.notice.set("Игровая сессия завершена.");},error:()=>{this.sessionBusy.set(false);this.error.set("Не удалось завершить игровую сессию.");}}); }
+  refreshSession(){ this.http.get<GameSession[]>("/api/krampus/sessions").subscribe({next:sessions=>this.activeSession.set(sessions.find(session=>session.room_id===this.roomId()&&(session.status==="RUNNING"||session.status==="PAUSED"))||null)}); }
   timerText(){ const session=this.activeSession();if(!session?.started_at)return `${String(this.sessionMinutes()).padStart(2,"0")}:00`;const total=session.remaining_seconds??3600;const elapsed=session.status==="RUNNING"?Math.max(0,Math.floor((this.now()-new Date(session.started_at).getTime())/1000)):0;const left=Math.max(0,total-elapsed);return `${String(Math.floor(left/60)).padStart(2,"0")}:${String(left%60).padStart(2,"0")}`; }
   connectDoorbell(){
     this.doorbellSocket?.disconnect();
@@ -303,7 +303,7 @@ export class KrampusComponent implements OnDestroy {
       sensors:safe<{stale?:boolean;values?:Record<string,unknown>}>(this.http.get<{values?:Record<string,unknown>}>(`/api/rooms/${this.roomId()}/krampus/sensors`)),
       logs:safe<{lines?:LogLine[]}>(this.http.get<{lines?:LogLine[]}>(`/api/rooms/${this.roomId()}/krampus/logs`)),
       doorbell:safe<DoorbellCall[]>(this.http.get<DoorbellCall[]>(`/api/rooms/${this.roomId()}/doorbell-calls`)),
-      sessions:safe<GameSession[]>(this.http.get<GameSession[]>("/api/sessions"))
+      sessions:safe<GameSession[]>(this.http.get<GameSession[]>("/api/krampus/sessions"))
     }))).subscribe(result=>{
       this.agentOnline.set(result.status.ok||result.sensors.ok||result.logs.ok);
       if(!result.status.ok)this.status.set(null);

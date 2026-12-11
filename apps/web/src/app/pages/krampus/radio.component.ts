@@ -124,7 +124,7 @@ export class RadioComponent implements OnInit,OnDestroy{
     await this.run(async()=>{this.book=await firstValueFrom(this.http.get<Book|null>(this.base+"/book"));this.catalog=structuredClone(this.book?.cards||[]);});
     void this.poll();
   }
-  private async run(fn:()=>Promise<void>){if(this.busy)return;this.busy=true;this.error="";try{await fn();}catch(e:any){this.error=e.status===429?"Слишком много запросов. Повторите после короткой паузы.":e.error?.error||e.message||"Нет соединения";}finally{this.busy=false;this.cd.markForCheck();}}
+  private async run(fn:()=>Promise<void>){if(this.busy)return;this.busy=true;this.error="";try{await fn();}catch(e:any){this.error=e.error?.error||e.message||"Нет соединения";}finally{this.busy=false;this.cd.markForCheck();}}
   private clear(){this.generation++;this.clarifying=false;this.topicName="";this.sensorReason="";this.tableReading=undefined;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
   private async discard(){const old=this.draft;this.clear();if(old?.status==="draft")await this.post("/"+old.id+"/reject",{});}
   private async poll(){

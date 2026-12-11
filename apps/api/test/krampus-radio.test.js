@@ -103,6 +103,8 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       assert.equal((await demo()).answer,null);
       transcript={text:"остановите игру",unclear:false};
       assert.equal((await demo()).kind,"help");
+      const simultaneous=await Promise.all(Array.from({length:10},()=>demo()));
+      assert.ok(simultaneous.every(reply=>reply.kind==="help"));
       const turn=(text,language,previous)=>{
         transcript={text,language,unclear:false};
         return call("/krampus-radio/demo/question",{data:"YQ==",previous},200,{"X-Forwarded-For":"192.0.2.3"});

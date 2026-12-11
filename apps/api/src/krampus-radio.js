@@ -409,20 +409,18 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       FROM sessions s WHERE s.id=t.session_id AND s.status='RUNNING' AND ticket_hash=$1 AND ticket_until>now() RETURNING s.id`,[digest(ticket)]);
     if(!row)fail("Запрос закрыт",410);res.json({ok:true});
   }));
-  // The public demo only reads the hint book. Bound its use of the shared recognizer.
-  let demoBusy=false;
-  const demoRequests=[];
+  // Run demo turns in arrival order on the shared speech worker.
+  let demoTail=Promise.resolve();
   app.post("/krampus-radio/demo/question",wrap(async(req,res)=>{
     res.set("Cache-Control","no-store");
     const {data,previous}=z.object({data:z.string().min(4).max(640344).regex(/^[A-Za-z0-9+/]+={0,2}$/),
       previous:z.string().max(12000).nullish()}).parse(req.body);
-    const now=Date.now();
-    while(demoRequests.length && demoRequests[0].at<=now-60000)demoRequests.shift();
-    if(demoBusy || demoRequests.length>=20 || demoRequests.filter(item=>item.ip===req.ip).length>=8)
-      fail("DEMO_BUSY",429);
-    demoBusy=true;
-    demoRequests.push({ip:req.ip,at:now});
+    const predecessor=demoTail;
+    let release;
+    demoTail=new Promise(resolve=>{release=resolve;});
+    await predecessor;
     try{
+      if(res.destroyed)return;
       const book=await one(`SELECT b.cards,b.voice,b.revision,b.writer,b.game_id FROM krampus_radio_book b JOIN games g ON g.id=b.game_id
         JOIN rooms r ON r.id=g.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled
         WHERE lower(r.name)='krampus house' ORDER BY g.id LIMIT 1`);
@@ -466,7 +464,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const hint=card&&answer!==clarification[language];
       res.json({text,language,audio,kind:hint?"hint":"clarification",answer,
         context:hint?demoTurn(book,card,report?0:level,observation,mentioned,memory):anchor&&row?demoTurn(book,anchor,-1,anchor.observations.indexOf(row)):prior?previous:null});
-    }finally{demoBusy=false;}
+    }finally{release();}
   }));
   app.post("/krampus-radio/question",wrap(async(req,res)=>{
     const {ticket,data}=z.object({ticket:z.string().regex(/^[0-9a-f]{48}$/),data:z.string().min(4).max(2000000)}).parse(req.body);
