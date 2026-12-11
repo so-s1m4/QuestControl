@@ -149,6 +149,13 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       assert.match(gateOnly.answer,/rechten unteren/);
       const nothing=await turn("Nothing special.","en",gateOnly.context);
       assert.match(nothing.answer,/mov|order|sequence/i);
+      transcript={text:"beim Gitter-Sama angstanden. Wie kommen wir daraus?",language:"de",unclear:true};
+      const clippedGate=await demo();
+      assert.match(clippedGate.answer,/Gitter/);
+      const englishGate=await turn("I see nothing special","en",clippedGate.context);
+      assert.match(englishGate.answer,/order|move/i);
+      const russianGate=await turn("Мы уже осмотрели правый нижний угол","ru",englishGate.context);
+      assert.match(russianGate.answer,/прутья/);
       const firstNo=await turn("Nein, ich sehe nichts Besonderes.","de",entry.context);
       assert.match(firstNo.answer,/rechten unteren/);
       const looked=await turn("Мы уже осмотрели правый нижний угол","ru",firstNo.context);

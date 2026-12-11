@@ -40,7 +40,7 @@ export function gridStep(card,text,prior,language,manualLevel){
   if(!passage&&!sees&&!inspected&&!continuing)return null;
   const previous=prior?.puzzle===card.id?prior.level:-1;
   const level=manualLevel??Math.min(2,Math.max(inspected?2:sees?1:0,previous+(continuing||sees?1:0)));
-  const answer=card.levels[language]?.[level];
+  const answer=inspected&&previous===2&&manualLevel===undefined?card.guide?.[0]?.hint?.[language]??card.levels[language]?.[level]:card.levels[language]?.[level];
   return answer?{level,answer,reason:inspected?"Команда сообщила, что уже осмотрела правую нижнюю часть решётки.":
     continuing?"Команда отвечает на предыдущую подсказку о решётке.":sees?"Игрок уже видит решётку.":"Команда ищет проход в начале игры."}:null;
 }

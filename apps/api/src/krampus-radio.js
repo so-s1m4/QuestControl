@@ -77,6 +77,11 @@ function questionTopic(text,book){
 // first hint. Never infer a completed action from uncertain audio.
 function tentativeScene(text,cards){
   const words=tokens(matchingTranscript(text));
+  const singleGrid=questionTopic(matchingTranscript(text),cards);
+  if(singleGrid.length===1&&singleGrid[0].id==="grid"&&words.some(w=>w==="gitter")&&
+     words.some(w=>["angstanden","anstanden","fest","stecken"].includes(w))&&
+     words.some(w=>["daraus","raus","heraus","aussi"].includes(w))&&
+     !words.some(w=>["nicht","kein","keine","ohne"].includes(w)))return singleGrid[0];
   const candidates=cards.filter(card=>card.observations?.some(row=>
     !row.contextOnly&&!row.next&&row.hintLevel===1&&row.clues.some(clue=>clueStrength(clue,words)>=2)));
   return candidates.length===1?candidates[0]:null;
