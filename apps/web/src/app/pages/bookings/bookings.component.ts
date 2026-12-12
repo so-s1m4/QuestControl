@@ -611,12 +611,25 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
   <app-editor-drawer [opened]="!!recordBooking()" heading="Записать игру" [busy]="recordSaving()"
     [error]="recordError()" (dismissed)="closeSessionRecord()">
     @if (recordBooking(); as booking) {
-      @if (booking.vrBooking) {
+      @if (recordLaunches().length) {
         <p>Каждый подтверждённый запуск из брони попадёт в Google Sheets отдельной строкой. Сумма делится по числу шлемов в группах. Каждый шлем учитывается в оплате один раз. Записывайте бронь после последней игры.</p>
       }
     <p class="record-context">{{booking.customerName}} · @if (allLocations()) { {{booking.locationName}} · }{{booking.date}}</p>
     <div class="record-form">
+      @if (previewState()==='loading') {
+        <p>Проверяем запуски…</p>
+      } @else if (previewState()==='error') {
+        <button type="button" (click)="openSessionRecord(booking)">Повторить загрузку игр</button>
+      } @else if (recordLaunches().length) {
+        <div class="game-picker">
+          <b>Игры из брони</b>
+          @for (game of recordLaunches(); track game.nonce) {
+            <div class="picker-title"><b>{{game.name}}</b><span>{{game.time}} · Игроков {{game.players}}</span></div>
+          }
+        </div>
+      } @else {
       <div class="game-picker"><div class="picker-title"><b>Какая игра?</b>@if(selectedGameName()){<span>✓ {{selectedGameName()}}</span>}</div><input type="search" [(ngModel)]="gameSearch" placeholder="Найти игру…"><div class="game-options">@for(game of filteredRecordGames(booking);track game.id){<button type="button" [class.selected]="recordDraft.gameId===game.id" (click)="selectRecordGame(game)">{{game.name}}</button>}@empty{<p>Игра не найдена</p>}</div></div>
+      }
       <label class="player-count">Игроков<input type="number" min="0" step="1" [(ngModel)]="recordDraft.playerCount"></label><label>Начало<input type="datetime-local" [(ngModel)]="recordDraft.startedAt"></label><label>Окончание<input type="datetime-local" [(ngModel)]="recordDraft.endedAt"></label><div class="record-duration"><span>Интервал записи · максимум 2 часа</span><b>{{recordDuration()}}</b></div>
       <div class="payment-fields"><div class="payment-source">Данные из брони</div><label>Цена за человека<select [(ngModel)]="recordDraft.pricePerPerson" disabled><option [ngValue]="recordDraft.pricePerPerson">{{recordDraft.pricePerPerson|number:'1.2-2'}} €</option></select></label><label>Скидка, €<input type="number" [ngModel]="recordDraft.discountAmount" readonly></label><label>Причина скидки<input type="text" [ngModel]="recordDraft.discountReason||'—'" readonly></label><label>Промокод<input type="text" [ngModel]="recordDraft.promoCode||'—'" readonly></label><div class="payment-total"><span>К оплате</span><b>{{recordTotal()|number:'1.2-2'}} €</b></div></div>
       <div class="magnet-title"><div><h4>Магниты</h4><p>{{deductionTotal()===0?'Без списания':deductionSummary()}}</p></div><b [class.complete]="deductionTotal()===recordDraft.playerCount">{{deductionTotal()}} / {{recordDraft.playerCount}}</b></div>
@@ -624,7 +637,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
       @if(magnetEditorOpen()){<div class="magnet-list">@for(item of sessionInventory();track item.id){<div [class.recommended]="item.recommended"><span><b>{{item.name}}</b><small>{{item.recommended?'Подходит к игре · ':''}}остаток {{item.quantity}} {{item.unit}}</small></span><div class="stepper"><button type="button" (click)="changeDeduction(item,-1)">−</button><b>{{recordDeductions[item.id]||0}}</b><button type="button" (click)="changeDeduction(item,1)">+</button></div></div>}@empty{<p>На этой локации магнитов на складе нет.</p>}<button type="button" class="no-deduction" (click)="clearDeductions()">Не списывать магниты</button></div>}
     </div>
     }
-    <button drawerActions drawerPrimary type="button" [disabled]="recordSaving()" (click)="saveSessionRecord()">
+    <button drawerActions drawerPrimary type="button" [disabled]="recordSaving() || previewState()!=='ready'" (click)="saveSessionRecord()">
       {{recordSaving() ? "Записываем…" : "Записать сессию"}}
     </button>
   </app-editor-drawer>
@@ -1526,6 +1539,9 @@ export class BookingsComponent {
   extraGuestMessages = signal<Record<string, { text: string; error: boolean }>>({});
   extraGuestBusyId = signal<string | null>(null);
   importingId = signal<string | null>(null);
+  private previewRequest?: Subscription;
+  previewState=signal<'loading'|'ready'|'error'>('ready');
+  recordLaunches=signal<{nonce:string,name:string,time:string,players:number,start:string,end:string}[]>([]);
   recordBooking=signal<ExternalBooking|null>(null);
   sessionInventory=signal<SessionInventoryItem[]>([]);
   recordSaving=signal(false);recordError=signal("");recordDeductions:Record<string,number>={};
@@ -1600,6 +1616,7 @@ export class BookingsComponent {
       this.bookingsRequest?.unsubscribe();
       this.calendarRequest?.unsubscribe();
       this.externalRequest?.unsubscribe();
+      this.previewRequest?.unsubscribe();
       this.sessionInventoryRequest?.unsubscribe();
     });
     this.loadExternalClubs();
@@ -2016,11 +2033,47 @@ export class BookingsComponent {
     const players=booking.checkedIn||booking.players||0;
     const total=(booking.amountCents??0)/100;
     const pricing=booking.pricing||{pricePerPerson:players?total/players:0,discountAmount:0,discountReason:"",promoCode:"",total};
-    this.recordBooking.set(booking);this.recordDraft={gameId:booking.gameId||this.gamesForZone(booking).find(game=>game.name===booking.suggestedGameName)?.id||"",startedAt:this.localDateTime(recordingStart),endedAt:this.localDateTime(recordingEnd),playerCount:players,pricePerPerson:pricing.pricePerPerson,discountAmount:pricing.discountAmount,discountReason:pricing.discountReason,promoCode:pricing.promoCode};this.recordError.set("");this.gameSearch="";this.magnetEditorOpen.set(false);this.loadSessionInventory();
+    this.recordBooking.set(booking);this.recordDraft={gameId:booking.gameId||this.gamesForZone(booking).find(game=>game.name===booking.suggestedGameName)?.id||"",startedAt:this.localDateTime(recordingStart),endedAt:this.localDateTime(recordingEnd),playerCount:players,pricePerPerson:pricing.pricePerPerson,discountAmount:pricing.discountAmount,discountReason:pricing.discountReason,promoCode:pricing.promoCode};this.recordError.set("");this.gameSearch="";this.magnetEditorOpen.set(false);
+    this.previewRequest?.unsubscribe();
+    this.sessionInventoryRequest?.unsubscribe();
+    this.sessionInventory.set([]);
+    this.recordDeductions={};
+    this.recordLaunches.set([]);
+    this.previewState.set('ready');
+    if(!booking.clubId || (!booking.vrBooking && booking.zoneName!=="VR")){
+      this.loadSessionInventory();
+      return;
+    }
+    this.previewState.set('loading');
+    const query=new URLSearchParams({clubId:booking.clubId,bookingId:booking.id});
+    this.previewRequest=this.http.get<ReturnType<typeof this.recordLaunches>>(`/api/time-to-grow/sessions/record-preview?${query}`).subscribe({
+      next:games=>{
+        this.recordLaunches.set(games);
+        if(games.length){
+          const normalize=(name:string)=>name.replace(/^ER: */i,"").toLowerCase();
+          this.recordDraft.gameId=this.gamesForZone(booking).find(g=>normalize(g.name)===normalize(games[0].name))?.id||"";
+          const start=Math.min(...games.map(g=>Date.parse(g.start)));
+          const end=Math.max(...games.map(g=>Date.parse(g.end)));
+          if(end>start){
+            this.recordDraft.startedAt=this.localDateTime(new Date(start));
+            this.recordDraft.endedAt=this.localDateTime(new Date(end));
+          }
+          if(!players)this.recordDraft.playerCount=Math.max(...games.map(g=>g.players));
+        }
+        this.previewState.set('ready');
+        this.loadSessionInventory();
+      },
+      error:()=>{
+        this.previewState.set('error');
+        this.recordError.set("Не удалось проверить запуски из брони.");
+      }
+    });
   }
   closeSessionRecord() { if (!this.recordSaving()) this.resetSessionRecord(); }
   private resetSessionRecord() {
     this.sessionInventoryRequest?.unsubscribe();
+    this.previewRequest?.unsubscribe();
+    this.recordLaunches.set([]);
     this.recordBooking.set(null);
     this.sessionInventory.set([]);
   }
@@ -2062,7 +2115,9 @@ export class BookingsComponent {
   saveSessionRecord() {
     const booking = this.recordBooking();
     if (!booking?.clubId || this.recordSaving()) return;
-    if (!this.recordDraft.gameId) {
+    if (this.previewState()!=='ready') return;
+    const launchIds=this.recordLaunches().map(game=>game.nonce);
+    if (!launchIds.length && !this.recordDraft.gameId) {
       this.recordError.set("Выберите игру.");
       return;
     }
@@ -2087,7 +2142,7 @@ export class BookingsComponent {
     const deductions = Object.entries(this.recordDeductions).filter(([, quantity]) => quantity > 0)
       .map(([itemId, quantity]) => ({ itemId, quantity }));
     this.http.post("/api/time-to-grow/sessions/record", {
-      clubId: booking.clubId, date: booking.date, bookingId: booking.id, gameId: this.recordDraft.gameId,
+      clubId: booking.clubId, date: booking.date, bookingId: booking.id, launchIds, gameId: launchIds.length?undefined:this.recordDraft.gameId,
       startedAt: startedAt.toISOString(), endedAt: endedAt.toISOString(), playerCount: this.recordDraft.playerCount, deductions,
     }).subscribe({
       next: () => {
@@ -2098,6 +2153,7 @@ export class BookingsComponent {
       error: ({ error }) => {
         this.recordSaving.set(false);
         const messages: Record<string, string> = {
+          VR_LAUNCHES_CHANGED: "Список игр изменился. Откройте запись заново.",
           SESSION_ALREADY_RECORDED: "Для этой брони сессия уже записана.",
           INSUFFICIENT_STOCK: "Магнитов уже недостаточно — обновите выбор.",
           GOOGLE_SHEETS_IDENTIFIER_MISSING: "Сессия сохранена, но Google Sheets не подтвердила QC_ID. Откройте «Сессии» и повторите синхронизацию.",

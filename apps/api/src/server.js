@@ -2681,9 +2681,21 @@ app.get("/booking-sources/:id/bookings",auth,permit("bookings:read"),async(req,r
   try{const rows=await fetchBookingSource(source,input);res.json({data:rows.map(row=>({id:String(row.id||""),date:String(row.date||""),startsAt:String(row.startTime||"").slice(0,5),endsAt:String(row.endTime||"").slice(0,5),customerName:String(row.customerName||"Бронь"),customerPhone:row.phone?String(row.phone):null,customerEmail:row.email?String(row.email):null,productName:String(row.productName||"Бронь"),zoneName:location.name,players:Number(row.players)||0,amountCents:Math.round((Number(row.amount)||0)*100),currency:String(row.currency||"EUR"),status:String(row.status||"reserved"),statusDisplay:String(row.status||"Reserved"),paymentStatus:String(row.paymentStatus||"unknown"),paymentStatusDisplay:String(row.paymentStatus||"—"),checkedIn:0,checkInTotal:Number(row.players)||0,checkedInPlayers:[],checkInErrors:[],confirmed:false,sourceType:"GENERIC",sourceId:source.id,sourceName:source.name}))});}catch(error){res.status(502).json({error:error.message,status:error.status});}
 });
 
+app.get("/time-to-grow/sessions/record-preview",auth,permit("sessions:create"),async(req,res)=>{
+  const input=z.object({clubId:z.string().regex(/^[a-z0-9]{26}$/),bookingId:z.string().min(1).max(128)}).parse(req.query);
+  const location=(await db.query("SELECT id,timezone FROM locations WHERE external_id=$1",[input.clubId])).rows[0];
+  if(!location) return res.status(404).json({error:"LOCATION_NOT_SYNCED"});
+  if(!(await locationAllowed(req,location.id))) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
+  const launches=await sheetLaunches(db,location,input);
+  res.set("Cache-Control","no-store").json(launches.map(game=>({
+    nonce:game.nonce,name:game.game_name,players:game.stations.length,time:game.start_time,
+    start:game.started_at,end:game.ended_at??new Date(new Date(game.started_at).getTime()+(game.duration_seconds??game.minutes*60)*1000)
+  })));
+});
+
 app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(req,res)=>{
   const input=z.object({
-    clubId:z.string().regex(/^[a-z0-9]{26}$/),date:z.string().date(),bookingId:z.string(),gameId:z.string().uuid(),
+    clubId:z.string().regex(/^[a-z0-9]{26}$/),date:z.string().date(),bookingId:z.string(),gameId:z.string().uuid().optional(),launchIds:z.array(z.string()).optional(),
     startedAt:z.string().datetime({offset:true}),endedAt:z.string().datetime({offset:true}),playerCount:z.number().int().min(0).max(1000),
     deductions:z.array(z.object({itemId:z.string().uuid(),quantity:z.number().int().positive().max(1000)})).max(20)
   })
@@ -2700,6 +2712,22 @@ app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(re
   try{
     await client.query("BEGIN");
     const imported=await importTimeToGrowBooking(client,location,externalBooking,false);
+    const roomId=imported.booking.room_id;
+    const room=(await client.query("SELECT kind FROM rooms WHERE id=$1",[roomId])).rows[0];
+    const launches=room?.kind==="VR"?await sheetLaunches(client,location,input):[];
+    if(input.launchIds && JSON.stringify([...input.launchIds].sort())!==JSON.stringify(launches.map(game=>game.nonce).sort())){
+      await client.query("ROLLBACK");
+      return res.status(409).json({error:"VR_LAUNCHES_CHANGED"});
+    }
+    // One attendance record per visit. Sheets keeps the full list of games.
+    if(launches.length){
+      const name=launches[0].game_name;
+      const match=await client.query(`SELECT id FROM games WHERE room_id=$1 AND is_active=true
+        AND lower(regexp_replace(name,'^ER: *','','i'))=lower(regexp_replace($2::text,'^ER: *','','i'))
+        ORDER BY lower(name)=lower($2) DESC,id LIMIT 1`,[roomId,name]);
+      input.gameId=match.rows[0]?.id??(await client.query(`INSERT INTO games(room_id,name) VALUES($1,$2)
+        ON CONFLICT(room_id,lower(name)) DO UPDATE SET is_active=true RETURNING id`,[roomId,name])).rows[0].id;
+    }
     if(!(await client.query("SELECT 1 FROM games WHERE id=$1 AND room_id=$2 AND is_active=true",[input.gameId,imported.booking.room_id])).rowCount){await client.query("ROLLBACK");return res.status(400).json({error:"GAME_NOT_IN_ZONE"});}
     if((await client.query("SELECT 1 FROM sessions WHERE booking_id=$1",[imported.booking.id])).rowCount){await client.query("ROLLBACK");return res.status(409).json({error:"SESSION_ALREADY_RECORDED"});}
     const session=(await client.query(`INSERT INTO sessions(booking_id,room_id,game_id,status,started_at,ended_at,remaining_seconds,manual_player_count)
@@ -2730,7 +2758,6 @@ app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(re
       paymentStatus:externalBooking.order.payment_status||"",
       phone:externalBooking.owner?.phone||"",administrator:user.rows[0]?.display_name||"",comments:`QuestControl · ${input.bookingId}`,
     };
-    const launches=details.rows[0]?.room_kind==="VR"?await sheetLaunches(client,location,input):[];
     await client.query("UPDATE sessions SET sheet_sync_status='PENDING',sheet_sync_payload=$2 WHERE id=$1",[session.id,JSON.stringify(sheetRecord(input.clubId,sheetPayload,launches))]);
     await client.query("COMMIT");
     await audit(req,"session.record","session",session.id,null,{...session,deductions:input.deductions,workTimeEntryId:workTimeEntry.id});

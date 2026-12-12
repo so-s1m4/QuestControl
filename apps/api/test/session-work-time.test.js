@@ -100,7 +100,7 @@ test("failure to write work time rolls back the session, and padding crosses mid
   } finally { await db.close(); }
 });
 
-test("the record endpoint uses the signed-in recorder and retains committed time if Sheets fails", async () => {
+for(const count of [0,1,4]) test(`record visit with ${count} linked launches once even if Sheets fails`, async () => {
   const db = await database();
   try {
     const source = await fs.readFile(new URL("../src/server.js", import.meta.url), "utf8");
@@ -113,6 +113,7 @@ test("the record endpoint uses the signed-in recorder and retains committed time
       app: { post: (...args) => { handler = args.at(-1); } }, auth: () => {}, permit: () => () => {}, z, db: pool,
       locationAllowed: async () => true, fetchTimeToGrowBookings: async () => [external],
       importTimeToGrowBooking: async () => ({ booking: { id: booking, room_id: room } }),
+      sheetLaunches: async ()=>Array.from({length:count},(_,i)=>({nonce:String(i),game_name:i?"Second":"Game",stations:["SP01","SP02"],minutes:60,start_time:"14:00"})),
       sheetRecord, recordSessionWorkTime, audit: async () => {}, sendTelegramImportantLog: async () => {},
       timeToGrowBookingPricing: () => ({ total: 80, pricePerPerson: 40 }),
       syncStoredSessionToGoogleSheets: async () => ({ configured: true, ok: false, status: "FAILED", error: "offline" }),
@@ -120,8 +121,22 @@ test("the record endpoint uses the signed-in recorder and retains committed time
     new Function(...Object.keys(dependencies), route)(...Object.values(dependencies));
     const req = { user: { sub: recorder, role: "OPERATOR" }, body: { clubId: club, date: "2026-10-22", bookingId: "visit", gameId: game, startedAt: start, endedAt: end, playerCount: 2, deductions: [], userId: otherEmployee } };
     const res = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+    await db.query("UPDATE rooms SET kind='VR'");
+    if(count){
+      delete req.body.gameId;
+      req.body.launchIds=[];
+      await handler(req,res);
+      assert.equal(res.body.error,"VR_LAUNCHES_CHANGED");
+      req.body.launchIds=Array.from({length:count},(_,i)=>String(i));
+    }
     await handler(req, res);
     assert.equal(res.statusCode, 502);
+    const recorded=(await db.query("SELECT game_id,sheet_sync_payload FROM sessions")).rows[0];
+    assert.equal(recorded.game_id,game);
+    const stored=recorded.sheet_sync_payload;
+    const rows=[stored.payload,...(stored.extraRows||[])];
+    assert.equal(rows.length,count||1);
+    assert.equal(rows.reduce((sum,row)=>sum+row.total,0),80);
     assert.equal(res.body.error, "GOOGLE_SHEETS_SYNC_FAILED");
     const saved = (await db.query("SELECT * FROM work_time_entries")).rows;
     assert.equal(saved.length, 1);
