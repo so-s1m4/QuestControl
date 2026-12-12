@@ -21,7 +21,7 @@
     <div class="head">
       <div [vrCover]="g.kind==='vr'?g.gameId:undefined" [class]="'face '+g.cover">{{g.kind==='room'?g.name.slice(0,2):''}}</div>
       <div class="name"><strong>{{g.name}}</strong><small>{{g.site}}</small></div>
-      <div class="status" [style.color]="g.color"><i></i>{{g.paused?'Пауза':'Идёт игра'}}</div>
+      <div class="status" [style.--indicator]="g.color"><i></i>{{g.paused?'Пауза':'Идёт игра'}}</div>
     </div>
     @if(g.time){
       <div class="timer">{{g.remaining===null?'Прошло':'Осталось'}}<time>{{g.time}}</time></div>
@@ -31,7 +31,7 @@
       <div class="line">Артефакты на столе<strong>{{g.count}} из 5</strong></div>
       @if(g.artifacts){<ng-container *ngTemplateOutlet="table; context: {$implicit:g.artifacts}" />}
     }
-    @if(g.detail){<div class="line" [style.color]="g.kind==='vr'?teamColor(g.id):null">{{g.detail}}</div>}
+    @if(g.detail){<div class="line" [class.vr-team]="g.kind==='vr'" [style.--indicator]="g.kind==='vr'?teamColor(g.id):null">{{g.detail}}</div>}
     @if(g.event){
       <div class="event"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></svg>{{g.event}}</div>
     }

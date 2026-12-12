@@ -9,7 +9,7 @@ import type RFB from "@novnc/novnc";
     <dialog #dialog (close)="stop()" aria-labelledby="desktop-title">
       <header>
         <strong id="desktop-title">{{station}} · Рабочий стол</strong>
-        <span role="status">{{status()}}</span>
+        <span role="status" [class.online]="connected()||panelConnected()">{{status()}}</span>
         @if(connected()){
           <button (click)="toggleInput()">{{viewOnly()?'Включить управление':'Только просмотр'}}</button>
         }
@@ -26,6 +26,14 @@ import type RFB from "@novnc/novnc";
     header{display:flex;align-items:center;gap:12px;padding:12px 16px;flex-wrap:wrap}
     span{flex:1;color:var(--qc-muted);font-size:14px}
     button{color:inherit;background:var(--qc-control);border:1px solid var(--qc-line);padding:9px 13px;border-radius:9px;font:inherit}
+    dialog{overflow:hidden;box-shadow:0 20px 70px #0006}
+    header{border-bottom:1px solid var(--qc-line);gap:8px}
+    strong{font-size:16px;letter-spacing:-.3px}
+    span{min-width:145px;margin-left:10px;font-size:13px}
+    span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--qc-muted);margin-right:7px}
+    span.online:before{background:#39bd80}
+    button{font-weight:650;font-size:13px;min-height:38px}
+    @media(max-width:760px){header{padding:9px;gap:5px}span{flex-basis:100%;margin:2px 0}button{flex:auto;font-size:12px;padding:5px}dialog{height:96dvh;max-height:96dvh}}
     iframe{width:100%;border:0;flex:1;min-height:0}button{cursor:pointer}.viewport{min-height:0;flex:1;overflow:hidden;background:#101010}
   `]
 })
@@ -39,6 +47,7 @@ export class VrDesktopComponent implements OnDestroy {
   station="";
   status=signal("");
   connected=signal(false);
+  panelConnected=signal(false);
   native=signal(false);
   private waiting?:ReturnType<typeof setTimeout>;
   @HostListener("window:message",["$event"])
@@ -51,6 +60,7 @@ export class VrDesktopComponent implements OnDestroy {
       return;
     }
     clearTimeout(this.waiting);
+    this.panelConnected.set(true);
     this.status.set("VNC подключён");
     this.panel.nativeElement.focus();
   }
@@ -116,6 +126,7 @@ export class VrDesktopComponent implements OnDestroy {
     this.client=undefined;
     old?.disconnect();
     this.connected.set(false);
+    this.panelConnected.set(false);
     clearTimeout(this.waiting);
     if(this.native())this.panel.nativeElement.src="about:blank";
     this.native.set(false);

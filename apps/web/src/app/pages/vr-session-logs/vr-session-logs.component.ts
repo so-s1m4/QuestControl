@@ -17,20 +17,10 @@ type VrSessionLog = {
   standalone: true,
   imports: [RouterLink, DatePipe],
   template: ` <main>
-    <aside>
-      <h1>Q <span>QUESTCONTROL</span></h1>
-      <nav>
-        <a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a
-        ><a class="sessions-nav" routerLink="/sessions">Сессии</a
-        ><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a
-        ><a routerLink="/inventory">Инвентарь</a
-        ><a routerLink="/users">Пользователи</a>
-      </nav>
-    </aside>
     <section>
       <header>
         <div>
-          <a class="back" routerLink="/rooms">← Комнаты</a>
+          <a class="back" routerLink="/vr-sankt-poelten">← VR-станции</a>
           <h2>Журнал VR-сессий</h2>
           <p>Санкт‑Пёльтен · история запусков ARVI</p>
         </div>
@@ -68,7 +58,7 @@ type VrSessionLog = {
                   : formatDuration(log.duration_seconds)
               }}</b></span
             ><span data-label="Статус"
-              ><i [class.active]="log.status === 'ACTIVE'">{{
+              ><i [class.interrupted]="log.status === 'INTERRUPTED'" [class.active]="log.status === 'ACTIVE'">{{
                 statusLabel(log.status)
               }}</i></span
             >
@@ -94,8 +84,8 @@ type VrSessionLog = {
         font-weight: 700;
       }
       .secondary {
-        background: #eef1f6;
-        color: #344054;
+        background: var(--qc-control);
+        color: var(--qc-ink);
         box-shadow: none;
       }
       .log-table {
@@ -103,18 +93,20 @@ type VrSessionLog = {
         overflow: hidden;
         border: 1px solid var(--line);
         border-radius: 16px;
-        background: #fff;
+        background: var(--qc-surface);
+        color: var(--qc-ink);
       }
       .log-head,
       .log-row {
         display: grid;
-        grid-template-columns: 1.4fr 1.3fr 1fr 1.15fr 1.15fr 0.8fr 0.8fr;
+        grid-template-columns: 1.4fr 1.3fr 1fr 1.15fr 1.15fr minmax(110px,0.8fr) minmax(115px,0.8fr);
+        overflow-wrap: anywhere;
         gap: 14px;
         align-items: center;
         padding: 14px 18px;
       }
       .log-head {
-        background: #f7f8fb;
+        background: var(--qc-inset);
         color: var(--muted);
         font-size: 11px;
         font-weight: 800;
@@ -122,48 +114,51 @@ type VrSessionLog = {
       }
       .log-row {
         border-top: 1px solid var(--line);
-        font-size: 13px;
+        font-size: 14px;
       }
       .log-row i {
         display: inline-block;
         padding: 6px 8px;
         border-radius: 999px;
-        background: #edf7f1;
-        color: #087443;
+        background: var(--qc-control);
+        color: var(--qc-ink);
         font-style: normal;
-        font-size: 10px;
+        font-size: 12px;
         font-weight: 800;
       }
+      .log-row {font-variant-numeric:tabular-nums}
+      .log-row:hover {background:var(--qc-inset)}
+      .log-row i:before {content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:var(--qc-muted)}
+      .log-row i.active:before {background:#32b679}
+      .log-row i.interrupted:before {background:#e98a32}
       .log-row i.active {
-        background: #eef0ff;
-        color: #434bc4;
+        background: var(--qc-selected);
+        color: var(--qc-ink);
       }
       .empty {
         margin: 0;
         border: 0;
         border-radius: 0;
       }
-      @media (max-width: 1000px) {
+      @media (max-width: 1120px) {
         .log-head {
           display: none;
         }
         .log-row {
-          grid-template-columns: 1fr 1fr;
+          padding: 16px;
+          grid-template-columns: repeat(2, minmax(0,1fr));
         }
         .log-row span:before {
           content: attr(data-label);
           display: block;
           margin-bottom: 4px;
           color: var(--muted);
-          font-size: 10px;
+          font-size: 12px;
           font-weight: 800;
           text-transform: uppercase;
         }
-      }
-      @media (max-width: 600px) {
-        .log-row {
-          grid-template-columns: 1fr;
-        }
+        .log-row span:first-child { grid-column: 1 / -1; font-size: 17px; }
+        .log-row span:first-child:before { display: none; }
       }
     `,
   ],

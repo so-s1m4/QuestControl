@@ -1,4 +1,4 @@
-:host{display:contents;font:14px Arial,sans-serif;color:var(--nav-ink)}
+:host{display:contents;font:14px Manrope,system-ui,sans-serif;color:var(--nav-ink)}
 *{box-sizing:border-box}
 a,button{color:inherit;text-decoration:none;cursor:pointer;font:inherit}
 button{border:none;background:none;padding:0}
@@ -60,3 +60,14 @@ dialog button{margin-left:auto;font-size:24px;width:38px;height:38px}
 .vr-notices{position:fixed;right:20px;bottom:20px;z-index:2000;display:grid;gap:8px;max-height:55vh;overflow:auto}
 .vr-notices div{display:flex;align-items:center;gap:14px;background:var(--nav-surface);border:1px solid var(--nav-line);border-left:3px solid #ffb761;border-radius:12px;padding:14px;color:var(--nav-ink)}
 .vr-notices a{display:grid;gap:4px;color:inherit;text-decoration:none;font-size:14px}
+
+.fly .head{flex-wrap:wrap;row-gap:8px}
+.fly .name{flex:1;min-width:125px}
+.fly .status,.fly .line{color:var(--nav-ink)}
+.fly .status i{background:var(--indicator)}
+.fly .line{justify-content:flex-start;gap:8px;flex-wrap:wrap}
+.fly .line strong{margin-left:auto}
+.fly .line.vr-team:before{content:"";width:9px;height:9px;border-radius:50%;background:var(--indicator)}
+.vr-notices{max-width:min(360px,92vw);overflow-wrap:anywhere}
+.vr-notices button{flex:none;width:32px;height:32px;font-size:20px;border-radius:8px}
+@media(max-width:760px){.vr-notices{bottom:calc(86px + env(safe-area-inset-bottom));right:4vw}}

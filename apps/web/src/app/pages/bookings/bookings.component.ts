@@ -612,7 +612,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
     [error]="recordError()" (dismissed)="closeSessionRecord()">
     @if (recordBooking(); as booking) {
       @if (recordLaunches().length) {
-        <p>Каждый подтверждённый запуск из брони попадёт в Google Sheets отдельной строкой. Сумма делится по числу шлемов в группах. Каждый шлем учитывается в оплате один раз. Записывайте бронь после последней игры.</p>
+        <p>Запишите бронь после последней игры. В таблице будет по строке на запуск. Сумма делится между группами, каждый шлем оплачивается один раз.</p>
       }
     <p class="record-context">{{booking.customerName}} · @if (allLocations()) { {{booking.locationName}} · }{{booking.date}}</p>
     <div class="record-form">
@@ -622,10 +622,10 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         <button type="button" (click)="openSessionRecord(booking)">Повторить загрузку игр</button>
       } @else if (recordLaunches().length) {
         <div class="game-picker">
-          <b>Игры из брони</b><small>Предпросмотр Google Sheets</small>
+          <div class="vr-record-title"><b>Игры из брони · {{recordLaunches().length}}</b><small>Google Sheets</small></div>
           @for (game of recordLaunches(); track game.nonce) {
-            <div class="picker-title"><b>{{game.name}}</b><strong>{{game.amount|number:'1.2-2'}} €</strong></div>
-            <small>{{game.time}} · {{game.minutes}} мин · Игроков {{game.players}} · {{game.stations?.join(' · ')}}</small>
+            <div class="vr-record"><div class="picker-title"><b>{{game.name}}</b><strong>{{game.amount|number:'1.2-2'}} €</strong></div>
+            <small>{{game.time}} · {{game.minutes}} мин · Игроков {{game.players}} @if(game.stations?.length){ · {{game.stations?.join(' · ')}}}</small></div>
           }
         </div>
       } @else {
@@ -992,6 +992,10 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         box-shadow: 0 0 0 2px #ffd4262b, 0 3px 9px #d99b0030;
         color: #5b3a00;
       }
+      .vr-record-title{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+      .vr-record {border-top:1px solid var(--qc-line);padding:10px 0 3px;display:grid;gap:5px;font-variant-numeric:tabular-nums}
+      .vr-record strong {white-space:nowrap;margin-left:auto}
+      .vr-record small {color:var(--qc-muted);line-height:1.55}
       .schedule.external .card-chevron {
         display: grid;
         grid-column: 4;

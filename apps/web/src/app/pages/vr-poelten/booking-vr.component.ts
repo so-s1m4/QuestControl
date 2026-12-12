@@ -13,7 +13,7 @@ type Entry={groups?:{at:string;stations:string[]}[];nonce:string;game_name:strin
       <header>
         <strong>VR · Игры по брони</strong>
         @if(context().canStart){
-          <button type="button" (click)="start()" [disabled]="opening()">
+          <button type="button" class="start-vr" (click)="start()" [disabled]="opening()">
             {{entries().length?'Следующая игра':'Запустить VR'}}
           </button>
         }
@@ -23,10 +23,10 @@ type Entry={groups?:{at:string;stations:string[]}[];nonce:string;game_name:strin
       @if(show()){
         @if(failed()){<p role="alert">История временно недоступна</p>}
         @for(row of entries();track row.nonce){
-          <article>
-            <b>{{row.game_name}}</b> · {{row.mode==='paid'?'Платно':row.mode==='trial'?'Trial':'Включено'}}
+          <article [class.live]="row.status==='ACTIVE'">
+            <header><b>{{row.game_name}}</b><span>{{row.mode==='paid'?'Платно':row.mode==='trial'?'Trial':'Включено'}}</span></header>
             <div>{{row.requested_at | date:'dd.MM HH:mm' }} · {{row.stations.join(' · ')}}</div>
-            <div>{{labels[row.status] || row.status}} · {{row.status==='FINISHED' && row.duration_seconds!=null?minutes(row.duration_seconds):row.minutes+' мин по плану'}}</div>
+            <div><strong>{{labels[row.status] || row.status}}</strong> · {{row.status==='FINISHED' && row.duration_seconds!=null?minutes(row.duration_seconds):row.minutes+' мин по плану'}}</div>
             @if((row.groups?.length??0)>1){<details><summary>Изменения состава</summary>
               @for(g of row.groups;track $index){<div>{{g.at|date:"HH:mm:ss"}} · {{g.stations.join(" · ")}}</div>}
             </details>}
@@ -44,6 +44,14 @@ type Entry={groups?:{at:string;stations:string[]}[];nonce:string;game_name:strin
     header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}strong{margin-right:auto}
     button{border:1px solid var(--qc-line);border-radius:9px;background:var(--qc-control);color:inherit;cursor:pointer;padding:9px 13px;font:inherit;font-weight:600}
     article{border-top:1px solid var(--qc-line);padding:10px 0;margin-top:10px;line-height:1.55}
+    :host{--accent:#11654d}:host-context(.dark-theme){--accent:#80e6bd}
+    section{background:var(--qc-surface)}
+    article header{justify-content:space-between;margin-bottom:5px;overflow-wrap:anywhere}
+    article span{font-size:12px;font-weight:650;padding:3px 8px;background:var(--qc-control);border-radius:7px}
+    article strong{color:var(--qc-ink);font-weight:600}
+    article.live strong{color:var(--accent)}
+    summary{cursor:pointer;padding:7px 0;font-weight:600}
+    article div{font-variant-numeric:tabular-nums}
     div,small{color:var(--qc-muted);font-size:13px}small{display:block;margin-top:8px}
   `]
 })
