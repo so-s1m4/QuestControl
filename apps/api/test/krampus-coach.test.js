@@ -47,6 +47,9 @@ test("verified observations survive rejection and provider failure",async t=>{
    const p=await coach({...book(),language},q,undefined,down);
    assert.match(p.answer,expected);
  }
+ const finalRoom={...book(),cards:[{id:"lid",scene:"Финальная сцена"}]};
+ assert.match((await coach(finalRoom,"Wir haben alle fünf Sachen auf den Tisch gelegt. Was jetzt?",undefined,down)).answer,/Wartet/);
+ assert.equal(await coach(finalRoom,"Noch nicht alle fünf Sachen auf den Tisch gelegt.",undefined,down),null);
  const water={...book(),cards:[{id:"elements",scene:"вода — водопад II"}]};
  assert.match((await coach(water,"Wasser auf fünf?",undefined,down)).answer,/Wasserfall/);
  assert.equal(await coach(book(),"14 Würfel fehlen",undefined,down),null);

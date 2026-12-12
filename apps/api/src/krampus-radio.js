@@ -402,10 +402,16 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
   }
   async function speech(op,lang,data){
     const timeout=(op==="speak"||op==="frost")?55000:25000;
-    const response=await fetch((process.env.KRAMPUS_SPEECH_URL||"http://krampus-speech:8082")+"/"+op+"/"+lang,
-      {method:"POST",body:data,signal:AbortSignal.timeout(timeout)});
-    if(!response.ok)fail("Не удалось обработать звук",503);
-    return response;
+    const signal=AbortSignal.timeout(timeout);
+    const url=(process.env.KRAMPUS_SPEECH_URL||"http://krampus-speech:8082")+"/"+op+"/"+lang;
+    // The single synthesizer returns Voice busy after 3s when the other channel
+    // is speaking. Only retry rejected jobs, within the original time budget.
+    for(let attempt=0;attempt<7;attempt++){
+      const response=await fetch(url,{method:"POST",body:data,signal});
+      if(response.ok)return response;
+      if(response.status!==503||!["speak","frost"].includes(op)||!(await response.text()).includes("Voice busy"))break;
+    }
+    fail("Не удалось обработать звук",503);
   }
   async function generatedClip(answer,language,voice){
     const key=audioKey(answer,language,voice,null);

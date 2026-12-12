@@ -63,6 +63,18 @@ function constraint(input){
   const q=input.question.toLowerCase();
   const last=input.dialogue.findLast(t=>t.role==="krampus")?.puzzle;
   const has=(id,re)=>input.cards.some(c=>c.id===id&&re.test(c.scene));
+  const slots=input.sensors.readings.filter(r=>/^table[0-4]$/.test(r.key));
+  const allPlaced=slots.length===5&&slots.every(r=>r.value===0);
+  const reported=/(?:alle (?:5|fünf)|all (?:5|five)|все (?:5|пять))/u.test(q)
+    &&/(?:tisch|table|стол|местах)/u.test(q)&&/(?:gelegt|gestellt|liegen|stehen|placed|put|on the table|полож|постав|расстав|лежат|на местах)/u.test(q)
+    &&!/(?:nicht|noch nicht|not |не |если |wenn |if )/u.test(q);
+  const opened=input.sensors.readings.some(r=>r.key==="tableTop"&&r.value===1);
+  if(has("lid",/сцен/iu)&&!opened&&!/ключ|крышк|schlüssel|deckel|key|lid|lock|замок|schloss/u.test(q)
+    &&(reported||(allPlaced&&last!=="lid"&&/что дальше|was jetzt|what.s next|hinweis|подсказ|hint/u.test(q)))){
+    return {stage:"lid/scene",source:allPlaced?"датчик":"слова команды",done:allPlaced?"Все пять мест заняты.":"Команда сообщает, что положила все пять предметов.",
+      problem:"Дождаться финальной сцены.",matches:a=>/wart|подожд|дожд|wait/iu.test(a),
+      text:{de:"Wartet kurz und schaut auf den Stern.",ru:"Немного подождите и смотрите на звезду.",en:"Wait a moment and watch the star."}};
+  }
   const count=q.match(/(?:^|\s)(1[0-5]|[1-9]|vierzehn|fourteen|четырнадцать)\s+(?:holz)?(?:würfel|кубик[а-я]*|cubes?|blocks?)/u);
   if(count&&!/^(?:\s+)(?:fehl|missing|не хватает)/iu.test(q.slice(count.index+count[0].length))&&has("tiles",/16/)&&!/fehl|missing|хватает|нет |need|нуж|search|ищем|suchen/u.test(q.slice(0,count.index))){
     const n=16-(Number(count[1])||14);
@@ -117,7 +129,8 @@ export async function coach(book,question,requested,call=requestLuna){
     });
     trace.result=proposed;
     const {stage,answer}=proposed;
-    const source=rule?.source??(input.sensors.events.length||input.sensors.readings.length||proposed.source!=="датчик"?proposed.source:"слова команды");
+    const noSensor=proposed.source==="датчик"&&!input.sensors.events.length&&!input.sensors.readings.length;
+    const source=rule?rule.source??"слова команды":noSensor||(!book.topicOverride&&proposed.source==="оператор")?"слова команды":proposed.source;
     const done=rule?.done||proposed.done?.trim()||"Нет подтверждённых действий.";
     const problem=rule?.problem||proposed.problem?.trim()||"Команда просит следующий шаг.";
     const card=book.cards.find(c=>c.id===stage.split("/")[0]);
