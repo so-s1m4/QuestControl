@@ -50,7 +50,7 @@ export class ActiveSessionsComponent implements OnDestroy {
       link:g.kind==="vr"?"/vr-sankt-poelten":g.kind==="krampus"?"/krampus":"/rooms",
       params:{locationId:g.locationId,session:g.kind==="vr"?g.id:null,roomId:g.kind==="room"?g.roomId:null},
       cover:g.kind==="krampus"?"kr":g.kind==="room"?"room":/ocean|sea|deep|вод|depth/i.test(g.name)?"sea":"portal",
-      color:g.paused?"#a5a5a5":left===null||left>900?"#62da9d":left>300?"#ffb761":"#ff7770",
+      color:g.paused||left===null?"#a5a5a5":left>900?"#62da9d":left>300?"#ffb761":"#ff7770",
       percent:left!==null&&g.total?Math.min(100,100*left/g.total):null,
       time:seconds===null?"":String(Math.floor(seconds/60)).padStart(2,"0")+":"+String(seconds%60).padStart(2,"0"),
       event:action?action+" · "+(minutes?minutes+" мин назад":"только что"):"",

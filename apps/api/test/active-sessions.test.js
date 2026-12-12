@@ -20,7 +20,7 @@ test("room timer, pause, active-low table sensors and stale readings",()=>{
 
 test("VR feed omits private fields, ages timers and expires offline games",async()=>{
   let snapshot;
-  await cacheVrGames({setex:(key,ttl,raw)=>{
+  await cacheVrGames({mget:async()=>[null],setex:(key,ttl,raw)=>{
     assert.equal(key,"vr-active:a");assert.equal(ttl,25);snapshot=JSON.parse(raw);
   }},"a",[{id:"1",host:"private",frame:"private",game:"Ocean",members:["SP11"],remaining:90,duration:20}]);
   assert.ok(!JSON.stringify(snapshot).includes("private"));
@@ -77,7 +77,7 @@ test("ARVI background monitor records elapsed time and publishes games without a
       await db.exec(await readFile(new URL("../../../infra/postgres/migrations/"+file+".sql",import.meta.url),"utf8"));
     const source=await readFile(new URL("../src/server.js",import.meta.url),"utf8");
     let feed;
-    const redis={setex(key,ttl,value){assert.equal(key,"vr-active:"+id);feed=JSON.parse(value)}};
+    const redis={mget:async()=>[null],setex(key,ttl,value){assert.equal(key,"vr-active:"+id);feed=JSON.parse(value)}};
     const track=new Function("db","redis","cacheVrGames","reconcileLaunch",
       source.slice(source.indexOf("function vrResponseItems"),source.indexOf("let vrSessionMonitorBusy"))+";return trackVrSession;")(db,redis,cacheVrGames,reconcileLaunch);
     const refresh=flag=>track({vrSession:{locationId:id,userId:null}},"webadmin/v1/sessions",
@@ -96,4 +96,36 @@ test("ARVI background monitor records elapsed time and publishes games without a
     assert.deepEqual(feed.active,[]);
     assert.equal((await db.query("SELECT status FROM vr_session_logs")).rows[0].status,"FINISHED");
   }finally{await db.close()}
+});
+
+test("VR clocks share a booking limit, apply changes once and isolate unlinked starts",async()=>{
+  const {rememberLaunch,rememberAdjustment}=await import("../src/vr-timers.js");
+  const values=new Map();
+  const redis={mget:async(...keys)=>keys.map(k=>values.get(k)),get:k=>values.get(k),
+    setex:(k,ttl,v)=>values.set(k,v),set:(k,v)=>values.set(k,v),del:k=>values.delete(k)};
+  const db={query:async(sql,[location,ids])=>({rows:location==="a"&&ids.includes("1")?[{external_session_id:"1",minutes:60}]:[]})};
+  const match={id:"1",gameId:"22",game:"Escape the Worlds",members:["SP10","SP11"],remaining:null,duration:3378};
+  const read=async(g=match,location="a")=>(await cacheVrGames(redis,location,[g],db))[0];
+  assert.equal((await read()).remaining,222);
+  const snapshot=JSON.parse(values.get("vr-active:a"));
+  const [game]=vrGames(snapshot,{id:"a"},snapshot.at+1000);
+  assert.equal(game.total,3600);
+  assert.equal(game.remaining,221);
+  const change=async delta=>rememberAdjustment(db,redis,"a",{action:"adjust",session:"1",delta},[match]);
+  await change(5);
+  assert.equal((await read()).remaining,522);
+  assert.equal((await read()).total,3900);
+  await change(-1);
+  assert.equal((await read()).remaining,462);
+  await change(-15);
+  assert.equal((await read()).remaining,0);
+  assert.equal((await read(match,"b")).remaining,null);
+  const cmd={game:"22",stations:["SP11","SP10"],minutes:45};
+  await rememberLaunch(redis,"a",cmd,{response:true});
+  const fresh={...match,id:"2",duration:2};
+  assert.equal((await read({...fresh,members:["SP09"]})).remaining,null);
+  assert.equal((await read(fresh)).remaining,2698);
+  assert.equal((await read({...fresh,id:"3"})).remaining,null);
+  await rememberLaunch(redis,"a",cmd,{response:{id:3}});
+  assert.equal((await read({...fresh,id:"3",duration:400})).remaining,2300);
 });

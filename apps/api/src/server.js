@@ -6,6 +6,7 @@ import {nativeCreate,launchGame} from "./vr-launch.js";
 import {targetFor,desktopTicket,desktopHost,panelTicket,withDesktopAction} from "./vr-desktop.js";
 import {vrLogin,registerVrLogin} from "./vr-login.js";
 import { profiles, parseCommand, planCommand, dispatch as dispatchVr } from "./vr-commands.js";
+import {rememberLaunch,rememberAdjustment} from "./vr-timers.js";
 import { activeSessions, cacheVrGames } from "./active-sessions.js";
 import { createBoard } from "./vr-board.js";
 import { krampusRoomId, registerKrampusPower } from "./krampus-power.js";
@@ -4153,8 +4154,13 @@ app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("dev
     await audit(req,"vr."+cmd.action+".request","location",location.id,null,cmd);
     if(cmd.booking)await bookedLaunch(db,cmd,location.id,req.user.sub,current.catalog.find(g=>g.id===cmd.game).name,
       ()=>launchGame(plan,headers,vrPoelten.deviceUrl));
-    else if(plan.native)await launchGame(plan,headers,vrPoelten.deviceUrl);
-    else await dispatchVr(plan,headers,vrSocksAgent);
+    else {
+      const result=plan.native?await launchGame(plan,headers,vrPoelten.deviceUrl):await dispatchVr(plan,headers,vrSocksAgent);
+      try{
+        if(cmd.action==="create")await rememberLaunch(redis,location.id,cmd,result);
+        if(["adjust","changepaidtime"].includes(cmd.action))await rememberAdjustment(db,redis,location.id,cmd,current.active);
+      }catch{console.warn("Could not save VR timer after accepted command");}
+    }
     res.status(202).json({accepted:true});
   }catch(error){
     if(error.message==="REJECTED")return res.status(422).json({error:"ARVI_REJECTED"});
@@ -4179,13 +4185,13 @@ app.get("/vr/sankt-poelten/board",auth,permit("local_sites:open"),boardLimit,vrB
       owner.pending=vrBoard(headers,previews,owner).finally(()=>{owner.pending=null;});
     }
     const board=await owner.pending;
-    await cacheVrGames(redis,req.vrBoard.location.id,board.active).catch(()=>{});
+    const active=await cacheVrGames(redis,req.vrBoard.location.id,board.active,db).catch(()=>board.active);
     const commands=hasPermission(req.user,"devices:command")?Object.keys(vrProfiles)
       .filter(action=>!sessionId.startsWith("vr-login:")||vrProfiles[action].native):[];
     const options={native:!!vrProfiles.create.native,mode:commands.includes("create")&&!!vrProfiles.create.fields.mode,
       languages:commands.filter(action=>vrProfiles[action].fields.languages),
       codes:Object.fromEntries(commands.filter(a=>vrProfiles[a].codes).map(a=>[a,Object.keys(vrProfiles[a].codes)]))};
-    res.json({...board,desktop:hasPermission(req.user,"devices:command"),commands,options,stations:previews?board.stations:board.stations.map(({frame,...s})=>s)});
+    res.json({...board,active,desktop:hasPermission(req.user,"devices:command"),commands,options,stations:previews?board.stations:board.stations.map(({frame,...s})=>s)});
   } catch(error) {
     if(error.message==="LOGIN"){
       if(sessionId.startsWith("vr-login:"))await arviLogin.expire(sessionId).catch(()=>{});
@@ -4261,7 +4267,7 @@ async function trackVrSession(req,path,responseValue,responseOk) {
       if(session.is_terminated==null || session.is_terminated===false || session.is_terminated===0){
         const duration=Number.isFinite(session.duration)&&session.duration>=0?Math.floor(session.duration):null;
         const remaining=duration!==null&&Number.isFinite(session.paid_time)&&session.paid_time>=0?Math.max(0,Math.floor(session.paid_time)-duration):null;
-        active.push({id:externalId,game:gameName,members:stationNames,duration,remaining});
+        active.push({id:externalId,gameId,game:gameName,members:stationNames,duration,remaining});
       }
       await db.query(`INSERT INTO vr_session_logs(location_id,external_session_id,game_name,stations,started_at,started_by,raw_start)
         VALUES($1,$2,$3,$4,now()-($5::int*interval '1 second'),$6,$7)
@@ -4269,8 +4275,8 @@ async function trackVrSession(req,path,responseValue,responseOk) {
         DO UPDATE SET game_name=EXCLUDED.game_name,stations=EXCLUDED.stations`,
         [req.vrSession.locationId,externalId,gameName,stationNames,durationSeconds,req.vrSession.userId||null,{source:"sessions-monitor",gameId,durationSeconds}]);
     }
-    await cacheVrGames(redis,req.vrSession.locationId,active);
     if(active.length)await reconcileLaunch(db,req.vrSession.locationId);
+    await cacheVrGames(redis,req.vrSession.locationId,active,db);
     await db.query(`UPDATE vr_session_logs SET status='FINISHED',ended_at=now(),
       duration_seconds=GREATEST(0,extract(epoch FROM now()-started_at)::int),raw_end=$3
       WHERE location_id=$1 AND status='ACTIVE' AND started_at < now()-interval '15 seconds'

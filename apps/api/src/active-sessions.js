@@ -1,17 +1,20 @@
+import {timedGames} from "./vr-timers.js";
 // Keep station addresses, credentials and preview frames out of the global feed.
-export async function cacheVrGames(redis,locationId,games) {
-  const active=games.map(({id,game,members,remaining,duration})=>({
-    id, name:game, members, remaining, elapsed:duration
+export async function cacheVrGames(redis,locationId,games,db) {
+  const timed=await timedGames(db,redis,locationId,games);
+  const active=timed.map(({id,game,members,remaining,duration,total})=>({
+    id, name:game, members, remaining, total, elapsed:duration
   }));
   await redis.setex("vr-active:"+locationId,25,JSON.stringify({at:Date.now(),active}));
+  return timed;
 }
 
 export function vrGames(snapshot,location,now) {
   if(!snapshot || now-snapshot.at>25000)return [];
   const age=Math.max(0,Math.floor((now-snapshot.at)/1000));
-  return snapshot.active.map(({id,name,members,remaining,elapsed})=>({
+  return snapshot.active.map(({id,name,members,remaining,elapsed,total})=>({
     kind:"vr",id,name,members,locationId:location.id,location:location.name,
-    total:remaining==null||elapsed==null?null:remaining+elapsed,
+    total:total??(remaining==null||elapsed==null?null:remaining+elapsed),
     remaining:remaining==null?null:Math.max(0,remaining-age),
     elapsed:elapsed==null?null:elapsed+age
   }));
