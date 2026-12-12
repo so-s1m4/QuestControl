@@ -5,7 +5,7 @@ import {catchError,exhaustMap,of,timer} from "rxjs";
 import {VrPoeltenComponent} from "./vr-poelten.component";
 
 export type VrBooking={ref:Record<string,string>;canStart:boolean};
-type Entry={nonce:string;game_name:string;mode:string;stations:string[];minutes:number;requested_at:string;status:string;duration_seconds:number|null};
+type Entry={groups?:{at:string;stations:string[]}[];nonce:string;game_name:string;mode:string;stations:string[];minutes:number;requested_at:string;status:string;duration_seconds:number|null};
 @Component({
   selector:"app-booking-vr",standalone:true,imports:[VrPoeltenComponent,DatePipe],
   template:`
@@ -14,7 +14,7 @@ type Entry={nonce:string;game_name:string;mode:string;stations:string[];minutes:
         <strong>VR · Игры по брони</strong>
         @if(context().canStart){
           <button type="button" (click)="start()" [disabled]="opening()">
-            {{entries().length?'Запустить ещё одну игру':'Запустить VR'}}
+            {{entries().length?'Следующая игра':'Запустить VR'}}
           </button>
         }
         @if(compact()){<button type="button" (click)="expanded.set(!expanded())">История</button>}
@@ -27,12 +27,15 @@ type Entry={nonce:string;game_name:string;mode:string;stations:string[];minutes:
             <b>{{row.game_name}}</b> · {{row.mode==='paid'?'Платно':row.mode==='trial'?'Trial':'Включено'}}
             <div>{{row.requested_at | date:'dd.MM HH:mm' }} · {{row.stations.join(' · ')}}</div>
             <div>{{labels[row.status] || row.status}} · {{row.status==='FINISHED' && row.duration_seconds!=null?minutes(row.duration_seconds):row.minutes+' мин по плану'}}</div>
+            @if((row.groups?.length??0)>1){<details><summary>Изменения состава</summary>
+              @for(g of row.groups;track $index){<div>{{g.at|date:"HH:mm:ss"}} · {{g.stations.join(" · ")}}</div>}
+            </details>}
           </article>
         }
         <small>Запуск в ARVI не записывает оплату в QuestControl.</small>
       }
       @if(opening()){
-        <app-vr-poelten [visit]="visit()" (visitClosed)="close($event)" />
+        <app-vr-poelten [party]="players()" [repeat]="!!entries().length" [visit]="visit()" (visitClosed)="close($event)" />
       }
     </section>
   `,
@@ -46,6 +49,7 @@ type Entry={nonce:string;game_name:string;mode:string;stations:string[];minutes:
 })
 export class BookingVrComponent {
   context=input.required<VrBooking>();
+  players=input(0);
   title=input.required<string>();
   suggestion=input("");
   compact=input(false);

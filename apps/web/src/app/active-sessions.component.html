@@ -5,7 +5,7 @@
         [style.--c]="g.color" [style.--left]="(g.percent??100)+'%'" [routerLink]="g.link" [queryParams]="g.params"
         [attr.aria-label]="g.name+' · '+g.site+' '+(g.detail||'')+' '+g.time"
         (mouseenter)="show(g.key,icon)" (mouseleave)="hide()" (focus)="show(g.key,icon)" (blur)="hide()" (click)="close()">
-        <span [class]="'face '+g.cover">{{g.kind==='room'?g.name.slice(0,2):''}}</span>
+        <span [vrCover]="g.kind==='vr'?g.gameId:undefined" [class]="'face '+g.cover">{{g.kind==='room'?g.name.slice(0,2):''}}</span>
       </a>
     }
     @if(games().length>visible().length){
@@ -19,7 +19,7 @@
   <a class="fly" [style.top.px]="top()" [routerLink]="g.link" [queryParams]="g.params" (click)="close()"
     (mouseenter)="keep()" (mouseleave)="hide()" (focus)="keep()" (blur)="hide()">
     <div class="head">
-      <div [class]="'face '+g.cover">{{g.kind==='room'?g.name.slice(0,2):''}}</div>
+      <div [vrCover]="g.kind==='vr'?g.gameId:undefined" [class]="'face '+g.cover">{{g.kind==='room'?g.name.slice(0,2):''}}</div>
       <div class="name"><strong>{{g.name}}</strong><small>{{g.site}}</small></div>
       <div class="status" [style.color]="g.color"><i></i>{{g.paused?'Пауза':'Идёт игра'}}</div>
     </div>
@@ -31,7 +31,7 @@
       <div class="line">Артефакты на столе<strong>{{g.count}} из 5</strong></div>
       @if(g.artifacts){<ng-container *ngTemplateOutlet="table; context: {$implicit:g.artifacts}" />}
     }
-    @if(g.detail){<div class="line">{{g.detail}}</div>}
+    @if(g.detail){<div class="line" [style.color]="g.kind==='vr'?teamColor(g.id):null">{{g.detail}}</div>}
     @if(g.event){
       <div class="event"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></svg>{{g.event}}</div>
     }
@@ -44,7 +44,7 @@
   <div class="head"><strong>Активные сессии</strong><button (click)="close()" aria-label="Закрыть">×</button></div>
   @for(g of games();track g.key){
     <a class="entry" [routerLink]="g.link" [queryParams]="g.params" (click)="close()">
-      <div [class]="'face '+g.cover">{{g.kind==='room'?g.name.slice(0,2):''}}</div>
+      <div [vrCover]="g.kind==='vr'?g.gameId:undefined" [class]="'face '+g.cover">{{g.kind==='room'?g.name.slice(0,2):''}}</div>
       <div class="name"><strong>{{g.name}}</strong><small>{{g.site}} {{g.detail}}</small>
         @if(g.count!==undefined){<small>Артефакты {{g.count}} из 5</small>}
         @if(g.event){<small>{{g.event}}</small>}
@@ -105,3 +105,12 @@
     }
   </div>
 </ng-template>
+
+@if(ops.alerts().length){
+  <aside class="vr-notices" aria-live="polite">
+    @for(a of ops.alerts();track a.id){
+      <div><a routerLink="/vr-sankt-poelten" [queryParams]="{locationId:a.site,session:a.done?null:a.id,shift:a.done?1:null}" (click)="ops.dismiss(a.id)">
+        <strong>{{a.name}}</strong>{{a.label}} ↗</a><button aria-label="Скрыть" (click)="ops.dismiss(a.id)">×</button></div>
+    }
+  </aside>
+}

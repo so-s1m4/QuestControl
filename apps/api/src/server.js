@@ -1,3 +1,4 @@
+import {registerOperations,sampleStations} from "./vr-operations.js";
 import {vrBookingPricing} from "./vr-booking-pricing.js";
 import {sheetLaunches,sheetRecord,sendSheetRecord} from "./vr-booking-sheets.js";
 import {bookingRef,bookingHistory,bookedLaunch,verifyBooking,reconcileLaunch} from "./vr-bookings.js";
@@ -8,7 +9,7 @@ import {vrLogin,registerVrLogin} from "./vr-login.js";
 import { profiles, parseCommand, planCommand, dispatch as dispatchVr } from "./vr-commands.js";
 import {rememberLaunch,rememberAdjustment} from "./vr-timers.js";
 import { activeSessions, cacheVrGames } from "./active-sessions.js";
-import { createBoard } from "./vr-board.js";
+import { createBoard,normalizeBoard } from "./vr-board.js";
 import { krampusRoomId, registerKrampusPower } from "./krampus-power.js";
 import { finishKrampusSession } from "./krampus-finish.js";
 import {startKrampusObserver} from "./krampus-progress.js";
@@ -2464,13 +2465,14 @@ async function sendSessionToGoogleSheets(clubId,payload){
   ))throw Object.assign(new Error("GOOGLE_SHEETS_IDENTIFIER_MISSING"),{code:"GOOGLE_SHEETS_IDENTIFIER_MISSING"});
   return {configured:true,...result};
 }
-async function syncStoredSessionToGoogleSheets(sessionId){
+async function syncStoredSessionToGoogleSheets(sessionId,skip=0){
   const session=(await db.query("SELECT sheet_sync_payload FROM sessions WHERE id=$1",[sessionId])).rows[0];
   const stored=session?.sheet_sync_payload;
   if(!stored?.clubId||!stored?.payload)throw Object.assign(new Error("SHEET_SYNC_DATA_MISSING"),{code:"SHEET_SYNC_DATA_MISSING"});
   await db.query("UPDATE sessions SET sheet_sync_status='PENDING',sheet_sync_error=NULL WHERE id=$1",[sessionId]);
   try{
-    const result=await sendSheetRecord(stored,sendSessionToGoogleSheets);
+    const pending=[stored.payload,...(stored.extraRows||[])].slice(skip);
+    const result=await sendSheetRecord({clubId:stored.clubId,payload:pending[0],extraRows:pending.slice(1)},sendSessionToGoogleSheets);
     const status=result.configured&&result.ok?"SYNCED":"FAILED";
     await db.query("UPDATE sessions SET sheet_sync_status=$2,sheet_sync_error=$3,sheet_synced_at=CASE WHEN $2='SYNCED' THEN now() ELSE sheet_synced_at END WHERE id=$1",[sessionId,status,result.configured?"INVALID_RESPONSE":"NOT_CONFIGURED"]);
     return {...result,status};
@@ -2688,7 +2690,12 @@ app.get("/time-to-grow/sessions/record-preview",auth,permit("sessions:create"),a
   if(!location) return res.status(404).json({error:"LOCATION_NOT_SYNCED"});
   if(!(await locationAllowed(req,location.id))) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
   const launches=await sheetLaunches(db,location,input);
-  res.set("Cache-Control","no-store").json(launches.map(game=>({
+  const count=Number(req.query.players);
+  const total=Number(req.query.total);
+  const preview=sheetRecord(input.clubId,{players:Number.isInteger(count)?count:0,total:Number.isFinite(total)&&total>=0&&total<1000000?total:0},launches);
+  const rows=[preview.payload,...(preview.extraRows||[])];
+  res.set("Cache-Control","no-store").json(launches.map((game,i)=>({
+    amount:rows[i].total,minutes:rows[i].durationMinutes,stations:game.stations,
     nonce:game.nonce,name:game.game_name,players:game.stations.length,time:game.start_time,
     start:game.started_at,end:game.ended_at??new Date(new Date(game.started_at).getTime()+(game.duration_seconds??game.minutes*60)*1000)
   })));
@@ -2696,7 +2703,7 @@ app.get("/time-to-grow/sessions/record-preview",auth,permit("sessions:create"),a
 
 app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(req,res)=>{
   const input=z.object({
-    clubId:z.string().regex(/^[a-z0-9]{26}$/),date:z.string().date(),bookingId:z.string(),gameId:z.string().uuid().optional(),launchIds:z.array(z.string()).optional(),
+    clubId:z.string().regex(/^[a-z0-9]{26}$/),date:z.string().date(),bookingId:z.string(),gameId:z.string().uuid().optional(),launchIds:z.array(z.string()).optional(),preview:z.array(z.object({amount:z.number(),players:z.number().int(),minutes:z.number()})).optional(),
     startedAt:z.string().datetime({offset:true}),endedAt:z.string().datetime({offset:true}),playerCount:z.number().int().min(0).max(1000),
     deductions:z.array(z.object({itemId:z.string().uuid(),quantity:z.number().int().positive().max(1000)})).max(20)
   })
@@ -2759,7 +2766,15 @@ app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(re
       paymentStatus:externalBooking.order.payment_status||"",
       phone:externalBooking.owner?.phone||"",administrator:user.rows[0]?.display_name||"",comments:`QuestControl · ${input.bookingId}`,
     };
-    await client.query("UPDATE sessions SET sheet_sync_status='PENDING',sheet_sync_payload=$2 WHERE id=$1",[session.id,JSON.stringify(sheetRecord(input.clubId,sheetPayload,launches))]);
+    const stored=sheetRecord(input.clubId,sheetPayload,launches);
+    if(input.preview&&launches.length){
+      const rows=[stored.payload,...stored.extraRows];
+      if(input.preview.length!==rows.length||rows.some((row,i)=>row.total!==input.preview[i].amount||
+        row.players!==input.preview[i].players||row.durationMinutes!==input.preview[i].minutes)){
+        await client.query("ROLLBACK");return res.status(409).json({error:"VR_LAUNCHES_CHANGED"});
+      }
+    }
+    await client.query("UPDATE sessions SET sheet_sync_status='PENDING',sheet_sync_payload=$2 WHERE id=$1",[session.id,JSON.stringify(stored)]);
     await client.query("COMMIT");
     await audit(req,"session.record","session",session.id,null,{...session,deductions:input.deductions,workTimeEntryId:workTimeEntry.id});
     void sendTelegramImportantLog("sessionRecorded", "Сессия записана", [["Локация", location.name], ["Игра", externalBooking.product.effective_name], ["Время", bookingStartTime], ["Игроков", input.playerCount], ["Длительность", `${durationMinutes} мин.`]]);
@@ -4119,6 +4134,7 @@ async function vrBoardAccess(req,res,next){
     next();
   } catch {res.status(503).json({error:"OFFLINE"});}
 }
+registerOperations(app,{db,redis,auth,permit,vrBoardAccess,vrPoeltenLocation,fetchTimeToGrowBookings,classifyTimeToGrowProduct,deviceUrl:vrPoelten.deviceUrl,syncStoredSessionToGoogleSheets,audit});
 app.post("/vr/sankt-poelten/desktop",auth,permit("local_sites:open"),permit("devices:command"),vrBoardAccess,async(req,res)=>{
   const {location,headers}=req.vrBoard;
   try{
@@ -4185,6 +4201,7 @@ app.get("/vr/sankt-poelten/board",auth,permit("local_sites:open"),boardLimit,vrB
       owner.pending=vrBoard(headers,previews,owner).finally(()=>{owner.pending=null;});
     }
     const board=await owner.pending;
+    void sampleStations(redis,req.vrBoard.location.id,board.stations).catch(()=>{});
     const active=await cacheVrGames(redis,req.vrBoard.location.id,board.active,db).catch(()=>board.active);
     const commands=hasPermission(req.user,"devices:command")?Object.keys(vrProfiles)
       .filter(action=>!sessionId.startsWith("vr-login:")||vrProfiles[action].native):[];
@@ -4272,8 +4289,12 @@ async function trackVrSession(req,path,responseValue,responseOk) {
       await db.query(`INSERT INTO vr_session_logs(location_id,external_session_id,game_name,stations,started_at,started_by,raw_start)
         VALUES($1,$2,$3,$4,now()-($5::int*interval '1 second'),$6,$7)
         ON CONFLICT(location_id,external_session_id) WHERE external_session_id IS NOT NULL
-        DO UPDATE SET game_name=EXCLUDED.game_name,stations=EXCLUDED.stations`,
-        [req.vrSession.locationId,externalId,gameName,stationNames,durationSeconds,req.vrSession.userId||null,{source:"sessions-monitor",gameId,durationSeconds}]);
+        DO UPDATE SET game_name=EXCLUDED.game_name,stations=EXCLUDED.stations,
+          raw_start=CASE WHEN cardinality(EXCLUDED.stations)>0 AND NOT (vr_session_logs.stations @> EXCLUDED.stations AND EXCLUDED.stations @> vr_session_logs.stations)
+            THEN jsonb_set(vr_session_logs.raw_start,'{groups}',COALESCE(vr_session_logs.raw_start->'groups','[]'::jsonb) ||
+              jsonb_build_array(jsonb_build_object('at',now(),'stations',EXCLUDED.stations)))
+            ELSE vr_session_logs.raw_start END`,
+        [req.vrSession.locationId,externalId,gameName,stationNames,durationSeconds,req.vrSession.userId||null,{source:"sessions-monitor",gameId,durationSeconds,mode:session.is_trial?"trial":session.is_trial===false?"paid":null,groups:[{at:new Date(),stations:stationNames}]}]);
     }
     if(active.length)await reconcileLaunch(db,req.vrSession.locationId);
     await cacheVrGames(redis,req.vrSession.locationId,active,db);
@@ -4331,6 +4352,14 @@ async function vrSessionMonitorOnce() {
       }
       if(!response.ok||!response.headers.get("content-type")?.includes("application/json")) continue;
       const value=await response.json();
+      if(path==="webadmin/v1/instances"){
+        try{
+          const stations=normalizeBoard(value,[],[]).stations;
+          const current=JSON.parse(await redis.get("vr-active:"+location.id)||"{}");
+          for(const s of stations)s.session=current.active?.find(g=>g.members.includes(s.name))?.name;
+          await sampleStations(redis,location.id,stations);
+        }catch{console.warn("VR telemetry unavailable");}
+      }
       await trackVrSession({vrSession:{locationId:location.id,userId:null}},path,value,true);
       if(path==="webadmin/v1/sessions") sessionsObserved=true;
     }

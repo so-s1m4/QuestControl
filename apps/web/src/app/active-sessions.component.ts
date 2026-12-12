@@ -1,3 +1,4 @@
+import {VrOperator,VrCover,teamColor} from "./vr-operator";
 import { Component, ElementRef, HostListener, OnDestroy, computed, inject, signal, viewChild } from "@angular/core";
 import { NgTemplateOutlet } from "@angular/common";
 import { HttpClient } from "@angular/common/http";
@@ -6,6 +7,7 @@ import { Subscription, finalize, timeout } from "rxjs";
 import { locationLabel } from "./core/location-label";
 
 interface Game {
+  gameId?:string;
   id:string; kind:"krampus"|"vr"|"room"; name:string; locationId:string; location:string;
   roomId?:string; room?:string; members?:string[]; paused?:boolean;
   remaining:number|null; total:number|null; elapsed:number|null;
@@ -18,7 +20,7 @@ const actions:Record<string,string>={
 };
 
 @Component({
-  selector:"app-active-sessions",standalone:true,imports:[RouterLink,NgTemplateOutlet],
+  selector:"app-active-sessions",standalone:true,imports:[RouterLink,NgTemplateOutlet,VrCover],
   templateUrl:"./active-sessions.component.html",styleUrl:"./active-sessions.component.css"
 })
 export class ActiveSessionsComponent implements OnDestroy {
@@ -36,7 +38,9 @@ export class ActiveSessionsComponent implements OnDestroy {
   private observer=new ResizeObserver(()=>this.measure());
   private list=viewChild.required<ElementRef<HTMLDialogElement>>("list");
   capacity=signal(0);
-  hover=signal("");
+  ops=inject(VrOperator);
+  teamColor=teamColor;
+  hover=this.ops.hover;
   top=signal(0);
   games=computed(()=>this.data().map(g=>{
     const delta=Math.max(0,Math.floor((this.now()-this.snapshot)/1000));
@@ -79,7 +83,7 @@ export class ActiveSessionsComponent implements OnDestroy {
       .subscribe({next:games=>{
         this.snapshot=Date.now();
         this.now.set(this.snapshot);
-        this.data.set(games);
+        this.data.set(games);this.ops.observe(games);
         if(!games.length)this.list().nativeElement.close();
       },error:()=>{this.data.set([]);this.list().nativeElement.close();}});
   }
@@ -94,7 +98,7 @@ export class ActiveSessionsComponent implements OnDestroy {
   @HostListener("document:keydown.escape")
   close(){this.keep();this.hover.set("");this.list().nativeElement.close();}
   ngOnDestroy(){
-    clearInterval(this.tick);clearInterval(this.poll);this.keep();
+    this.hover.set("");clearInterval(this.tick);clearInterval(this.poll);this.keep();
     this.request?.unsubscribe();this.observer.disconnect();
   }
 }

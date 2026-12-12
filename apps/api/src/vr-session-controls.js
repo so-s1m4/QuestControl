@@ -27,9 +27,9 @@ export function sessionControls(session,game,stations){
   const removable=game.allow_remove_players&&members.length>Math.max(1,game.min_players||1)?
     members.filter(m=>m.is_server===false).map(m=>bySid(m).name):[];
   const joinable=game.allow_add_players&&!game.is_singleplayer&&members.length<game.max_players?
-    stations.filter(s=>s.ip&&s.online&&!s.session&&!s.error&&!members.some(m=>bySid(m)===s)&&
+    stations.filter(s=>s.ip&&s.online&&s.battery!==0&&!s.session&&!s.error&&!members.some(m=>bySid(m)===s)&&
       game.launch?.stations.includes(s.name)).map(s=>s.name):[];
-  return {leader:host.name,deltas,removable,joinable,
+  return {leader:host.name,deltas,removable,joinable,canRemove:!!game.allow_remove_players,
     pause:paths.has("/pause"),resume:paths.has("/resume")};
 }
 

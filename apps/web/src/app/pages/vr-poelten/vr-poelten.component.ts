@@ -1,12 +1,16 @@
+import {VrOperator,VrCover,teamColor} from "../../vr-operator";
 import {VrDesktopComponent} from "./vr-desktop.component";
 import { ElementRef, input, output, ViewChild, Component, OnDestroy, computed, inject, signal, HostListener } from "@angular/core";
 import { HttpClient } from "@angular/common/http";
 import { ActivatedRoute, Router, RouterLink } from "@angular/router";
 import { Subscription, finalize, timeout } from "rxjs";
 
+type VisitTask={date:string;booking:string;clubId:string;name:string;time:string;inMinutes:number;players:number;session?:string;count:number;sync?:string};
+type Shift={next:VisitTask|null;tasks:VisitTask[];failed:boolean};
+type Stats={samples:number;games:{game_name:string;minutes:number|null;plays:number;paid:number;trial:number}[];stations:{name:string;usage:number|null;drain:number|null;errors:number}[]};
 type VrStatus={location:{id:string;name:string};device:{online:boolean;latencyMs:number|null};ready:boolean};
 type Station={name:string;online:boolean|null;error:string|null;battery:number|null;session:string|null;frame?:string|null};
-type Match={controls?:{leader:string;deltas:number[];joinable:string[];removable:string[];pause:boolean;resume:boolean};id:string;gameId:string;manageable:boolean;game:string;members:string[];duration:number|null;remaining:number|null};
+type Match={controls?:{canRemove?:boolean;leader:string;deltas:number[];joinable:string[];removable:string[];pause:boolean;resume:boolean};id:string;gameId:string;manageable:boolean;game:string;members:string[];duration:number|null;remaining:number|null};
 type Action="leave"|"adjust"|"pause"|"resume"|"create"|"join"|"changepaidtime"|"terminate";
 type Mode="trial"|"paid"|"included";
 type Launch={prices:Partial<Record<Mode,string>>;languages:Record<string,number>;min:number;max:number;
@@ -15,11 +19,78 @@ type Board={desktop:boolean;options?:{native?:boolean;mode:boolean;languages:Act
 const base="/api/vr/sankt-poelten";
 const problems=(s:Station)=>s.online===false || !!s.error || (s.battery!==null && s.battery<=20);
 @Component({
-  selector:"app-vr-poelten", standalone:true, imports:[RouterLink,VrDesktopComponent],
+  selector:"app-vr-poelten", standalone:true, imports:[RouterLink,VrDesktopComponent,VrCover],
   templateUrl:"./vr-poelten.component.html",styleUrl:"./vr-poelten.component.css"
 })
 export class VrPoeltenComponent implements OnDestroy {
   visit=input<{ref:Record<string,string>;title:string;suggestion:string}|null>(null);
+  ops=inject(VrOperator);
+  teamColor=teamColor;
+  repeat=input(false);
+  party=input(0);
+  adjustChoices=computed(()=>this.currentMatch()?.controls?.deltas??[]);
+  chosenRisk=computed(()=>this.stations().some(s=>this.chosen().includes(s.name)&&!this.ready(s)));
+  desired=signal(2);
+  swapFrom=signal("");
+  replacement=signal<{session:string;from:string;to:string}|null>(null);
+  chooseReplacement(dialog:HTMLDialogElement,m:Match,from:string){
+    this.openAction(dialog,"join",m);
+    this.swapFrom.set(from);
+  }
+  finishReplacement(dialog:HTMLDialogElement,m:Match){
+    const swap=this.replacement();
+    if(!swap||swap.session!==m.id||!m.members.includes(swap.to)||!m.controls?.removable.includes(swap.from))return;
+    this.openAction(dialog,"leave",m);
+    this.chosen.set([swap.from]);this.confirming.set(true);
+  }
+  stale=computed(()=>!!this.error()&&!!this.board());
+  shift=signal<Shift|null>(null);
+  stats=signal<Stats|null>(null);
+  shiftOpen=signal(false);
+  busyTask=signal("");
+  reportError=signal("");
+  ready=(s:Station)=>!s.session&&s.online===true&&!s.error&&s.battery!==null&&s.battery>20;
+  recommendations=computed(()=>this.available().filter(this.ready).sort((a,b)=>b.battery!-a.battery!));
+  recommend(){
+    this.chosen.set(this.recommendations().slice(0,this.desired()).map(s=>s.name));
+    this.overrides.set({});
+  }
+  loadShift(){
+    if(this.visit()||document.hidden)return;
+    this.requests.add(this.http.get<Shift>(base+"/shift").pipe(timeout(15000)).subscribe({
+      next:v=>this.shift.set(v?.tasks?v:null),error:()=>this.shift.set(null)}));
+  }
+  showStats(dialog:HTMLDialogElement){
+    this.menu.set(false);dialog.showModal();this.stats.set(null);this.reportError.set("");
+    this.requests.add(this.http.get<Stats>(base+"/stats").subscribe({next:v=>this.stats.set(v),error:()=>this.reportError.set("Нет данных")}));
+  }
+  append(task:VisitTask){
+    if(!task.session||this.busyTask()||!confirm("Добавить строки без новой оплаты?"))return;
+    this.busyTask.set(task.session);
+    this.requests.add(this.http.post(base+"/append/"+task.session,{}).pipe(finalize(()=>{this.busyTask.set("");this.loadShift()}))
+      .subscribe({next:()=>this.message.set("Игры добавлены без повторной оплаты."),error:()=>this.message.set("Проверьте синхронизацию в разделе «Сессии».")}));
+  }
+  bookingParams(t:VisitTask){return {vrDate:t.date,vrBooking:t.booking,vrClub:t.clubId,locationId:this.status()?.location?.id};}
+  stepStation(by:number){
+    const stations=this.stations();
+    if(stations.length)this.zoom.set(stations[(stations.findIndex(s=>s.name===this.zoom())+by+stations.length)%stations.length].name);
+  }
+  @HostListener("window:keydown",["$event"])
+  arrows(event:KeyboardEvent){
+    if(!this.zoom()||!["ArrowLeft","ArrowRight"].includes(event.key))return;
+    event.preventDefault();this.stepStation(event.key==="ArrowLeft"?-1:1);
+  }
+  private presetKey(){
+    const ref=this.visit()?.ref;
+    return "vr.repeat:"+[ref?.source,ref?.clubId,ref?.date,ref?.id].join(":");
+  }
+  private lastShift=0;
+  private pending?:{until:number;check:(board:Board)=>boolean};
+  private checkResult(b:Board){
+    if(!this.pending)return;
+    if(this.pending.check(b)){this.message.set(this.action()==="adjust"?"ARVI принял команду. Таймер QuestControl обновлён.":"Изменения видны в ARVI.");this.pending=undefined;}
+    else if(Date.now()>this.pending.until){this.message.set("Изменение не подтверждено. Проверьте ARVI перед повтором.");this.pending=undefined;}
+  }
   visitClosed=output<string>();
   @ViewChild("catalog") catalog!:ElementRef<HTMLDialogElement>;
   ngAfterViewInit(){
@@ -36,7 +107,7 @@ export class VrPoeltenComponent implements OnDestroy {
     return (game?.remaining??Infinity)<=900;
   }
   stationStatus(s:Station){
-    return s.online===false?"Нет связи":s.error||(s.session|| (s.online===true?"Свободна":"Статус неизвестен"));
+    return s.online===false?"Нет связи":s.error||(s.battery===0?"Разряжена":s.session|| (s.online===true?"Свободна":"Статус неизвестен"));
   }
   @HostListener("document:click",["$event"])
   @HostListener("document:keydown.escape",["$event"])
@@ -76,6 +147,7 @@ export class VrPoeltenComponent implements OnDestroy {
     {name:"Все",test:(s:Station)=>true},
     {name:"В игре",test:(s:Station)=>!!s.session},
     {name:"Свободны",test:(s:Station)=>!s.session && !s.error && s.online===true},
+    {name:"Готовы",test:this.ready},
     {name:"Внимание",test:problems}
   ];
   visible=computed(()=>this.stations().filter(this.filters.find(f=>f.name===this.filter())!.test));
@@ -130,8 +202,8 @@ export class VrPoeltenComponent implements OnDestroy {
   available=computed(()=>this.stations().filter(s=>{
     const c=this.currentMatch()?.controls;
     if(this.action()==="leave")return c?.removable.includes(s.name);
-    if(this.action()==="join")return c?.joinable.includes(s.name);
-    return this.filters[2].test(s)&&(!this.launchInfo()||this.launchInfo()!.stations.includes(s.name));
+    if(this.action()==="join")return s.battery!==0&&c?.joinable.includes(s.name);
+    return s.battery!==0&&this.filters[2].test(s)&&(!this.launchInfo()||this.launchInfo()!.stations.includes(s.name));
   }));
   private revision="";
   chooseGame(id:string){
@@ -139,17 +211,29 @@ export class VrPoeltenComponent implements OnDestroy {
     const info=this.launchInfo();
     this.revision=info?.revision??"";
     this.chosen.set([]);
-    this.mode.set(info?(info.prices.trial?"trial":info.prices.included?"included":"paid"):
+    this.mode.set(info?(this.visit()&&info.prices.paid?"paid":info.prices.trial?"trial":info.prices.included?"included":"paid"):
       this.action()==="create"&&this.board()?.options?.mode?"trial":null);
     this.setDefault(this.languages().find(l=>l.code==="de")?.code??this.languages()[0]?.code??"");
     this.minutes.set(info&&!info.times.includes(60)?info.times[0]:60);
+    this.desired.set(Math.max(info?.min??1,Math.min(info?.max??8,this.party()||2)));
+    if(this.visit()&&this.repeat()&&this.action()==="create"){
+      const saved=sessionStorage.getItem(this.presetKey());
+      if(saved){
+        const prior=JSON.parse(saved);
+        const names=this.available().filter(s=>prior.stations.includes(s.name)).map(s=>s.name);
+        this.chosen.set(names);
+        if(this.languages().some(l=>l.code===prior.language))this.setDefault(prior.language);
+        for(const n of names)if(this.languages().some(l=>l.code===prior.languages?.[n]))this.setLanguage(n,prior.languages[n]);
+        this.message.set("Перенесены доступные станции и поддерживаемые языки. Проверьте состав.");
+      }else this.message.set("На этом устройстве нет прошлых настроек. Выберите станции.");
+    }
   }
   modeTitle=computed(()=>this.mode()==="paid"?"Платно":this.mode()==="included"?"Включено":"Trial");
   price=computed(()=>this.launchInfo()?.prices[this.mode()??"trial"]);
 
   valid=computed(()=>{
     const a=this.action(), b=this.board(), t=this.target();
-    if(!b?.commands.includes(a)||!this.gameTitle()||this.sending())return false;
+    if(this.stale()||!b?.commands.includes(a)||!this.gameTitle()||this.sending())return false;
     if(a==="create"&&b.options?.native){
       const info=this.launchInfo();
       if(!info||this.revision!==info.revision||!this.price()||!info.times.includes(this.minutes())||
@@ -170,9 +254,9 @@ export class VrPoeltenComponent implements OnDestroy {
     return a==="terminate"||(Number.isInteger(this.minutes()) && this.minutes()>0 && this.minutes()<=180);
   });
   openAction(dialog:HTMLDialogElement,a:Action,item:Match|null=null,game=""){
-    this.delta.set(0);this.target.set(item);this.action.set(a);this.chooseGame(item?.gameId||game);
+    this.swapFrom.set("");this.delta.set(0);this.target.set(item);this.action.set(a);this.message.set("");this.chooseGame(item?.gameId||game);
     this.individual.set(!!this.board()?.options?.languages.includes(a));
-    this.confirming.set(false);this.message.set("");
+    this.confirming.set(false);
     dialog.showModal();
   }
   choose(n:string){
@@ -190,13 +274,39 @@ export class VrPoeltenComponent implements OnDestroy {
       revision:this.revision||undefined,mode:this.mode()??undefined,languages:this.individual()?this.assignments():undefined,
       delta:action==="adjust"?this.delta():undefined,members:target?.members,stations:this.chosen(),language:action==="create"?this.language():undefined,
       minutes:action==="create"||action==="changepaidtime"?this.minutes():undefined};
+    const swap=this.swapFrom();
+    const previous=this.board()?.active.map(m=>m.id)??[];
+    const before=this.currentMatch();
     this.sending.set(true);
     this.requests.add(this.http.post(base+"/command",cmd).pipe(timeout(25000),finalize(()=>{this.sending.set(false);dialog.close();if(!this.visit())this.load();}))
-      .subscribe({next:()=>this.message.set("Запрос передан. Проверьте состояние игры после обновления."),
+      .subscribe({next:()=>{
+          if(action==="create"&&this.visit()){
+            sessionStorage.setItem(this.presetKey(),JSON.stringify({stations:cmd.stations,languages:cmd.languages,language:cmd.language}));
+            this.message.set("ARVI принял запуск. Проверьте статус в истории.");
+            return;
+          }
+          this.message.set("ARVI принял команду. Проверяем состояние…");
+          this.pending={until:Date.now()+20000,check:b=>{
+            if(action==="create")return b.active.some(g=>!previous.includes(g.id)&&g.gameId===cmd.game&&cmd.stations.every(n=>g.members.includes(n)));
+            const m=b.active.find(g=>g.id===cmd.session);
+            if(action==="terminate")return !m;
+            if(!m)return false;
+            if(action==="join"||action==="leave"){
+              const changed=m.members.includes(cmd.stations[0])===(action==="join");
+              if(changed&&swap&&action==="join")this.replacement.set({session:m.id,from:swap,to:cmd.stations[0]});
+              if(changed&&action==="leave")this.replacement.set(null);
+              return changed;
+            }
+            if(action==="adjust"&&m.remaining!=null&&before?.remaining!=null)
+              return cmd.delta!>0?m.remaining>before.remaining:m.remaining<before.remaining-25||m.remaining===0;
+            if(action==="changepaidtime")return m.remaining!=null&&m.duration!=null&&m.remaining+m.duration===cmd.minutes!*60;
+            return action==="pause"?!!m.controls?.resume:!!m.controls?.pause;
+          }};
+        },
         error:e=>this.message.set(e.error?.error==="BOOKING_CHANGED"?"Бронь изменилась. Обновите список броней.":e.status===422?"ARVI отклонил команду. Проверьте доступность игры и лицензию.":e.status===409?"Команда остановлена. Обновите данные и проверьте сессию.":e.status===400||e.status===403?"Команда недоступна.":"Результат неизвестен. Проверьте ARVI перед повтором.")}));
   }
   ngOnInit(){
-    this.requests.add(this.route.queryParamMap.subscribe(params=>this.selected.set(params.get("session")||"")));
+    this.requests.add(this.route.queryParamMap.subscribe(params=>{this.selected.set(params.get("session")||"");this.shiftOpen.set(params.has("shift"));if(params.has("shift"))this.lastShift=0;}));
     this.load(true);
   }
   ngOnDestroy(){clearInterval(this.timer);this.requests.unsubscribe();}
@@ -210,6 +320,7 @@ export class VrPoeltenComponent implements OnDestroy {
       this.requests.add(this.http.get<VrStatus>(base+"/status").pipe(timeout(6000),finalize(()=>this.checking=false))
         .subscribe({next:v=>this.status.set(v),error:()=>this.status.set(null)}));
     }
+    if(!this.visit()&&Date.now()-this.lastShift>60000){this.lastShift=Date.now();this.loadShift();}
     if(this.loading())return;
     this.loading.set(true);
     const frames=!this.visit() && this.previews();
@@ -218,11 +329,11 @@ export class VrPoeltenComponent implements OnDestroy {
         next:value=>{
           if(document.hidden)return;
           if(!this.previews())value.stations.forEach(s=>delete s.frame);
-          this.board.set(value);
+          this.board.set(value);this.checkResult(value);
           this.updated.set(new Date().toLocaleTimeString("ru-RU"));
           this.error.set("");
         },error:e=>{
-          this.board.set(null);
+          if([401,403,409].includes(e.status))this.board.set(null);
           this.error.set(e.status===403?"Нет доступа к этой локации.":e.error?.error==="LOGIN"?
             "Откройте ARVI и войдите в панель. Станции появятся здесь автоматически.":e.error?.error==="FORMAT"?
             "Формат данных ARVI изменился. Проверьте станции в штатной панели.":"Нет свежих данных. Повторяем подключение…");

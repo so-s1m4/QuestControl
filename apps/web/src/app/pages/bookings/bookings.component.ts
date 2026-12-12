@@ -4,7 +4,7 @@ import { Component, computed, DestroyRef, effect, ElementRef, inject, signal, un
 import { DatePipe, DecimalPipe, NgTemplateOutlet } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
-import { RouterLink } from "@angular/router";
+import { ActivatedRoute, RouterLink } from "@angular/router";
 import QRCode from "qrcode";
 import { auditTime, catchError, EMPTY, filter, forkJoin, fromEvent, map, merge, of, Subject, switchMap, timer, type Subscription } from "rxjs";
 import { io } from "socket.io-client";
@@ -359,7 +359,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
               <span class="pill">{{ b.payment_status }}</span>
               <button class="confirmation" [class.confirmed]="b.confirmed" [disabled]="confirmingId() === b.id" (click)="toggleConfirmation(b)">{{ b.confirmed ? "Подтверждено" : "Не подтверждено" }}</button>
               @if (b.vrBooking;as vr) {
-                <app-booking-vr [context]="vr" [title]="b.customer_name+' · '+b.players+' чел.'" [compact]="true"/>
+                <app-booking-vr [context]="vr" [players]="b.players" [title]="b.customer_name+' · '+b.players+' чел.'" [compact]="true"/>
               }
               @if (b.session_id) {
                 <div class="session-actions">
@@ -523,7 +523,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
           </section>
 
           @if (booking.vrBooking;as vr) {
-            <app-booking-vr [context]="vr" [title]="booking.customerName+' · '+booking.startsAt+' · '+(booking.players??'—')+' чел.'"
+            <app-booking-vr [context]="vr" [players]="booking.players??0" [title]="booking.customerName+' · '+booking.startsAt+' · '+(booking.players??'—')+' чел.'"
               [suggestion]="booking.selectedGameName||booking.suggestedGameName||''"/>
           }
           @if (!isGenericBooking(booking) && booking.sessionId) {
@@ -622,15 +622,16 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         <button type="button" (click)="openSessionRecord(booking)">Повторить загрузку игр</button>
       } @else if (recordLaunches().length) {
         <div class="game-picker">
-          <b>Игры из брони</b>
+          <b>Игры из брони</b><small>Предпросмотр Google Sheets</small>
           @for (game of recordLaunches(); track game.nonce) {
-            <div class="picker-title"><b>{{game.name}}</b><span>{{game.time}} · Игроков {{game.players}}</span></div>
+            <div class="picker-title"><b>{{game.name}}</b><strong>{{game.amount|number:'1.2-2'}} €</strong></div>
+            <small>{{game.time}} · {{game.minutes}} мин · Игроков {{game.players}} · {{game.stations?.join(' · ')}}</small>
           }
         </div>
       } @else {
       <div class="game-picker"><div class="picker-title"><b>Какая игра?</b>@if(selectedGameName()){<span>✓ {{selectedGameName()}}</span>}</div><input type="search" [(ngModel)]="gameSearch" placeholder="Найти игру…"><div class="game-options">@for(game of filteredRecordGames(booking);track game.id){<button type="button" [class.selected]="recordDraft.gameId===game.id" (click)="selectRecordGame(game)">{{game.name}}</button>}@empty{<p>Игра не найдена</p>}</div></div>
       }
-      <label class="player-count">Игроков<input type="number" min="0" step="1" [(ngModel)]="recordDraft.playerCount"></label><label>Начало<input type="datetime-local" [(ngModel)]="recordDraft.startedAt"></label><label>Окончание<input type="datetime-local" [(ngModel)]="recordDraft.endedAt"></label><div class="record-duration"><span>Интервал записи · максимум 2 часа</span><b>{{recordDuration()}}</b></div>
+      <label class="player-count">Игроков<input type="number" min="0" step="1" [(ngModel)]="recordDraft.playerCount" (ngModelChange)="previewGames(booking)"></label><label>Начало<input type="datetime-local" [(ngModel)]="recordDraft.startedAt"></label><label>Окончание<input type="datetime-local" [(ngModel)]="recordDraft.endedAt"></label><div class="record-duration"><span>Интервал записи · максимум 2 часа</span><b>{{recordDuration()}}</b></div>
       <div class="payment-fields"><div class="payment-source">Данные из брони</div><label>Цена за человека<select [(ngModel)]="recordDraft.pricePerPerson" disabled><option [ngValue]="recordDraft.pricePerPerson">{{recordDraft.pricePerPerson|number:'1.2-2'}} €</option></select></label><label>Скидка, €<input type="number" [ngModel]="recordDraft.discountAmount" readonly></label><label>Причина скидки<input type="text" [ngModel]="recordDraft.discountReason||'—'" readonly></label><label>Промокод<input type="text" [ngModel]="recordDraft.promoCode||'—'" readonly></label><div class="payment-total"><span>К оплате</span><b>{{recordTotal()|number:'1.2-2'}} €</b></div></div>
       <div class="magnet-title"><div><h4>Магниты</h4><p>{{deductionTotal()===0?'Без списания':deductionSummary()}}</p></div><b [class.complete]="deductionTotal()===recordDraft.playerCount">{{deductionTotal()}} / {{recordDraft.playerCount}}</b></div>
       <div class="magnet-suggestion">@if(deductionTotal()){<div class="chosen-magnets">@for(item of selectedMagnetItems();track item.id){<span><b>{{recordDeductions[item.id]}}×</b> {{item.name}}</span>}</div>}@else{<span>Магниты списываться не будут</span>}<button type="button" class="secondary" (click)="magnetEditorOpen.set(!magnetEditorOpen())">{{magnetEditorOpen()?'Готово':'Изменить списание'}}</button></div>
@@ -1464,6 +1465,8 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
 export class BookingsComponent {
   private http = inject(HttpClient);
   private scope = inject(LocationScopeService);
+  private vrLink=inject(ActivatedRoute).snapshot.queryParamMap;
+  private vrTarget=this.vrLink.get("vrBooking");
   private readonly bookingContent = viewChild<ElementRef<HTMLElement>>("bookingContent");
   private readonly checkInPresentation = viewChild<ElementRef<HTMLDialogElement>>("checkInPresentation");
   private checkInEnteredFullscreen = false;
@@ -1541,14 +1544,14 @@ export class BookingsComponent {
   importingId = signal<string | null>(null);
   private previewRequest?: Subscription;
   previewState=signal<'loading'|'ready'|'error'>('ready');
-  recordLaunches=signal<{nonce:string,name:string,time:string,players:number,start:string,end:string}[]>([]);
+  recordLaunches=signal<{nonce:string,name:string,time:string,players:number,start:string,end:string,amount:number,minutes:number,stations?:string[]}[]>([]);
   recordBooking=signal<ExternalBooking|null>(null);
   sessionInventory=signal<SessionInventoryItem[]>([]);
   recordSaving=signal(false);recordError=signal("");recordDeductions:Record<string,number>={};
   magnetEditorOpen=signal(false);gameSearch="";
   recordDraft={gameId:"",startedAt:"",endedAt:"",playerCount:0,pricePerPerson:0,discountAmount:0,discountReason:"",promoCode:""};
   confirmingId = signal<string | null>(null);
-  externalDate = this.localDate(new Date());
+  externalDate = this.vrTarget&&/^\d{4}-\d{2}-\d{2}$/.test(this.vrLink.get("vrDate")||"")?this.vrLink.get("vrDate")!:this.localDate(new Date());
   games = signal<Game[]>([]);
   selectedGames: Record<string, string> = {};
   viewMode = signal<"calendar" | "list">(
@@ -1800,6 +1803,10 @@ export class BookingsComponent {
     this.externalRequest = this.requestFeedBookings(feeds, { date: this.externalDate }, "Не удалось загрузить бронирования.")
       .subscribe(({ bookings, errors }) => {
         this.externalBookings.set(bookings);
+        if(this.vrTarget){
+          const selected=bookings.find(b=>b.id===this.vrTarget&&b.clubId===this.vrLink.get("vrClub"));
+          if(selected){this.vrTarget=null;this.openBookingDetails(selected.rowKey);}
+        }
         this.externalLoadErrors.set(errors);
         this.externalLoading.set(false);
       });
@@ -2045,11 +2052,18 @@ export class BookingsComponent {
       return;
     }
     this.previewState.set('loading');
-    const query=new URLSearchParams({clubId:booking.clubId,bookingId:booking.id});
+    this.previewGames(booking,true);
+  }
+  previewGames(booking:ExternalBooking,initial=false){
+    if(!booking.clubId||(!initial&&!this.recordLaunches().length))return;
+    this.previewRequest?.unsubscribe();
+    this.previewState.set('loading');
+    const players=this.recordDraft.playerCount;
+    const query=new URLSearchParams({clubId:booking.clubId,bookingId:booking.id,players:String(players),total:String(this.recordTotal())});
     this.previewRequest=this.http.get<ReturnType<typeof this.recordLaunches>>(`/api/time-to-grow/sessions/record-preview?${query}`).subscribe({
       next:games=>{
         this.recordLaunches.set(games);
-        if(games.length){
+        if(initial&&games.length){
           const normalize=(name:string)=>name.replace(/^ER: */i,"").toLowerCase();
           this.recordDraft.gameId=this.gamesForZone(booking).find(g=>normalize(g.name)===normalize(games[0].name))?.id||"";
           const start=Math.min(...games.map(g=>Date.parse(g.start)));
@@ -2061,7 +2075,7 @@ export class BookingsComponent {
           if(!players)this.recordDraft.playerCount=Math.max(...games.map(g=>g.players));
         }
         this.previewState.set('ready');
-        this.loadSessionInventory();
+        if(initial)this.loadSessionInventory();
       },
       error:()=>{
         this.previewState.set('error');
@@ -2142,7 +2156,8 @@ export class BookingsComponent {
     const deductions = Object.entries(this.recordDeductions).filter(([, quantity]) => quantity > 0)
       .map(([itemId, quantity]) => ({ itemId, quantity }));
     this.http.post("/api/time-to-grow/sessions/record", {
-      clubId: booking.clubId, date: booking.date, bookingId: booking.id, launchIds, gameId: launchIds.length?undefined:this.recordDraft.gameId,
+      clubId: booking.clubId, date: booking.date, bookingId: booking.id, launchIds,
+      preview:this.recordLaunches().map(({amount,players,minutes})=>({amount,players,minutes})),gameId: launchIds.length?undefined:this.recordDraft.gameId,
       startedAt: startedAt.toISOString(), endedAt: endedAt.toISOString(), playerCount: this.recordDraft.playerCount, deductions,
     }).subscribe({
       next: () => {
@@ -2153,7 +2168,7 @@ export class BookingsComponent {
       error: ({ error }) => {
         this.recordSaving.set(false);
         const messages: Record<string, string> = {
-          VR_LAUNCHES_CHANGED: "Список игр изменился. Откройте запись заново.",
+          VR_LAUNCHES_CHANGED: "Состав, время или сумма изменились. Откройте запись заново.",
           SESSION_ALREADY_RECORDED: "Для этой брони сессия уже записана.",
           INSUFFICIENT_STOCK: "Магнитов уже недостаточно — обновите выбор.",
           GOOGLE_SHEETS_IDENTIFIER_MISSING: "Сессия сохранена, но Google Sheets не подтвердила QC_ID. Откройте «Сессии» и повторите синхронизацию.",

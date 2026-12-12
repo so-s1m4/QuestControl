@@ -13,6 +13,7 @@ import type RFB from "@novnc/novnc";
         @if(connected()){
           <button (click)="toggleInput()">{{viewOnly()?'Включить управление':'Только просмотр'}}</button>
         }
+        <button (click)="open(station)">Переподключиться</button>
         <button (click)="dialog.close()">Отключиться</button>
       </header>
       <iframe #panel [hidden]="!native()" title="Рабочий стол ARVI" referrerpolicy="no-referrer"></iframe>
@@ -60,7 +61,7 @@ export class VrDesktopComponent implements OnDestroy {
     const generation=this.generation;
     this.station=station;
     this.status.set("Подключаемся…");
-    this.dialog.nativeElement.showModal();
+    if(!this.dialog.nativeElement.open)this.dialog.nativeElement.showModal();
     try{
       const [{default:Client},{ticket,panel}]=await Promise.all([
         import("@novnc/novnc"),
@@ -96,7 +97,7 @@ export class VrDesktopComponent implements OnDestroy {
       client.addEventListener("disconnect",()=>{
         if(this.client!==client)return;
         this.stop();
-        this.status.set("Связь закрыта. Для повтора откройте станцию заново.");
+        this.status.set("Связь закрыта. Нажмите «Переподключиться».");
       });
     }catch{
       if(generation===this.generation)this.status.set("Не удалось открыть рабочий стол. Проверьте доступ и состояние станции.");

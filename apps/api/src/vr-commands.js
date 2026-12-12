@@ -85,7 +85,7 @@ export function planCommand(cmd,board,enabled){
   const selected=stations.map(name=>board.stations.find(s=>s.name===name));
   const needsStations=action==="create"||action==="join";
   if(needsStations!==Boolean(stations.length)||new Set(stations).size!==stations.length ||
-    selected.some(s=>!s?.ip || s.online!==true || s.session || s.error || !/^[\w.-]+$/.test(s.id)))throw Error("CHANGED");
+    selected.some(s=>!s?.ip || s.online!==true || s.battery===0 || s.session || s.error || !/^[\w.-]+$/.test(s.id)))throw Error("CHANGED");
   if(board.active.some(s=>!s.members.length) || new Set(board.stations.filter(s=>s.ip).map(s=>s.ip)).size!==board.stations.filter(s=>s.ip).length)throw Error("CHANGED");
   let host;
   if(action==="create"){

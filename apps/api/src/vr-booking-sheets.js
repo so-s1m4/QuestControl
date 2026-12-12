@@ -2,7 +2,11 @@ import {bookingKey} from "./vr-bookings.js";
 
 export async function sheetLaunches(db,location,input){
   const key=bookingKey({source:"ttg",clubId:input.clubId,id:input.bookingId});
-  return (await db.query(`SELECT b.nonce,b.game_name,b.stations,b.minutes,l.duration_seconds,l.ended_at,COALESCE(l.started_at,b.requested_at) AS started_at,
+  return (await db.query(`SELECT b.nonce,b.game_name,COALESCE((
+      SELECT ARRAY(SELECT jsonb_array_elements_text(g->'stations')) FROM jsonb_array_elements(l.raw_start->'groups') g
+      WHERE jsonb_array_length(g->'stations')>cardinality(b.stations)
+      ORDER BY jsonb_array_length(g->'stations') DESC LIMIT 1
+    ),b.stations) AS stations,b.minutes,l.duration_seconds,l.ended_at,COALESCE(l.started_at,b.requested_at) AS started_at,
       to_char(COALESCE(l.started_at,b.requested_at) AT TIME ZONE $3,'HH24:MI') AS start_time
     FROM vr_booking_launches b LEFT JOIN vr_session_logs l
       ON l.location_id=b.location_id AND l.external_session_id=b.external_session_id
@@ -46,7 +50,7 @@ export function sheetRecord(clubId,payload,launches){
     total:totals[i],onlineAmount:online[i],discountAmount:discounts[i],
     ...(!weights[i]?{price:0,discountReason:"",promoCode:""}:{})
   }));
-  return {clubId,payload:rows[0],extraRows:rows.slice(1)};
+  return {clubId,launchIds:launches.map(g=>g.nonce),payload:rows[0],extraRows:rows.slice(1)};
 }
 
 export async function sendSheetRecord(stored,send,rollback=false){

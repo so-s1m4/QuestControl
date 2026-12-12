@@ -60,7 +60,7 @@ export async function reconcileLaunch(db,location){
 export async function bookingHistory(db,location,ref){
   return (await db.query(`SELECT b.nonce,b.game_name,b.mode,b.stations,b.minutes,b.requested_at,
     COALESCE(l.status,CASE WHEN b.state='PENDING' AND b.requested_at<now()-interval '30 seconds'
-      THEN 'UNKNOWN' ELSE b.state END) AS status,l.duration_seconds,l.ended_at
+      THEN 'UNKNOWN' ELSE b.state END) AS status,l.duration_seconds,l.ended_at,l.raw_start->'groups' AS groups
     FROM vr_booking_launches b LEFT JOIN vr_session_logs l
       ON b.location_id=l.location_id AND b.external_session_id=l.external_session_id
     WHERE b.location_id=$1 AND b.booking_key=$2 AND b.state<>'REJECTED' ORDER BY b.requested_at DESC`,
