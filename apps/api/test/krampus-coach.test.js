@@ -35,7 +35,7 @@ test("stale readings are excluded, historical mask contact survives removal",()=
  assert.deepEqual(sensors,{readings:[],events:b.evidence.events});
 });
 test("reject secrets, repeated hints and long monologues",()=>{
- for(const a of ["D E M O S","3 5 1 1","Ostium apertum","One. Two. Three.","Check the book!"])
+ for(const a of ["Составьте слово в порядке звёзд на карте.","Follow the order on the star map.","Nehmt die Reihenfolge der Sterne.","D E M O S","3 5 1 1","Ostium apertum","One. Two. Three.","Check the book!"])
    assert.equal(acceptable(a,[{role:"krampus",text:"check the book"}]),false);
 });
 test("verified observations survive rejection and provider failure",async t=>{
@@ -56,4 +56,41 @@ test("verified observations survive rejection and provider failure",async t=>{
  const b={...book(),language:"ru",evidence:{events:[{action:"activatedMask"}]}};
  assert.match((await coach(b,"Что дальше?",undefined,down)).answer,/книге/);
  assert.equal(await coach(book(),"Wir suchen Hilfe",undefined,async()=>({stage:"grid/boards",answer:"Schaut nach oben.",allowed:false})),null);
+});
+
+test("semantic interpretation sees delivered dialogue once and permits explicit revisits only",async t=>{
+ const old=process.env.KRAMPUS_OPENAI_API_KEY;
+ process.env.KRAMPUS_OPENAI_API_KEY="fixture";
+ t.after(()=>{if(old===undefined)delete process.env.KRAMPUS_OPENAI_API_KEY;else process.env.KRAMPUS_OPENAI_API_KEY=old;});
+ for(const explicitTask of [false,true]){
+   const question=explicitTask?"Wie soll ich das wiegen?":"Und nun?";
+   const b={...book(),currentQuestionRecorded:true,
+     cards:[...book().cards,{id:"crystal"},{id:"ankh"},{id:"knife"}],
+     dialogue:[{role:"player",text:"Rezept gefunden."},hint("cup/balance",2,4),
+      {...hint("knife/map",1,1),delivery:"interrupted"},{role:"player",text:question}],
+     evidence:{fresh:true,readings:[{key:"table4",value:0},{key:"table2",value:1}],
+       events:[{key:"table2",before_value:1,after_value:0},{action:"pulledRope"}]}};
+   const requests={};
+   const plan=await coach(b,question,undefined,async(key,task,data,name)=>{
+     requests[name]=JSON.parse(data);
+     if(name==="radio_understand")return {explicitTask,focus:explicitTask?"cup":"crystal",meaning:"вопрос команды"};
+     if(name==="radio_check")return {allowed:true};
+     return {stage:explicitTask?"cup/balance":"crystal/mask",answer:explicitTask?"Legt Gewichte auf die andere Seite.":"Sucht das Zeichen auf der Maske."};
+   });
+   assert.deepEqual(Object.keys(requests),["radio_understand","radio_plan","radio_check"]);
+   const input=requests.radio_plan;
+   assert.deepEqual(input.dialogue.map(x=>x.text),["Rezept gefunden.","cup/balance"]);
+   assert.equal(input.sensors,undefined);
+   assert.equal(input.physical.ankhSeen,true);
+   assert.deepEqual(input.completedBranches,["cup","ankh","grid"]);
+   assert.deepEqual(requests.radio_check.dialogue,input.dialogue);
+   assert.ok(requests.radio_check.cards.every(c=>explicitTask?c.id==="cup":["crystal","ankh","tiles"].includes(c.id)));
+   assert.equal(input.approvedHint,undefined);
+   assert.equal(Boolean(input.options["cup/balance"]),explicitTask);
+   assert.equal(input.cards.find(c=>c.id==="grid").guide,undefined);
+   assert.deepEqual(Object.keys(input.dialogue[0]),["role","text"]);
+   assert.ok(input.options["knife/map"]&&input.options["crystal/mask"]);
+   assert.equal(input.options["ankh/cord"],undefined);
+   assert.equal(plan.insight.origin,"luna");
+ }
 });

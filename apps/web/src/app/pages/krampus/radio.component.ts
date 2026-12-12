@@ -6,13 +6,13 @@ import {firstValueFrom} from "rxjs";
 import {io,Socket} from "socket.io-client";
 import QRCode from "qrcode";
 
-type Insight={stage:string;done:string;problem:string;source:string;specificity:number;minutesAtStep:number;remaining:number};
+type Insight={stage:string;origin?:string;done:string;problem:string;source:string;specificity:number;minutesAtStep:number;remaining:number};
 type SensorHint={reason:string;when:[string,string|number][];levels:Record<string,string[]>};
 type Observation={clues:string[];hintLevel?:number;contextOnly?:boolean;next?:Record<string,string>;follow?:Record<string,string>;ask?:Record<string,string>;replies?:string[]};
 type GuideStep={done:Record<string,string>;ask:Record<string,string>;hint:Record<string,string>};
 type Card={tileHints?:Record<string,string>[];spoilers?:string;guideEnd?:Record<string,string>;guide?:GuideStep[];observations?:Observation[];scene?:string;placementHint?:Record<string,string>;sensorHints?:SensorHint[];id:string;name:string;signs:string;facts:string;difficulty:string;keywords:string[];levels:Record<string,string[]>;recordings?:Record<string,(string|null)[]>;sensor?:{key:string;value:string|number|boolean}};
 type Book={conversation_enabled?:boolean;writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
-type LunaTrace={writing?:{status:string;input:unknown;proposed?:string};session:string;question:string;dialogue:{role:string;text:string}[];status?:"sent"|"cached"|"failed";model?:string;instructions?:string;input?:unknown;result?:unknown};
+type LunaTrace={interpretation?:{result?:{confirmed:string;meaning:string;nextAction:string}};metrics?:{input:number;output:number;cached:number;ms:number;calls:number};writing?:{status:string;input:unknown;proposed?:string};session:string;question:string;dialogue:{role:string;text:string}[];status?:"sent"|"cached"|"failed";model?:string;instructions?:string;input?:unknown;result?:unknown};
 type Question={corrected?:string;evidence?:string;phase?:string;key:string;text:string;kind:string;ms:number};
 type State={replay?:{id:string;answer:string;status:string};actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
 type Draft={id:string;answer:string;level:number;expires:string;status:string;accepted_at?:string;started_at?:string;finished_at?:string};
@@ -77,8 +77,8 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 @if(!book.enabled){<small>Рация выключена</small>}
 @if(book.enabled){<small aria-live="polite">{{radioStatus}}</small><small>{{session?(book.microphone==='phone'?'Источник — телефон игроков':'Источник — микрофон устройства оператора'):'Для записи запустите игровую сессию'}}</small>
 @if(state?.replay;as last){
-<div class="radio-tools"><small>Последняя запись в комнате</small><p>{{last.answer}}</p>
-<button [disabled]="busy||last.status!=='finished'" (click)="repeat(last.id)">{{last.status==='finished'?'Повторить в комнате':'Воспроизводится…'}}</button></div>}
+<div class="radio-tools"><small>{{repeatRequest===last.id?'Игроки просят повторить':'Последняя запись в комнате'}}</small><p>{{last.answer}}</p>
+<button [disabled]="busy||last.status!=='finished'" [class.send]="repeatRequest===last.id" (click)="repeat(last.id)">{{last.status==='finished'?(repeatRequest===last.id?'Подтвердить повтор':'Повторить в комнате'):'Воспроизводится…'}}</button></div>}
 @if(!questionKey && session){<p>{{phase==='recording'?'Команда задаёт вопрос…':phase==='processing'?'Распознаём вопрос…':'Ожидаем вопрос команды'}}</p>}
 @if(questionKey){<label>Вопрос команды<textarea [ngModel]="question" (ngModelChange)="correct($event)" (blur)="saveCorrection()" rows="2"></textarea></label>
 @if(alert){<p role="alert" class="alert">{{alert}} {{state?.question?.evidence}}</p>}
@@ -88,7 +88,8 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 @if(topicName){<p>Загадка — {{topicName}}</p>}
 @if(insight;as info){
 <details class="radio-tools" open><summary>Подсказка {{info.specificity}} из 5 · {{info.source}}</summary>
-<p>Пройдено — {{info.done}}</p><p>Затруднение — {{info.problem}}</p>
+<p>{{info.done}}</p><p>{{info.problem}}</p>
+<small>{{info.stage}} · {{info.origin==='luna'?'Ответ Luna':info.origin==='operator'?'Правка оператора':'Резервная подсказка'}}</small>
 <small>На этом шаге {{minutes(info.minutesAtStep*60)}} мин · Осталось {{minutes(info.remaining)}} мин</small></details>}
 @if(sensorReason){<p>{{sensorReason}}</p>}
 @if(clarifying){<p>Тема неясна. Крампус может уточнить, над чем работает команда.</p>}
@@ -108,6 +109,12 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <strong>Вопрос</strong><p>{{t.question}}</p>
 <strong>История этой сессии</strong>
 @for(turn of t.dialogue;track $index){<p>{{turn.role==='player'?'Команда':'Крампус'}} · {{turn.text}}</p>}@empty{<p>История пуста.</p>}
+@if(t.interpretation?.result;as interpretation){<strong>Как Luna поняла вопрос</strong>
+<p>{{interpretation.meaning}}</p><p>{{interpretation.confirmed}}</p><p>{{interpretation.nextAction}}</p>
+<details><summary>Запрос на разбор диалога</summary><pre>{{t.interpretation | json}}</pre></details>}
+@if(t.metrics;as m){@if(m.calls){
+<p>Запросов к Luna · {{m.calls}} · {{(m.ms/1000).toFixed(1)}} с</p>
+<p>Токены на входе · {{m.input}} · из кеша · {{m.cached}} · на выходе · {{m.output}}</p>}}
 @if(t.input){<details><summary>Полный контекст и инструкции</summary><pre>{{t.instructions}}</pre><pre>{{t.input | json}}</pre></details>}
 @if(t.result){<small>Выбор модели</small><pre>{{t.result | json}}</pre>}
 @if(t.writing;as w){<p>{{w.status==='accepted'?'Ответ сформулировала Luna':'Использована фраза из базы'}}</p><details><summary>Формулировка и проверка ответа</summary><pre>{{w | json}}</pre></details>}
@@ -134,6 +141,7 @@ export class RadioComponent implements OnInit,OnDestroy{
   clarifying=false;topicName="";sensorReason="";private tableReading?:string|null;
   receiver?:Socket;radioStatus="";private receiverSession="";private speaker?:AudioContext;private nextAudio=0;
   readonly actionNames=actionNames;
+  repeatRequest="";
   insight?:Insight;
   minutes(seconds:number){return Math.ceil(seconds/60);}
   topicOverride="";questionKey="";question="";answer="";error="";alert="";link="";qr="";audio="";
@@ -155,7 +163,7 @@ export class RadioComponent implements OnInit,OnDestroy{
     void this.poll();
   }
   private async run(fn:()=>Promise<void>){if(this.busy)return;this.busy=true;this.error="";try{await fn();}catch(e:any){this.error=e.error?.error||e.message||"Нет соединения";}finally{this.busy=false;this.cd.markForCheck();}}
-  private clear(){this.insight=undefined;this.trace=null;this.generation++;this.clarifying=false;this.topicName="";this.sensorReason="";this.tableReading=undefined;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
+  private clear(){this.repeatRequest="";this.insight=undefined;this.trace=null;this.generation++;this.clarifying=false;this.topicName="";this.sensorReason="";this.tableReading=undefined;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";this.answer="";this.editing=false;this.draft=null;}
   private async discard(){const old=this.draft;this.clear();if(old?.status==="draft")await this.post("/"+old.id+"/reject",{});}
   private async poll(){
     if(this.closed)return;
@@ -269,10 +277,15 @@ export class RadioComponent implements OnInit,OnDestroy{
     const fixedTopic=specificity!==undefined||answer!==undefined?previousInfo?.stage.split("/")[0]:undefined;
     await this.discard();const version=this.generation;const sid=this.session;
     const input={session:sid,epoch:this.state?.epoch,puzzle:this.state?.puzzle,question:this.question,specificity,topicOverride:this.topicOverride||fixedTopic,questionKey:this.state?.question?.key,level,answer,tableReading:answer!==undefined?previousReading:undefined};
-    const proposed=await this.post<{insight?:Insight;debug:LunaTrace;answer:string;level:number;clarifying:boolean;topicId:string|null;reason?:string;tableReading?:string|null}>("/proposal",input);
+    const proposed=await this.post<{replayId?:string;insight?:Insight;debug:LunaTrace;answer:string;level:number;clarifying:boolean;topicId:string|null;reason?:string;tableReading?:string|null}>("/proposal",input);
     if(this.closed||this.generation!==version||this.session!==sid)return;
-    this.insight=proposed.insight??(answer!==undefined?previousInfo:undefined);
+    this.insight=proposed.insight??(answer!==undefined&&previousInfo?{...previousInfo,origin:"operator"}:undefined);
     this.trace=proposed.debug;this.sensorReason=proposed.reason||"";this.tableReading=proposed.tableReading;this.clarifying=proposed.clarifying;this.topicName=input.questionKey?(this.book?.cards.find(c=>c.id===proposed.topicId)?.name||""):"";
+    if(proposed.replayId){
+      this.repeatRequest=proposed.replayId;
+      this.clarifying=false;
+      return;
+    }
     this.answer=proposed.answer;this.cd.markForCheck();
     const d=await this.post<Draft>("/draft",{...input,coach:this.insight,tableReading:proposed.tableReading,level:proposed.level,answer:proposed.answer});
     if(this.closed||this.generation!==version||this.session!==sid)return;
@@ -292,6 +305,7 @@ export class RadioComponent implements OnInit,OnDestroy{
     const result=await this.post<{ok:boolean} >("/"+id+"/repeat",{session});
     if(session!==this.session)return;
     if(!result.ok)throw Error("Агент не принял повтор. Попробуйте ещё раз.");
+    if(this.repeatRequest===id){this.repeatRequest="";this.sensorReason="Повтор отправлен.";}
     if(this.state?.replay?.id===id)this.state.replay.status="queued";
   });}
   send(){return this.run(async()=>{const d=this.draft;if(d?.status!=="draft"||this.editing||d.answer!==this.answer)return;d.status="queued";await this.post("/"+d.id+"/send",{});});}

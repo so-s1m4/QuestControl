@@ -1,3 +1,5 @@
+import {passedGate} from "./krampus-route.js";
+import {followupIntent,adaptHint,dialectFollowup} from "./krampus-followup.js";
 import {coach} from "./krampus-coach.js";
 import {lunaChoice,writeLunaHint} from "./krampus-luna.js";
 import {ankhWasPlaced,tileHint,tileStage} from "./krampus-tile-progress.js";
@@ -142,12 +144,6 @@ const afterGate={
   en:"So you’re already through. What caught your eye on the other side?",
   ru:"Вы уже прошли. Что привлекло ваше внимание по ту сторону?"
 };
-function passedGate(text){
-  return text.toLowerCase().split(/[.!?;,]+|\b(?:aber|but)\b| но /u).some(clause=>{
-    if(/\b(?:nicht|noch nicht|wenn|if|not|aren.t|haven.t|wie|how)\b|(?:^| )(?:не|если|как) /u.test(clause))return false;
-    return /\b(?:bin|sind|samma) (?:eh |ja )?(?:schon|bereits) (?:(?:seit )?(?:[0-9]+|[a-zäöü]+) minuten? )?(?:auf (?:der )?andere[nr]? seite|drüben|durch|drin)\b|\b(?:already (?:on the other side|through|inside)|got (?:through|past) the gate)\b|(?:мы|я) (?:уже )?(?:на другой стороне|прошли|прош[её]л|прошла|пролезли)/u.test(clause);
-  });
-}
 const starQuestion={de:"Meint ihr den Stern am Tisch oder die Sterne über euch?",en:"Do you mean the star on the table or the stars overhead?",ru:"Вы про звезду на столе или про звёзды над головой?"};
 const chooseObject={
   de:"Wählt einen Gegenstand, den ihr zuletzt untersucht habt. Was habt ihr damit gemacht, und was hat sich dabei verändert?",
@@ -363,7 +359,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       await db.query("DELETE FROM krampus_demo_turn WHERE conversation IN (SELECT conversation FROM krampus_demo_turn GROUP BY conversation HAVING max(created_at)<now()-interval '7 days')");
     }
     const events=[{role:"player",text,original:text,language}];
-    if(answer)events.push({role:"krampus",text:answer,language,puzzle:state?.puzzle,level:state?.level,coach:state?.coach});
+    if(answer)events.push({role:"krampus",text:answer,language,audioKey:audioKey(answer,language,book.voice,null),puzzle:state?.puzzle,level:state?.level,coach:state?.coach});
     const result=await one(`INSERT INTO krampus_demo_turn(conversation,parent,game_id,turn,state)
       VALUES($1,$2,$3,$4,$5) RETURNING id`,[history.conversation??crypto.randomUUID(),history.parent??null,book.game_id,JSON.stringify(events),state??null]);
     return result.id;
@@ -592,8 +588,12 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
         JOIN rooms r ON r.id=g.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled
         WHERE lower(r.name)='krampus house' ORDER BY g.id LIMIT 1`);
       if(!book)fail("DEMO_UNAVAILABLE",503);
-      const {text,unclear,language}=await (await speech("hear-pcm","auto",Buffer.from(data,"base64"))).json();
+      const heard=await (await speech("hear-pcm","auto",Buffer.from(data,"base64"))).json();
       const history=await demoHistory(book,previous);
+      const last=history.turns.findLast(t=>t.role==="krampus");
+      const dialect=dialectFollowup(heard,last?.language);
+      const {text,unclear}=heard;
+      const language=dialect?"de":heard.language;
       book.dialogue=history.turns;book.language=language;
       const prior=history.state;
       const kind=classify(text,book.cards);
@@ -601,20 +601,34 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
         return res.json({text,language,kind,answer:null,context:await recordDemo(book,history,text,language,null,prior)});
       const acousticGuess=language==="de"?heardCeilingStars(text,book.cards):null;
       const tentative=acousticGuess||(unclear&&language&&text.trim()?tentativeScene(text,book.cards):null);
-      const continuation=prior?.puzzle&&conversationalReply(text);
+      const intentRequest=dialect??followupIntent(text);
+      const continuation=prior?.puzzle&&(intentRequest||conversationalReply(text));
       if(!language || !text.trim() || (unclear&&!tentative&&!continuation))return res.json({text,language,kind:"unclear",answer:null,context:history.parent??null});
       book.started_at=minutes?new Date():history.started;
       book.remaining_seconds=minutes?minutes*60:3600;
-      const plan=await coach(book,text);
+      const adapted=await adaptHint(book,text,last,intentRequest);
+      if(intentRequest==="repeat"){
+        if(!last)return res.json({text,language,kind:"no-history",answer:null,context:history.parent??null});
+        const key=last.audioKey??audioKey(last.text,last.language,book.voice,null);
+        const clip=(await one("SELECT audio FROM krampus_radio_audio WHERE key=$1",[key]))?.audio
+          ??await readFile(phraseFile(key)).catch(()=>null);
+        const audio=clip?"data:audio/mpeg;base64,"+Buffer.from(clip).toString("base64"):null;
+        return res.json({text,language,kind:"hint",intent:"repeat",
+          answer:last.text,answerLanguage:last.language,audio,context:history.parent});
+      }
+      const plan=adapted??(book.lunaTrace?null:await coach(book,text));
       if(plan){
         const {answer,card,level,insight}=plan;
         const {stage,specificity,source,minutesAtStep,remaining}=insight;
         const audio=await generatedClip(answer,language,book.voice).then(bytes=>"data:audio/mpeg;base64,"+bytes.toString("base64")).catch(()=>null);
-        const state={puzzle:card.id,answer,level,observation:-1,inventory:dialogueState(history.turns).inventory,coach:{stage,specificity}};
+        const state={puzzle:card.id,answer,level,observation:-1,inventory:dialogueState(history.turns).inventory,coach:{stage,specificity,origin:insight.origin}};
         // The public demo never gets the room cards, traces or operator-only notes.
-        return res.json({text,language,audio,kind:"hint",answer,insight:{specificity,source,minutesAtStep,remaining,previousHint:history.turns.findLast(t=>t.role==="krampus"&&t.puzzle===card.id)?.text},
+        return res.json({text,language,audio,kind:"hint",intent:plan.intent,answer,insight:{specificity,source,minutesAtStep,remaining,previousHint:history.turns.findLast(t=>t.role==="krampus"&&t.puzzle===card.id)?.text},
           context:await recordDemo(book,history,text,language,answer,state)});
       }
+      // Never re-run a rejected plan through the old, less constrained writer.
+      if(book.lunaTrace)return res.json({text,language,kind:"operator",answer:null,
+        context:await recordDemo(book,history,text,language,null,prior)});
       const resolved=await resolveTopic(text,book,prior);
       const {card,followUp,prompt,anchor,row,inventory,decision}=tentative?{card:tentative}:resolved;
       const same=card&&prior?.puzzle===card.id;
@@ -669,7 +683,13 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     else try{q=await (await speech("hear","auto",Buffer.from(data,"base64"))).json();}
     catch{q={text:"",unclear:true,error:"Распознавание недоступно"};}
     const kind=classify(q.text,slot.cards);
-    if((!q.text.trim()||q.unclear)&&kind!=="fault"&&kind!=="help"){
+    if(q.text.trim()&&dialectFollowup(q,"de")){
+      const last=await one("SELECT answer_language FROM krampus_radio_draft WHERE session_id=$1 AND epoch=$2 AND status='finished' ORDER BY created_at DESC,id DESC LIMIT 1",[slot.id,slot.epoch]);
+      q.dialectIntent=dialectFollowup(q,last?.answer_language);
+      if(q.dialectIntent)q.language="de";
+    }
+    const followup=q.dialectIntent??followupIntent(q.text);
+    if((!q.text.trim()||q.unclear&&!followup)&&kind!=="fault"&&kind!=="help"){
       const kept=await one(`UPDATE krampus_radio_state t SET question=NULLIF(question-'phase','{}'::jsonb)
         WHERE session_id=$1 AND epoch=$2 AND ticket_hash IS NULL AND date_trunc('milliseconds',ticket_until)=$3
         AND EXISTS(SELECT 1 FROM sessions WHERE id=t.session_id AND status='RUNNING') RETURNING session_id`,
@@ -685,7 +705,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       q.evidence=reading!=null?"Последнее свежее показание "+key+" = "+reading+" ("+(sample?.result?.updatedAt??"время неизвестно")+").":"Свежего показания по этой неисправности нет.";
     }
     const stored=await one(`WITH received AS (UPDATE krampus_radio_state SET question=$4 WHERE session_id=$1 AND epoch=$2 AND ticket_hash IS NULL AND date_trunc('milliseconds',ticket_until)=$3 AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled WHERE s.id=$1 AND s.status='RUNNING') RETURNING session_id,question) INSERT INTO krampus_radio_utterance(question_key,session_id,original,language,kind) SELECT (question->>'key')::uuid,session_id,coalesce(question->>'text',''),question->>'language',question->>'kind' FROM received RETURNING session_id`,
-      [slot.id,slot.epoch,slot.ticket_until,JSON.stringify({...q,kind:kind==="help"&&ordinaryHelp(q.text,slot.cards)?"assistance":kind==="fault"||kind==="help"?kind:q.unclear?"unclear":"question",ms:Date.now()-start,key:crypto.randomUUID()})]);
+      [slot.id,slot.epoch,slot.ticket_until,JSON.stringify({...q,kind:kind==="help"&&ordinaryHelp(q.text,slot.cards)?"assistance":kind==="fault"||kind==="help"?kind:q.unclear&&!followup?"unclear":"question",ms:Date.now()-start,key:crypto.randomUUID()})]);
     if(!stored)fail("Запись закрыта из-за смены этапа или сессии",410);
     res.json({ok:true});
   }));
@@ -733,6 +753,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       c.evidence=sensorEvidence(sample);
       c.topicOverride=v.topicOverride;
       c.dialogue=c.conversation_enabled?await liveDialogue(db,c.id):[];
+      c.currentQuestionRecorded=true;
       const conflict=ropeDisagreement(v.question,sample);
       if(conflict)fail(conflict);
       // The operator is saving words already proposed for a particular card.
@@ -751,13 +772,41 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
         if(sensorValue(sample,"game")===0)fail("Контроллер комнаты в режиме сброса. Проверьте запуск игры.");
         const requested=z.number().int().min(1).max(5).optional().parse(req.body.specificity);
         c.topicOverride=v.topicOverride||(c.automatic===false?c.puzzle:null);
-        const plan=await coach(c,v.question,requested??(v.level==null?undefined:1+2*v.level));
+        const dialect=c.question.text===v.question?c.question.dialectIntent:null;
+        const intent=!v.topicOverride&&v.level==null&&requested==null?(dialect??followupIntent(v.question)):null;
+        let adapted;
+        if(intent){
+          const last=await one(`SELECT id,answer AS text,answer_language AS language,puzzle,level,guide_memory->'coach' AS coach,table_reading
+            FROM krampus_radio_draft WHERE session_id=$1 AND epoch=$2 AND revision=$3 AND status='finished'
+            ORDER BY created_at DESC,id DESC LIMIT 1`,[c.id,c.epoch,c.revision]);
+          if(!last&&intent==="repeat")fail("В этой игре пока нет озвученной подсказки для повтора.");
+          if(last){
+            const selected=c.cards.find(item=>item.id===last.puzzle);
+            const saved=last.table_reading?.startsWith("{")?JSON.parse(last.table_reading):null;
+            const withTable=saved?.withTable??false;
+            const changed=saved&&hintReading(selected,sample,withTable)!==last.table_reading;
+            if(changed&&intent==="repeat")fail("Этап изменился. Проверьте показания перед новой подсказкой.");
+            // With new sensor evidence, select a new step instead of deepening a solved one.
+            if(!changed)adapted=await adaptHint(c,v.question,last,intent);
+            if(intent==="repeat"){
+              return {c,card:selected,level:last.level,answer:last.text,replayId:last.id,intent:"repeat",fixed:true,
+                reason:"Игроки просят повторить запись."};
+            }
+            if(adapted){
+              const current=hintReading(adapted.card,sample,["ritual-table","lid"].includes(adapted.card.id));
+              if(JSON.parse(current).lidConflict)fail("Одновременно сработали оба концевика крышки. Проверьте механизм.");
+              return {c,...adapted,reading:current,fixed:true};
+            }
+          }
+        }
+        const plan=c.lunaTrace?null:await coach(c,v.question,requested??(v.level==null?undefined:1+2*v.level));
         if(plan){
           const withTable=["ritual-table","lid"].includes(plan.card.id);
           const current=hintReading(plan.card,sample,withTable);
           if(JSON.parse(current).lidConflict)fail("Одновременно сработали оба концевика крышки. Проверьте механизм.");
           return {c,...plan,reading:current,fixed:true};
         }
+        if(c.lunaTrace)fail("Нет проверенной подсказки для этого этапа. Проверьте ход игры и выберите загадку вручную.");
         c.topicOverride=v.topicOverride;
       }
       conversation=dialogueState(c.dialogue);
@@ -876,9 +925,10 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     return {c,card,answer,level,reason,reading};
   }
   route("post","/proposal","devices:command",async(req,res,r)=>{
-    const {answer,level,c,card,reason,reading,fixed,insight}=await proposal(req,r);
+    const {answer,level,c,card,reason,reading,fixed,insight,replayId,intent}=await proposal(req,r);
     const debug={session:c.id,question:req.body.question,dialogue:c.dialogue??[],...c.lunaTrace};
-    const topic={debug,insight,topicId:card?.id??null,clarifying:!card,reason,tableReading:reading};
+    if(replayId)return res.json({debug,answer,level,replayId,intent,reason,topicId:card?.id??null});
+    const topic={debug,insight,intent,topicId:card?.id??null,clarifying:!card,reason,tableReading:reading};
     if(!insight&&c.writer==="luna"&&req.body.questionKey&&!req.body.answer&&card&&answer!==clarification[c.language]){
       const spoken=await writeLunaHint(c,card,req.body.question,answer,level);
       debug.writing=c.writingTrace;
@@ -903,7 +953,8 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     res.json({answer,level,...topic});
   });
   route("post","/draft","devices:command",async(req,res,r)=>{
-    const {c,card,answer,level,reading,observation,memory}=await proposal(req,r);
+    const {c,card,answer,level,reading,observation,memory,replayId}=await proposal(req,r);
+    if(replayId)fail("Подтвердите повтор последней записи.");
     let storedMemory=memory;
     if(!storedMemory&&card?.guide?.length&&req.body.questionKey){
       const last=await one("SELECT guide_memory FROM krampus_radio_draft WHERE session_id=$1 AND puzzle=$2 AND started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1",[c.id,card.id]);
@@ -913,7 +964,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       }
     }
     if(req.body.coach&&req.body.questionKey&&card){
-      const checkpoint=z.object({stage:z.string().regex(/^[a-z0-9_-]{1,60}\/[a-zA-Z]+$/),specificity:z.number().int().min(1).max(5)}).parse(req.body.coach);
+      const checkpoint=z.object({origin:z.enum(["luna","local","unavailable","wrong-stage","rejected","operator"]).optional(),stage:z.string().regex(/^[a-z0-9_-]{1,60}\/[a-zA-Z]+$/),specificity:z.number().int().min(1).max(5)}).parse(req.body.coach);
       if(checkpoint.stage.startsWith(card.id+"/")){
         storedMemory??={turns:[{text:req.body.question,answer,language:c.language}],mode:"legacy",step:0,puzzle:card.id};
         storedMemory.coach=checkpoint;

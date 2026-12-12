@@ -1,3 +1,4 @@
+import {coach} from "../src/krampus-coach.js";
 import {liveDialogue} from "../src/krampus-conversation.js";
 import voiceProfile from "../src/krampus-voice.json" with {type:"json"};
 import test from "node:test";
@@ -261,6 +262,287 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       await pg.query("UPDATE krampus_radio_state SET automatic=$2,puzzle=$3 WHERE session_id=$1",[session,saved.automatic,saved.puzzle]);
     }
   });
+  if(process.env.KRAMPUS_LIVE_EVAL==="1")await t.test("opt-in real Luna evaluation through isolated operator and demo endpoints",async t=>{
+    const oldKey=process.env.KRAMPUS_OPENAI_API_KEY;
+    assert.ok(process.env.KRAMPUS_EVAL_KEY);
+    process.env.KRAMPUS_OPENAI_API_KEY=process.env.KRAMPUS_EVAL_KEY;
+    t.after(()=>{if(oldKey===undefined)delete process.env.KRAMPUS_OPENAI_API_KEY;else process.env.KRAMPUS_OPENAI_API_KEY=oldKey;});
+    assert.ok(!real,"disable physical audio during evaluation");
+    const native=globalThis.fetch;
+    let transcript,previous;
+    t.mock.method(globalThis,"fetch",async(url,opts)=>{
+      if(url.endsWith("/hear-pcm/auto"))return Response.json(transcript);
+      if(/\/(speak|frost)\//.test(url))return new Response(Buffer.from("fixture"));
+      return native(url,opts);
+    });
+    const oldValues=tableValues;
+    await pg.exec("BEGIN");
+    try{
+      for(const file of ["083-krampus-spoken-mask","084-krampus-knife-word","085-krampus-room-scenario","087-krampus-pictures"])
+        await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/"+file+".sql",import.meta.url),"utf8"));
+      await pg.exec("UPDATE krampus_radio_book SET writer='luna',conversation_enabled=true; UPDATE krampus_radio_state SET automatic=true,puzzle=null");
+      tableValues={game:1,mask:0,table2:0,table4:0};
+      const live=async(question,language)=>{
+        await pg.query("UPDATE krampus_radio_state SET question=$1 WHERE session_id=$2",[{key:questionKey,language},session]);
+        const h=await call(base+"/proposal",{...turn,question});
+        console.log("REAL live",h.insight?.origin,h.insight?.stage,h.answer);
+        assert.equal(h.debug.model,"gpt-6-luna");
+        if(h.insight.origin!=="luna")console.log("Rejected",h.debug.result,h.debug.writing?.reason);
+        assert.ok(h.debug.result&&h.debug.status==="sent");
+        return h.answer;
+      };
+      const demo=async(text,language)=>{
+        transcript={text,language,unclear:false};
+        const h=await call("/krampus-radio/demo/question",{data:"YQ==",previous});
+        previous=h.context;
+        const row=(await pg.query("SELECT state FROM krampus_demo_turn WHERE id=$1",[previous])).rows[0];
+        console.log("REAL demo",row.state.coach?.origin,row.state.coach?.stage,h.answer);
+        assert.equal(h.debug,undefined);
+        return h.answer;
+      };
+      const checks=[];
+      checks.push([await live("Okay, was mache ich als nächstes? Wir brauchen wieder ein Hinweis.","de"),/Maske/i]);
+      checks.push([await live("Wie soll ich das denn wiegen?","de"),/Waag|Gewicht|Schale/i]);
+      const audio="real-replay-test";
+      await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg')",[audio,Buffer.from("original")]);
+      const last=(await pg.query(`INSERT INTO krampus_radio_draft(session_id,room_id,location_id,epoch,revision,puzzle,level,answer,answer_language,audio_key,expires,status,started_at,guide_memory)
+        SELECT $1,$2,$3,1,revision,'crystal',0,'Schaut auf die Maske.','de',$4,now()-interval '1 minute','finished',now(),$5
+        FROM krampus_radio_book WHERE game_id=$6 RETURNING id`,[session,room,loc,audio,{coach:{stage:"crystal/mask",specificity:1}},game])).rows[0];
+      const replay=await call(base+"/proposal",{...turn,question:"Ich habe dich nicht gehört."});
+      assert.equal(replay.replayId,last.id);
+      const clearer=await live("Ich verstehe nicht, was meinen Sie damit.","de");
+      assert.notEqual(clearer,replay.answer);
+      checks.push([clearer,/Maske|Zeichen|Ankh/i]);
+      await pg.query("INSERT INTO krampus_radio_action VALUES($1,'activatedMask',now())",[session]);
+      tableValues.table4=1;
+      checks.push([await live("Что дальше?","ru"),/книг/i]);
+      checks.push([await demo("Wir sind schon durch das Gitter und stehen vor dem Bären. Es fehlt ein Zahn.","de"),/Maul|Schnur|Seil|Rachen/i]);
+      const original=checks.at(-1)[0];
+      assert.equal(await demo("Ich habe dich nicht gehört.","de"),original);
+      const simpler=await demo("Ich verstehe nicht, was meinen Sie damit.","de");
+      assert.notEqual(simpler,original);
+      checks.push([simpler,/Maul|Schnur|Seil|Rachen|zieh|tast/i]);
+      checks.push([await demo("I check des immer noch ned.","de"),/Maul|Schnur|Seil|Rachen|zieh|tast/i]);
+      checks.push([await demo("We matched the stars to the map and now have Greek letters. What next?","en"),/book|alphabet/i]);
+      checks.push([await demo("Теперь уже перевели их на латиницу. Где само слово?","ru"),/слов/i]);
+      assert.deepEqual(deliveries,[]);
+      for(const [text,pattern] of checks)assert.match(text,pattern);
+      assert.doesNotMatch(checks[0][0],/Masken/i);
+      assert.doesNotMatch(checks.at(-1)[0],/порядке зв[её]зд|порядке на карте|слева направо|демос|demos/iu);
+    }finally{
+      tableValues=oldValues;
+      await pg.exec("ROLLBACK");
+    }
+  });
+  await t.test("live and demo stay on confirmed progress if Luna jumps ahead or is offline",async t=>{
+    const key=process.env.KRAMPUS_OPENAI_API_KEY;
+    const native=globalThis.fetch;
+    const oldValues=tableValues;
+    let transcript,offline=false;
+    t.mock.method(globalThis,"fetch",async(url,opts)=>{
+      if(url.endsWith("/hear-pcm/auto"))return Response.json(transcript);
+      if(/\/(speak|frost)\//.test(url))return new Response(Buffer.from(opts.body));
+      if(url!=="https://api.openai.com/v1/responses")return native(url,opts);
+      if(offline)throw new Error("offline");
+      const data=JSON.parse(opts.body);
+      const result=data.text.format.name==="radio_plan"
+        ?{stage:"tooth/tooth",answer:"Setzt den Zahn ein.",source:"слова команды"}:{allowed:false};
+      return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify(result)}]}]});
+    });
+    await pg.exec("BEGIN");
+    try{
+      process.env.KRAMPUS_OPENAI_API_KEY="fixture";
+      for(const file of ["083-krampus-spoken-mask","084-krampus-knife-word","085-krampus-room-scenario","087-krampus-pictures"])
+        await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/"+file+".sql",import.meta.url),"utf8"));
+      await pg.exec("UPDATE krampus_radio_book SET writer='luna',conversation_enabled=true");
+      await pg.query("UPDATE krampus_radio_state SET automatic=true,puzzle=null,question=$1 WHERE session_id=$2",[{key:questionKey,language:"de"},session]);
+      const {cards}=(await pg.query("SELECT cards FROM krampus_radio_book WHERE game_id=$1",[game])).rows[0];
+      assert.match(cards.find(c=>c.id==="crystal").guide[0].hint.de,/leuchtenden Augen/);
+      const unavailable=async()=>{throw Error("offline")};
+      const hintFor=(question,language,evidence={},dialogue=[],model=unavailable)=>
+        coach({cards,writer:"luna",language,evidence,dialogue},question,undefined,model);
+      const player=text=>({role:"player",text});
+      const spoken=(puzzle,text)=>({role:"krampus",puzzle,text});
+      for(const [language,missing,found,recipe,gate,letters] of [
+        ["ru","У медведя не хватает зуба","Мы нашли зуб.","Мы нашли рецепт в книге.","Мы уже прошли решётку.","У нас есть буквы, где слово?"],
+        ["de","Es fehlt einen Zahn.","Wir haben den Zahn gefunden.","Wir haben das Rezept gefunden.","Wir sind schon drinnen.","Ich habe schon Buchstaben, wo ist das Wort?"],
+        ["en","The bear is missing a tooth.","We found a tooth.","We found the recipe.","We are already through.","We have the letters, where is the word?"]
+      ]){
+        for(const [question,expected] of [[missing,"ankh/bear"],[found,"tooth/tooth"],[recipe,"cup/balance"],[gate,"ankh/bear"],[letters,"knife/word"]]){
+          const hint=await hintFor(question,language);
+          assert.equal(hint?.insight.stage,expected,language+" "+question);
+          assert.equal(hint.insight.origin,"unavailable");
+        }
+        for(const [action,expected] of [["pulledRope","ankh/base"],["activatedMask","tiles/spell"],["reachedTileThreshold","tiles/chest"],["triggeredTooth","tooth/redLight"]]){
+          const hint=await hintFor("?",language,{events:[{action}]});
+          assert.equal(hint?.insight.stage,expected,language+" "+action);
+        }
+      }
+      for(const [lang,clocks,landscape,map,matched,greek,latin] of [
+        ["de","Wie stellen wir die Uhren ein?","Wir haben das Bild mit der Landschaft gefunden.","Wir haben die Sternkarte gefunden.","Wir haben die Sterne auf der Karte zugeordnet.","Wir haben die griechischen Buchstaben.","Wir haben die lateinischen Buchstaben."],
+        ["ru","Как выставить часы?","Мы нашли картину с пейзажем.","Мы нашли звёздную карту.","Мы сопоставили звёзды с картой.","У нас есть греческие буквы.","Мы получили латинские буквы."],
+        ["en","How do we set the clocks?","We found the landscape painting.","We found the star map.","We matched the stars on the map.","We have the Greek letters.","We have the Latin letters."]
+      ]){
+        const dialogue=[];
+        for(const [question,stage] of [[clocks,"elements/landscape"],[landscape,"elements/dials"],[map,"knife/map"],[matched,"knife/symbols"],[greek,"knife/alphabet"],[latin,"knife/word"]]){
+          const hint=await hintFor(question,lang,{},dialogue);
+          assert.equal(hint?.insight.stage,stage,question);
+          dialogue.push(player(question),spoken(hint.card.id,hint.answer));
+          assert.equal((await hintFor("?",lang,{},dialogue))?.insight.stage,stage,question+" follow-up");
+        }
+      }
+      assert.equal((await hintFor("Мы нашли картину рядом со звёздной картой.","ru"))?.insight.stage,"elements/dials");
+      assert.equal((await hintFor("We found the letters on the star map.","en"))?.insight.stage,"knife/alphabet");
+      assert.equal((await hintFor("Was jetzt?","de",{},[player("Wir haben die Landschaft gefunden."),spoken("knife","Sucht die Sternkarte.")]))?.insight.stage,"knife/stars");
+      const aligned={fresh:true,readings:[1,2,3,4].map(n=>({key:"plate"+n+"Home",value:1}))};
+      assert.equal((await hintFor("Was jetzt?","de",aligned))?.insight.stage,"knife/stars");
+      assert.equal((await hintFor("Wir haben die Sternkarte nicht gefunden.","de"))?.insight.stage,"knife/stars");
+      assert.equal((await hintFor("Wie stellen wir die Uhren ein?","de",{},[player("Wir haben die Sternkarte gefunden.")]))?.insight.stage,"elements/landscape");
+      const history=[player("Wir haben das Rezept gefunden."),spoken("cup","Wiegt die Zutaten.")];
+      const wrong=async(k,task,data,name)=>{
+        if(name==="radio_understand")return {explicitTask:false,focus:"cup",meaning:"Рецепт найден"};
+        if(name==="radio_check")return {allowed:false};
+        const input=JSON.parse(data);
+        assert.ok(input.options["cup/balance"]&&input.options["elements/landscape"]);
+        assert.equal(input.approvedHint,undefined);
+        return {stage:"cup/balance",answer:"Sucht das Rezept im Buch und wiegt die Zutaten."};
+      };
+      const rejected=await hintFor("Was jetzt?","de",{},history,wrong);
+      assert.equal(rejected.insight.origin,"rejected");
+      assert.doesNotMatch(rejected.answer,/Sucht/);
+      const accepted=await hintFor("Was jetzt?","de",{},history,async(k,t,d,n)=>
+        n==="radio_check"?{allowed:true}:{stage:"cup/balance",answer:"Legt eine Zutat auf die Waage."});
+      assert.equal(accepted.insight.origin,"luna");
+      assert.equal(accepted.answer,"Legt eine Zutat auf die Waage.");
+      assert.equal((await hintFor("Was jetzt?","de",{},[spoken("cup","Findet das Rezept.")])).insight.stage,"cup/mortar");
+      assert.equal((await hintFor("Was jetzt?","de",{fresh:false,readings:[{key:"mortar",value:1}]})).insight.stage,"grid/locate");
+      assert.equal((await hintFor("Was jetzt?","de",{},[player("Wir haben den Zahn nicht gefunden."),spoken("ankh","Schaut ins Maul.")])).insight.stage,"ankh/bear");
+      tableValues={game:1,mortar:0,table4:1,table2:1,table1:0};
+      const live=question=>call(base+"/proposal",{...turn,question});
+      let previous;
+      const demo=async(text,language="de")=>{
+        transcript={text,language,unclear:false};
+        const response=await call("/krampus-radio/demo/question",{data:"YQ==",previous});
+        assert.equal(response.kind,"hint",text);
+        previous=response.context;
+        return response.answer;
+      };
+      for(const text of ["Wir sind schon drinnen, aber wir kommen nicht weiter.","Es fehlt einen Zahn."]){
+        const hint=await live(text);
+        assert.equal(hint.insight.stage,"ankh/bear");
+        assert.match(hint.answer,/Maul/);
+        assert.match(await demo(text),/Maul/);
+      }
+      offline=true;
+      assert.match(await demo("Ich habe noch nichts gefunden."),/Maul/);
+      assert.match(await demo("Ich sehe nichts im Kessel."),/Mörser/);
+      const full="Okay, das haben wir schon, aber wir haben das schon auch im Buch gefunden. Aber ich verstehe nicht, was mache ich weiter? Es gibt irgendwelche Zahlen, Fragezeichen, irgendwelche Elemente.";
+      assert.match(await demo(full),/Schale|Gewicht|Wieg/i);
+      const recipe="Das Rezept haben wir schon im Buch gefunden. Was mache ich weiter?";
+      assert.match(await demo(recipe),/Schale|Gewicht|Wieg/i);
+      assert.match(await demo("Was mache ich als nächstes?"),/Schale|Gewicht|Wieg/i);
+      tableValues.mortar=1;
+      previous=undefined;
+      for(const [question,answer] of [
+        ["Wie stellen wir die Uhren ein?",/Landschaft/],
+        ["Wir haben das Bild mit der Landschaft gefunden.",/römische Zahl/],
+        ["Wir sehen Sterne an der Decke.",/Sternkarte/],
+        ["Wir haben die Sternkarte gefunden.",/größten Sterne/],
+        ["Wir haben die griechischen Buchstaben.",/Alphabet im Buch/],
+        ["Wir haben die lateinischen Buchstaben.",/Wort/]
+      ]){
+        assert.match((await live(question)).answer,answer,question);
+        assert.match(await demo(question),answer,question);
+      }
+      await pg.query("INSERT INTO krampus_radio_utterance(question_key,session_id,original,language,kind) VALUES($1,$2,$3,'de','question')",[crypto.randomUUID(),session,recipe]);
+      const next="Okay, was mache ich als nächstes? Wir brauchen wieder ein Hinweis.";
+      const balance=await live(next);
+      assert.equal(balance.insight.stage,"cup/balance");
+      assert.match(balance.answer,/Schale|Gewicht|Wieg/i);
+      assert.equal(balance.debug.status,"failed");
+      tableValues.table2=0;tableValues.table4=0;
+      await pg.query("INSERT INTO krampus_radio_utterance(question_key,session_id,original,language,kind) VALUES($1,$2,$3,'de','question')",[crypto.randomUUID(),session,"Wir haben die Kristalle für das Rezept gefunden."]);
+      const mask=await live(next);
+      assert.equal(mask.insight.stage,"crystal/mask");
+      assert.match(mask.answer,/Maske/);
+      assert.equal((await live("Wie geht das mit der Waage?")).insight.stage,"cup/balance");
+      assert.match((await live("Wie soll ich das denn wiegen?")).answer,/Waag|Schale|Gewicht/i);
+      await pg.query("INSERT INTO krampus_radio_action(session_id,action,observed_at) VALUES($1,'activatedMask',now()) ON CONFLICT DO NOTHING",[session]);
+      tableValues.mask=0;tableValues.table4=1;
+      assert.equal((await live(next)).insight.stage,"tiles/spell");
+      assert.deepEqual(deliveries,[]);
+    }finally{
+      tableValues=oldValues;
+      if(key===undefined)delete process.env.KRAMPUS_OPENAI_API_KEY;else process.env.KRAMPUS_OPENAI_API_KEY=key;
+      await pg.exec("ROLLBACK");
+    }
+  });
+  await t.test("radio and demo distinguish repeat, rephrase and stronger without automatically sending",async t=>{
+    const oldKey=process.env.KRAMPUS_OPENAI_API_KEY;
+    process.env.KRAMPUS_OPENAI_API_KEY="fixture";
+    const native=globalThis.fetch;
+    const calls=[];
+    let transcript;
+    const responses={
+      ru:["Проверьте решётку.","Осмотрите решётку справа внизу."],
+      de:["Schaut zum Gitter.","Schaut unten rechts am Gitter."],
+      en:["Check the gate.","Check the bottom right corner of the gate."]
+    };
+    t.mock.method(globalThis,"fetch",async(url,opts)=>{
+      if(url.endsWith("/hear-pcm/auto"))return Response.json(transcript);
+      if(/\/(speak|frost)\//.test(url))return new Response(Buffer.from(opts.body));
+      if(url!=="https://api.openai.com/v1/responses")return native(url,opts);
+      const data=JSON.parse(opts.body),name=data.text.format.name,input=JSON.parse(data.input);
+      calls.push(name);
+      const result=name==="radio_plan"&&["simplify","stronger"].includes(input.intent)?{stage:"grid/boards",answer:responses[input.language][input.intent==="simplify"?0:1],source:"история"}:
+        name==="radio_plan"?{stage:"grid/locate",answer:"Schaut euch das Gitter an.",source:"слова команды",done:"Старт",problem:"Где проход?"}:
+        {allowed:true,addsDetail:true};
+      return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify(result)}]}]});
+    });
+    const demo=(text,language,previous)=>{
+      transcript={text,language,unclear:false};
+      return call("/krampus-radio/demo/question",{data:"YQ==",previous});
+    };
+    await pg.exec("BEGIN");
+    try{
+      await pg.exec("UPDATE krampus_radio_book SET writer='luna',conversation_enabled=true");
+      await pg.query("UPDATE krampus_radio_state SET automatic=true,puzzle=null WHERE session_id=$1",[session]);
+      const audio="exact-replay-test";
+      await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg')",[audio,Buffer.from("original")]);
+      const last=(await pg.query(`INSERT INTO krampus_radio_draft(session_id,room_id,location_id,epoch,revision,puzzle,level,answer,answer_language,audio_key,expires,status,started_at,guide_memory)
+        SELECT $1,$2,$3,1,revision,'grid',0,'Schaut euch das Gitter an.','de',$4,now()-interval '1 minute','finished',now(),$5
+        FROM krampus_radio_book WHERE game_id=$6 RETURNING id`,[session,room,loc,audio,{coach:{stage:"grid/locate",specificity:1}},game])).rows[0];
+      assert.equal((await demo("Repeat please","en")).kind,"no-history");
+      const first=await demo("Wir sehen ein Gitter","de");
+      assert.ok(first.audio);
+      for(const [language,repeat,simplify,stronger] of [
+        ["ru","Повтори, я не расслышал","Объясни проще","Мы всё равно не понимаем, что делать"],
+        ["de","Bitte wiederholen","Sag es einfacher","Wir kommen immer noch nicht weiter"],
+        ["de","Sog's no amoi bitte","I check des ned","I check des immer noch ned"],
+        ["en","I didn't catch that","Please rephrase","We're still stuck"]
+      ]){
+        await pg.query("UPDATE krampus_radio_state SET question=$1 WHERE session_id=$2",[{key:questionKey,language},session]);
+        const live=question=>call(base+"/proposal",{...turn,question});
+        calls.length=0;
+        const replay=await live(repeat),again=await demo(repeat,language,first.context);
+        assert.equal(replay.replayId,last.id);assert.equal(again.context,first.context);
+        assert.equal(again.audio,first.audio);assert.equal(again.answerLanguage,"de");assert.deepEqual(calls,[]);
+        const simple=await demo(simplify,language,again.context);
+        const detail=await demo(stronger,language,simple.context);
+        for(const hint of [simple,await live(simplify)]){
+          assert.equal(hint.intent,"simplify");assert.equal(hint.answer,responses[language][0]);assert.equal(hint.insight.specificity,2);
+        }
+        for(const hint of [detail,await live(stronger)]){
+          assert.equal(hint.intent,"stronger");assert.equal(hint.answer,responses[language][1]);assert.equal(hint.insight.specificity,hint===detail?3:2);
+        }
+        assert.equal(calls.filter(n=>n==="radio_check").length,4);
+        assert.deepEqual(deliveries,[]);
+      }
+    }finally{
+      await pg.exec("ROLLBACK");
+      if(oldKey===undefined)delete process.env.KRAMPUS_OPENAI_API_KEY;else process.env.KRAMPUS_OPENAI_API_KEY=oldKey;
+    }
+  });
   await t.test("operator previews the composed Luna wording and can edit it before sending",async t=>{
     const oldKey=process.env.KRAMPUS_OPENAI_API_KEY;
     process.env.KRAMPUS_OPENAI_API_KEY="fixture";
@@ -273,13 +555,17 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       const name=JSON.parse(options.body).text.format.name;
       calls.push(name);
       const result=name==="radio_plan"?{stage:"tiles/pattern",answer:custom,source:"слова команды",done:"Нашли детали",problem:"Неясен порядок"}:{allowed:true};
-      return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify(result)}]}]});
+      return Response.json({usage:{input_tokens:100,output_tokens:10,input_tokens_details:{cached_tokens:20}},output:[{content:[{type:"output_text",text:JSON.stringify(result)}]}]});
     });
     try{
       await pg.exec("UPDATE krampus_radio_book SET writer='luna'");
       const input={...turn,topicOverride:"tiles",question:"На деревянных плитках разные знаки, что с ними делать?"};
       const hint=await call(base+"/proposal",input);
       assert.equal(hint.answer,custom);assert.equal(hint.debug.writing.status,"accepted");
+      assert.equal(hint.debug.metrics.calls,3);
+      assert.equal(hint.debug.metrics.input,300);
+      assert.equal(hint.debug.metrics.cached,60);
+      assert.equal(hint.debug.metrics.output,30);
       for(const answer of [custom,edit]){
         const {createHash}=await import("node:crypto");
         const key=createHash("sha256").update(JSON.stringify([answer,"ru","winter",voiceProfile.version,null])).digest("hex");
@@ -289,7 +575,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
         assert.equal((await pg.query("SELECT audio_key FROM krampus_radio_draft WHERE id=$1",[draft.id])).rows[0].audio_key,key);
         await call(base+"/"+draft.id+"/reject",{});
       }
-      assert.deepEqual(calls,["radio_plan","radio_check"]);assert.deepEqual(deliveries,[]);
+      assert.deepEqual(calls,["radio_understand","radio_plan","radio_check"]);assert.deepEqual(deliveries,[]);
     }finally{
       if(oldKey===undefined)delete process.env.KRAMPUS_OPENAI_API_KEY;else process.env.KRAMPUS_OPENAI_API_KEY=oldKey;
       await pg.exec("UPDATE krampus_radio_book SET writer='qwen'");

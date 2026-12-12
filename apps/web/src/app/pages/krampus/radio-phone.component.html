@@ -8,7 +8,10 @@
       <h2>{{de()?'Das hat Krampus gehört':'Что услышал Крампус'}} @if(reply.language){ · {{reply.language==='en'?'English':reply.language==='de'?'Deutsch':'Русский'}}}</h2>
       <p [attr.lang]="reply.language">{{reply.text || (de()?'Keine Sprache erkannt.':'Речь не распознана.')}}</p>
       <h2>{{de()?'Vorschlag von Krampus':'Что предлагает Крампус'}}</h2>
-      <p [attr.lang]="reply.language">{{reply.answer || demoFallback(reply.kind,reply.language)}}</p>
+      @if(reply.intent==='repeat'){<small>{{de()?'Wiederholung':'Повтор записи'}}</small>}
+      @if(reply.intent==='simplify'){<small>{{de()?'Einfacher und genauer':'Проще и конкретнее'}}</small>}
+      @if(reply.intent==='stronger'){<small>{{de()?'Genauerer Hinweis':'Более конкретная подсказка'}}</small>}
+      <p [attr.lang]="reply.answerLanguage||reply.language">{{reply.answer || demoFallback(reply.kind,reply.language)}}</p>
       @if(reply.audio){<audio #clip controls preload="metadata" [src]="reply.audio" [attr.aria-label]="de()?'Stimme von Krampus anhören':'Послушать голос Крампуса'"></audio>
         <div class="demo-options"><button [disabled]="speaking()||busy()" (click)="clip.currentTime=0;clip.play()">{{de()?'Noch einmal hören':'Прослушать ещё раз'}}</button></div>}
       @if(reply.insight;as i){

@@ -1,4 +1,4 @@
-import {Component,OnDestroy,signal} from "@angular/core";
+import {Component,OnDestroy,signal,ViewChild,ElementRef} from "@angular/core";
 import {io,Socket} from "socket.io-client";
 
 import {NgTemplateOutlet} from "@angular/common";
@@ -15,8 +15,10 @@ export class RadioPhoneComponent implements OnDestroy {
     return source==="история"?"Gesprächsverlauf":source==="начало игры"?"Spielstart":"Team";
   }
   resetDemo(){this.lastDemo=null;this.result.set(null);this.message.set("");}
-  result=signal<{insight?:{previousHint?:string;specificity:number;source:string;minutesAtStep:number;remaining:number};audio?:string|null;language?:string|null;text:string;kind:string;answer:string|null}|null>(null);
+  @ViewChild("clip") clip?:ElementRef<HTMLAudioElement>;
+  result=signal<{intent?:string;answerLanguage?:string;insight?:{previousHint?:string;specificity:number;source:string;minutesAtStep:number;remaining:number};audio?:string|null;language?:string|null;text:string;kind:string;answer:string|null}|null>(null);
   demoFallback(kind:string,language?:string|null){
+    if(kind==="no-history")return language==="en"?"There is no hint to repeat yet.":language==="de"?"Es gibt noch keinen Hinweis zum Wiederholen.":"Пока нечего повторять.";
     const repeat=kind==="unclear";
     switch(language??(this.de()?"de":"ru")){
       case "en": return repeat?"Please repeat your question.":"Ask the game operator for help. This demo does not contact anyone.";
@@ -138,7 +140,13 @@ export class RadioPhoneComponent implements OnDestroy {
         return;
       }
       this.lastDemo=reply.context??null;
+      const player=this.clip?.nativeElement;
+      const sameClip=reply.audio&&reply.audio===this.result()?.audio;
       this.result.set(reply);
+      if(reply.intent==="repeat"&&player&&sameClip){
+        player.currentTime=0;
+        void player.play().catch(()=>this.message.set(this.de()?"Zum Anhören auf Play tippen.":"Нажмите на воспроизведение."));
+      }
     }catch{this.message.set(this.de()?"Spracherkennung nicht erreichbar. Bitte erneut versuchen.":"Распознавание недоступно. Попробуйте ещё раз.");}
     finally{this.busy.set(false);}
   }

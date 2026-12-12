@@ -28,7 +28,8 @@ export async function lunaChoice(question,book,previous){
   }catch(error){book.lunaTrace.status="failed";console.warn("Krampus Luna unavailable:",error.name==="Error"&&/^\d{3}$/.test(error.message)?error.message:error.name);return null;}
 }
 
-export async function requestLuna(key,instructions,input,name,properties){
+export async function requestLuna(key,instructions,input,name,properties,metrics){
+  const start=performance.now();
   const response=await fetch("https://api.openai.com/v1/responses",{method:"POST",
     headers:{authorization:"Bearer "+key,"content-type":"application/json"},signal:AbortSignal.timeout(12000),
     body:JSON.stringify({model:"gpt-6-luna",store:false,instructions,input,reasoning:{effort:"low"},max_output_tokens:512,
@@ -36,6 +37,13 @@ export async function requestLuna(key,instructions,input,name,properties){
         properties,required:Object.keys(properties)}}}})});
   if(!response.ok)throw Error(String(response.status));
   const data=await response.json();
+  if(metrics&&data.usage){
+    metrics.calls++;
+    metrics.input+=data.usage.input_tokens??0;
+    metrics.cached+=data.usage.input_tokens_details?.cached_tokens??0;
+    metrics.output+=data.usage.output_tokens??0;
+    metrics.ms+=Math.round(performance.now()-start);
+  }
   if(data.status&&data.status!=="completed")throw Error("Incomplete response");
   const part=data.output?.flatMap(item=>item.content??[]).find(part=>part.type==="output_text");
   return JSON.parse(part.text);
