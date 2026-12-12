@@ -75,4 +75,5 @@ export async function launchGame(plan,headers,deviceUrl,request=fetch){
   const result=await response.json();
   if(result?.success===false)throw Error("REJECTED");
   if(result?.success!==true||result.response===false)throw Error("UNKNOWN");
+  return result;
 }

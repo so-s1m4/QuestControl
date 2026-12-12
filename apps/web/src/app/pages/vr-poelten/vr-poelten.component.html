@@ -1,4 +1,5 @@
-<main><section class="vr">
+<main [class.visit]="visit()"><section class="vr">
+  @if(!visit()){
   <div class="top">
     <h1>VR-станции</h1>
     <small>@if(board()){Обновлено в {{updated()}}}@else if(status()?.ready){ARVI на связи}</small>
@@ -90,23 +91,31 @@
       <button (click)="load(true)" [disabled]="loading()">Обновить</button>
     </div>
   }
-  <dialog #catalog class="editor">
-    <div class="row"><strong>Новая игра</strong><button (click)="catalog.close()">Закрыть</button></div>
+  }
+  <dialog #catalog class="editor" (cancel)="visitClosed.emit('')">
+    <div class="row"><strong>Новая игра</strong><button (click)="catalog.close();visitClosed.emit('')">Закрыть</button></div>
     <div class="fields">
+      @if(visit();as v){
+        <strong>Бронь · {{v.title}}</strong>
+        @if(v.suggestion){<span>По брони · {{v.suggestion}}</span>}
+        @if(!board()){<span>{{error()||"Загружаем игры…"}}</span>}
+      }
       <input type="search" aria-label="Поиск игры" placeholder="Название игры" [value]="search()" (input)="search.set($any($event.target).value)">
       @for(g of games();track g.id){
         @if(board()?.commands?.includes("create")){
           <button (click)="catalog.close();openAction(editor,'create',null,g.id)">{{g.name}}</button>
         }@else{<span>{{g.name}}</span>}
       }@empty{<span>Игры не найдены</span>}
-      @if(!board()?.commands?.includes("create")){
+      @if(visit()&&board()&&!board()?.commands?.includes("create")){<p>Запуск недоступен для этой учётной записи.</p>}
+      @if(!visit()&&!board()?.commands?.includes("create")){
         <button (click)="catalog.close();launch()" [disabled]="launching()">Запустить через ARVI ↗</button>
       }
     </div>
   </dialog>
-  <dialog #editor class="editor" (cancel)="sending() && $event.preventDefault()">
+  <dialog #editor class="editor" (close)="visitClosed.emit(message())" (cancel)="sending() && $event.preventDefault()">
     <div class="row"><strong>{{labels[action()]}}</strong><button (click)="editor.close()" [disabled]="sending()">Отмена</button></div>
     <div class="fields">
+      @if(visit();as v){<strong>Бронь · {{v.title}}</strong>}
       @if(target();as match){<strong>{{match.game}}</strong><span>{{match.members.join(" · ")}}</span>}
       @if(confirming()){
         @if(action()==="create"){

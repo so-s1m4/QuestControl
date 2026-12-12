@@ -1,3 +1,4 @@
+import {bookingRef} from "./vr-bookings.js";
 import {createQuery} from "./vr-launch.js";
 import http from "node:http";
 import { z } from "zod";
@@ -41,6 +42,7 @@ const sid=z.string().min(1).max(128);
 
 const station=z.string().regex(/^SP(0[6-9]|1[0-3])$/);
 const input=z.object({
+  booking:bookingRef.optional(),
   mode:z.enum(["paid","trial","included"]).optional(),
   revision:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   languages:z.record(station,lang).optional(),
@@ -62,7 +64,7 @@ export function parseCommand(body,enabled){
     if(!cmd.data.revision)throw Error("INVALID");
     return cmd.data;
   }
-  if(mode==="included")throw Error("INVALID");
+  if(cmd.data.booking||mode==="included")throw Error("INVALID");
   const codes=config.codes??{de:"de",en:"en",ru:"ru"};
   if([cmd.data.language,...Object.values(languages??{})].some(code=>code&&!Object.hasOwn(codes,code)))throw Error("INVALID");
   return cmd.data;

@@ -83,3 +83,5 @@ dialog img{width:100%;display:block}
 .station-strip .remote{pointer-events:auto;position:relative;z-index:2;cursor:pointer;color:inherit;font-size:12px;font-weight:650;line-height:1;border:1px solid var(--qc-line);padding:6px 9px;border-radius:7px;background:var(--qc-control)}
 .has-frame .station-strip .remote{background:#141414cc;border-color:#ffffff55;color:white}
 .station-strip .remote:hover{border-color:currentColor}
+
+main.visit,main.visit>section.vr{display:contents!important}

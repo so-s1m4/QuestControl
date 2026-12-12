@@ -1,3 +1,4 @@
+import {bookingRef,bookingHistory,bookedLaunch,verifyBooking,reconcileLaunch} from "./vr-bookings.js";
 import {nativeCreate,launchGame} from "./vr-launch.js";
 import {targetFor,desktopTicket,desktopHost,panelTicket,withDesktopAction} from "./vr-desktop.js";
 import {vrLogin,registerVrLogin} from "./vr-login.js";
@@ -840,13 +841,16 @@ app.get("/bookings", auth, permit("bookings:read"), async (req, res) => {
   if (!input.success) return res.status(400).json({ error: "INVALID_LOCATION" });
   const scoped = scopeByLocation(req, input.data.locationId, "r.location_id");
   const { rows } = await db.query(`
-    SELECT b.*,r.location_id,r.name room_name,s.id session_id,s.status session_status
+    SELECT b.*,r.location_id,r.kind room_kind,r.name room_name,s.id session_id,s.status session_status
     FROM bookings b
     JOIN rooms r ON r.id=b.room_id
     LEFT JOIN sessions s ON s.booking_id=b.id
     WHERE ${scoped.clause} AND b.external_source IS NULL
     ORDER BY b.starts_at DESC LIMIT 250
   `,scoped.values);
+  const vr=hasPermission(req.user,"local_sites:open")&&await vrPoeltenLocation(req);
+  if(vr)for(const b of rows)if(b.location_id===vr.id&&b.room_kind==="VR")
+    b.vrBooking={ref:{source:"local",id:b.id},canStart:hasPermission(req.user,"devices:command")};
   res.json(rows);
 });
 
@@ -2131,10 +2135,13 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
       checkinFailuresByBooking.set(row.entity_id,current);
     }
 
+    const vr=hasPermission(req.user,"local_sites:open")&&await vrPoeltenLocation(req);
     res.json({
       data: bookings.map(booking => {
         const classification = booking.productName ? classifyTimeToGrowProduct(booking.productName) : null;
         return {
+          vrBooking:vr&&vr.external_id===clubId&&classification?.zoneName==="VR"&&booking.externalId&&booking.start.date?
+            {ref:{source:"ttg",id:booking.externalId,clubId,date:booking.start.date},canStart:hasPermission(req.user,"devices:command")}:undefined,
           zoneName: classification?.zoneName || "—",
           suggestedGameName: classification?.gameName || null,
           requiresGameSelection: classification?.requiresGameSelection || false,
@@ -3991,7 +3998,7 @@ async function vrPoeltenLocation(req) {
 }
 async function vrPoeltenLocationRecord() {
   return (await db.query(`
-    SELECT DISTINCT l.id,l.name
+    SELECT DISTINCT l.id,l.name,l.external_id
     FROM locations l
     JOIN rooms r ON r.location_id=l.id
     WHERE r.kind='VR'
@@ -4091,16 +4098,30 @@ app.post("/vr/sankt-poelten/desktop",auth,permit("local_sites:open"),permit("dev
       panel:await panelTicket(redis,host,station,req.user.sub,location.id)});
   }catch{return res.status(503).json({error:"OFFLINE"});}
 });
+app.get("/vr/sankt-poelten/booking-history",auth,permit("local_sites:open"),permit("bookings:read"),async(req,res)=>{
+  const location=await vrPoeltenLocation(req);
+  const ref=bookingRef.safeParse(req.query);
+  if(!location||!ref.success||(ref.data.source==="ttg"&&location.external_id!==ref.data.clubId))
+    return res.sendStatus(403);
+  res.set("cache-control","private, no-store").json(await bookingHistory(db,location.id,ref.data));
+});
 app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("devices:command"),vrBoardAccess,async(req,res)=>{
   const {location,headers,sessionId}=req.vrBoard;
   try{
     const cmd=parseCommand(req.body,vrProfiles);
+    if(cmd.booking){
+      if(!hasPermission(req.user,"bookings:read"))return res.sendStatus(403);
+      if(!await verifyBooking(db,location,cmd.booking,fetchTimeToGrowBookings,classifyTimeToGrowProduct))
+        return res.status(409).json({error:"BOOKING_CHANGED"});
+    }
     if(!await redis.set("vr-once:"+cmd.nonce,"1","EX",3600,"NX"))return res.status(409).json({error:"DUPLICATE"});
     if(!await redis.set("vr-lock:"+location.id,cmd.nonce,"EX",15,"NX"))return res.status(409).json({error:"BUSY"});
     const current=await vrBoard(headers,false,null,true);
     const plan=planCommand(cmd,current,vrProfiles);
     await audit(req,"vr."+cmd.action+".request","location",location.id,null,cmd);
-    if(plan.native)await launchGame(plan,headers,vrPoelten.deviceUrl);
+    if(cmd.booking)await bookedLaunch(db,cmd,location.id,req.user.sub,current.catalog.find(g=>g.id===cmd.game).name,
+      ()=>launchGame(plan,headers,vrPoelten.deviceUrl));
+    else if(plan.native)await launchGame(plan,headers,vrPoelten.deviceUrl);
     else await dispatchVr(plan,headers,vrSocksAgent);
     res.status(202).json({accepted:true});
   }catch(error){
@@ -4217,6 +4238,7 @@ async function trackVrSession(req,path,responseValue,responseOk) {
         [req.vrSession.locationId,externalId,gameName,stationNames,req.vrSession.userId||null,{source:"sessions-monitor",gameId,durationSeconds}]);
     }
     await cacheVrGames(redis,req.vrSession.locationId,active);
+    if(active.length)await reconcileLaunch(db,req.vrSession.locationId);
     await db.query(`UPDATE vr_session_logs SET status='FINISHED',ended_at=now(),
       duration_seconds=GREATEST(0,extract(epoch FROM now()-started_at)::int),raw_end=$3
       WHERE location_id=$1 AND status='ACTIVE' AND started_at < now()-interval '15 seconds'

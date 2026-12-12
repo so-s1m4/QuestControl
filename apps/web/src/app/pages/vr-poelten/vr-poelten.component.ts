@@ -1,5 +1,5 @@
 import {VrDesktopComponent} from "./vr-desktop.component";
-import { Component, OnDestroy, computed, inject, signal, HostListener } from "@angular/core";
+import { ElementRef, input, output, ViewChild, Component, OnDestroy, computed, inject, signal, HostListener } from "@angular/core";
 import { HttpClient } from "@angular/common/http";
 import { ActivatedRoute, Router, RouterLink } from "@angular/router";
 import { Subscription, finalize, timeout } from "rxjs";
@@ -19,6 +19,12 @@ const problems=(s:Station)=>s.online===false || !!s.error || (s.battery!==null &
   templateUrl:"./vr-poelten.component.html",styleUrl:"./vr-poelten.component.css"
 })
 export class VrPoeltenComponent implements OnDestroy {
+  visit=input<{ref:Record<string,string>;title:string;suggestion:string}|null>(null);
+  visitClosed=output<string>();
+  @ViewChild("catalog") catalog!:ElementRef<HTMLDialogElement>;
+  ngAfterViewInit(){
+    if(this.visit())this.catalog.nativeElement.showModal();
+  }
   private router=inject(Router);
   private route=inject(ActivatedRoute);
   selected=signal("");
@@ -60,7 +66,12 @@ export class VrPoeltenComponent implements OnDestroy {
   startable=computed(()=>this.board()?.catalog.filter(g=>!this.board()?.options?.native||g.launch)??[]);
   launchInfo=computed(()=>this.action()==="create"&&this.board()?.options?.native?
     this.startable().find(g=>g.id===this.game())?.launch:null);
-  games=computed(()=>this.startable().filter(g=>g.name.toLowerCase().includes(this.search().trim().toLowerCase()))??[]);
+  games=computed(()=>{
+    const clean=(v:string)=>v.trim().toLowerCase().replace(/^er: */,"");
+    const suggested=clean(this.visit()?.suggestion||"");
+    return this.startable().filter(g=>g.name.toLowerCase().includes(this.search().trim().toLowerCase()))
+      .sort((a,b)=>Number(clean(b.name)===suggested)-Number(clean(a.name)===suggested));
+  });
   readonly filters=[
     {name:"Все",test:(s:Station)=>true},
     {name:"В игре",test:(s:Station)=>!!s.session},
@@ -148,16 +159,16 @@ export class VrPoeltenComponent implements OnDestroy {
     if(!this.valid())return;
     if(!this.confirming()){this.confirming.set(true);return;}
     const action=this.action(),target=this.target();
-    const cmd={nonce:crypto.randomUUID(),confirmed:true,action,game:this.game(),session:target?.id,
+    const cmd={booking:this.visit()?.ref,nonce:crypto.randomUUID(),confirmed:true,action,game:this.game(),session:target?.id,
       revision:this.revision||undefined,mode:this.mode()??undefined,languages:this.individual()?this.assignments():undefined,
       members:target?.members,stations:this.chosen(),language:action==="create"?this.language():undefined,
       minutes:action==="create"||action==="changepaidtime"?this.minutes():undefined};
     this.sending.set(true);
-    this.requests.add(this.http.post(base+"/command",cmd).pipe(timeout(15000),finalize(()=>{this.sending.set(false);dialog.close();this.load();}))
+    this.requests.add(this.http.post(base+"/command",cmd).pipe(timeout(25000),finalize(()=>{this.sending.set(false);dialog.close();if(!this.visit())this.load();}))
       .subscribe({next:()=>this.message.set("Запрос передан. Проверьте состояние игры после обновления."),
-        error:e=>this.message.set(e.status===422?"ARVI отклонил запуск. Проверьте доступность игры и лицензию.":e.status===409?"Команда остановлена. Обновите данные и проверьте сессию.":e.status===400||e.status===403?"Команда недоступна.":"Результат неизвестен. Проверьте ARVI перед повтором.")}));
+        error:e=>this.message.set(e.error?.error==="BOOKING_CHANGED"?"Бронь изменилась. Обновите список броней.":e.status===422?"ARVI отклонил запуск. Проверьте доступность игры и лицензию.":e.status===409?"Команда остановлена. Обновите данные и проверьте сессию.":e.status===400||e.status===403?"Команда недоступна.":"Результат неизвестен. Проверьте ARVI перед повтором.")}));
   }
-  constructor(){
+  ngOnInit(){
     this.requests.add(this.route.queryParamMap.subscribe(params=>this.selected.set(params.get("session")||"")));
     this.load(true);
   }
@@ -166,7 +177,7 @@ export class VrPoeltenComponent implements OnDestroy {
   visibility(){if(!document.hidden)this.load(true);else this.board.set(null);}
   load(force=false){
     if(document.hidden)return;
-    if(!this.checking && (force || Date.now()-this.lastCheck>=30000)){
+    if(!this.visit() && !this.checking && (force || Date.now()-this.lastCheck>=30000)){
       this.checking=true;
       this.lastCheck=Date.now();
       this.requests.add(this.http.get<VrStatus>(base+"/status").pipe(timeout(6000),finalize(()=>this.checking=false))
@@ -174,7 +185,7 @@ export class VrPoeltenComponent implements OnDestroy {
     }
     if(this.loading())return;
     this.loading.set(true);
-    const frames=this.previews();
+    const frames=!this.visit() && this.previews();
     this.requests.add(this.http.get<Board>(base+"/board",{params:{previews:frames?"1":"0"}})
       .pipe(timeout(13000),finalize(()=>this.loading.set(false))).subscribe({
         next:value=>{

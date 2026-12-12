@@ -1,3 +1,4 @@
+import {BookingVrComponent,VrBooking} from "../vr-poelten/booking-vr.component";
 import { EditorDrawerComponent } from "../../shared/editor-drawer.component";
 import { Component, computed, DestroyRef, effect, ElementRef, inject, signal, untracked, viewChild } from "@angular/core";
 import { DatePipe, DecimalPipe, NgTemplateOutlet } from "@angular/common";
@@ -10,6 +11,7 @@ import { io } from "socket.io-client";
 import { LocationScopeService } from "../../core/location-scope.service";
 
 type Booking = {
+  vrBooking?: VrBooking;
   id: string;
   location_id: string;
   room_id: string;
@@ -52,6 +54,7 @@ type Game = {
   location_external_id: string | null;
 };
 type ExternalBookingPayload = {
+  vrBooking?: VrBooking;
   id: string;
   rowKey?: string;
   incomplete?: boolean;
@@ -104,7 +107,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
 @Component({
   selector: "app-bookings",
   standalone: true,
-  imports: [FormsModule, RouterLink, DatePipe, DecimalPipe, NgTemplateOutlet, EditorDrawerComponent],
+  imports: [BookingVrComponent, FormsModule, RouterLink, DatePipe, DecimalPipe, NgTemplateOutlet, EditorDrawerComponent],
   template: ` <main [class.calendar-mode]="showCalendar()">
     <aside>
       <h1>Q <span>QUESTCONTROL</span></h1>
@@ -355,6 +358,9 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
               </div>
               <span class="pill">{{ b.payment_status }}</span>
               <button class="confirmation" [class.confirmed]="b.confirmed" [disabled]="confirmingId() === b.id" (click)="toggleConfirmation(b)">{{ b.confirmed ? "Подтверждено" : "Не подтверждено" }}</button>
+              @if (b.vrBooking;as vr) {
+                <app-booking-vr [context]="vr" [title]="b.customer_name+' · '+b.players+' чел.'" [compact]="true"/>
+              }
               @if (b.session_id) {
                 <div class="session-actions">
                   <span class="pill live">{{ b.session_status }}</span>
@@ -516,6 +522,10 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
             </div>
           </section>
 
+          @if (booking.vrBooking;as vr) {
+            <app-booking-vr [context]="vr" [title]="booking.customerName+' · '+booking.startsAt+' · '+(booking.players??'—')+' чел.'"
+              [suggestion]="booking.selectedGameName||booking.suggestedGameName||''"/>
+          }
           @if (!isGenericBooking(booking) && booking.sessionId) {
             <section class="visit-session" aria-label="Игровая сессия">
               <header><h3>Сессия</h3><span class="pill">{{ sessionStatusLabel(booking.sessionStatus) }}</span></header>
