@@ -92,6 +92,14 @@ test("ARVI background monitor records elapsed time and publishes games without a
     assert.equal(logs[0].status,"ACTIVE");
     assert.equal(logs[0].started_by,null);
     assert.ok(Math.abs(logs[0].elapsed-122)<5);
+    await db.exec(`INSERT INTO users VALUES ('${id}');
+      INSERT INTO vr_booking_launches(nonce,location_id,booking_key,game_id,game_name,stations,mode,minutes,started_by,state,requested_at)
+      VALUES(gen_random_uuid(),'${id}','visit','958','Sanctum',ARRAY['SP07'],'paid',60,'${id}','ACCEPTED',now()-interval '56 minutes 19 seconds');
+      UPDATE vr_session_logs SET started_at=now()-interval '56 minutes 18 seconds',raw_start='{"gameId":"958"}'`);
+    await track({vrSession:{locationId:id,userId:null}},"webadmin/v1/sessions",
+      [{id:"1",game_sid:958,game_name:"Sanctum",duration:3378,members:[{name:"SP07"}]}],true);
+    assert.equal(feed.active[0].remaining,222);
+    assert.equal(feed.active[0].total,3600);
     await refresh(1);
     assert.deepEqual(feed.active,[]);
     assert.equal((await db.query("SELECT status FROM vr_session_logs")).rows[0].status,"FINISHED");

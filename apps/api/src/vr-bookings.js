@@ -22,6 +22,7 @@ export async function verifyBooking(db,location,ref,fetchBookings,classify){
 export function sessionIdOf(result){
   const value=result?.response;
   const id=value && typeof value==="object"?value.id??value.sid:value;
+  if(typeof id==="string"&&/^\{[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}$/i.test(id))return id;
   return (typeof id==="string"||Number.isSafeInteger(id)) && /^[\w.-]{1,128}$/.test(String(id))?String(id):null;
 }
 export async function bookedLaunch(db,cmd,location,user,gameName,send){
@@ -51,7 +52,7 @@ export async function reconcileLaunch(db,location){
       AND l.raw_start->>'gameId'=b.game_id AND l.stations @> b.stations AND b.stations @> l.stations
       AND l.started_at BETWEEN b.requested_at-interval '2 seconds' AND b.requested_at+interval '45 seconds'
     WHERE b.location_id=$1 AND b.external_session_id IS NULL AND b.state='ACCEPTED'
-      AND b.requested_at>now()-interval '3 minutes' AND l.external_session_id IS NOT NULL
+      AND b.requested_at>now()-interval '24 hours' AND l.external_session_id IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM vr_booking_launches x WHERE x.location_id=$1 AND x.external_session_id=l.external_session_id)
   ) UPDATE vr_booking_launches b SET external_session_id=c.external_session_id FROM candidates c
     WHERE b.nonce=c.nonce AND b.external_session_id IS NULL AND c.matches=1 AND c.requests=1`,[location]);

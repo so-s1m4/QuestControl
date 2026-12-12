@@ -38,5 +38,7 @@ test("booking launches only write launch history and never resend on timeout or 
   await assert.rejects(bookedLaunch({query:async()=>({rowCount:0})},cmd,"loc","user","Game",()=>sent=true),/CHANGED/);
   assert.equal(sent,false);
   assert.equal(sessionIdOf({response:{id:"abc"}}),"abc");
+  const arviId="{"+randomUUID().toUpperCase()+"}";
+  assert.equal(sessionIdOf({response:{id:arviId}}),arviId);
   assert.equal(sessionIdOf({response:true}),null);
 });
