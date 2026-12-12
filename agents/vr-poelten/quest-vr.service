@@ -1,0 +1,27 @@
+[Unit]
+Description=QuestControl St. Poelten VR link
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=quest-vr
+Group=quest-vr
+ExecStart=/usr/bin/python3 -I -B /opt/quest-vr/bridge.py
+Restart=always
+RestartSec=15
+Nice=10
+CPUQuota=40%
+MemoryMax=96M
+TasksMax=12
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -177,9 +177,10 @@
 <ng-template #roomActions let-room let-vr="vr" let-krampus="krampus">
   <div class="room-panel-actions">
     @if (vr) {
+      <a class="room-button" routerLink="/vr-sankt-poelten">VR-станции</a>
       <button type="button" class="room-button" [disabled]="launching() || !vrStatus()?.ready" (click)="launchVr()">
         <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'external'}" />
-        {{launching() ? 'Открываем…' : 'VR-панель'}}
+        {{launching() ? 'Открываем…' : 'ARVI'}}
       </button>
       <a class="room-button" routerLink="/vr-sankt-poelten/logs">
         <ng-container *ngTemplateOutlet="glyph; context: {$implicit: 'log'}" />Журнал

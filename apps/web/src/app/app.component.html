@@ -20,6 +20,7 @@
     }
 
     <nav class="shell-rail" aria-label="Основная навигация">
+      @if (canUseWorkTime()) { <app-active-sessions /> }
       <div class="rail-block">
         <a class="rail-control" routerLink="/" routerLinkActive="current" [routerLinkActiveOptions]="exactRoute"
           ariaCurrentWhenActive="page" aria-label="Домой" title="Домой">

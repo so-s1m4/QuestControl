@@ -1,39 +1,191 @@
-import { Component, OnDestroy, inject, signal } from "@angular/core";
+import { Component, OnDestroy, computed, inject, signal, HostListener } from "@angular/core";
 import { HttpClient } from "@angular/common/http";
-import { RouterLink } from "@angular/router";
+import { ActivatedRoute, Router, RouterLink } from "@angular/router";
+import { Subscription, finalize, timeout } from "rxjs";
 
-type EndpointStatus={online:boolean;latencyMs:number|null;status:number|null};
-type VrStatus={location:{id:string;name:string};panel:EndpointStatus;device:EndpointStatus;ready:boolean};
-
+type VrStatus={location:{id:string;name:string};device:{online:boolean;latencyMs:number|null};ready:boolean};
+type Station={name:string;online:boolean|null;error:string|null;battery:number|null;session:string|null;frame?:string|null};
+type Match={id:string;gameId:string;manageable:boolean;game:string;members:string[];duration:number|null;remaining:number|null};
+type Action="create"|"join"|"changepaidtime"|"terminate";
+type Board={options?:{mode:boolean;languages:Action[];codes?:Partial<Record<Action,string[]>>};stations:Station[];catalog:{id:string;name:string}[];active:Match[];commands:Action[]};
+const base="/api/vr/sankt-poelten";
+const problems=(s:Station)=>s.online===false || !!s.error || (s.battery!==null && s.battery<=20);
 @Component({
-  selector:"app-vr-poelten",
-  standalone:true,
-  imports:[RouterLink],
-  template:`
-  <main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="sessions-nav" routerLink="/sessions">Сессии</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
-  <section>
-    <header><div><h2>VR Санкт-Пёльтен</h2><p>Запуск и управление VR через защищённое соединение Quest Control</p></div><button class="secondary" (click)="load()" [disabled]="loading()">{{loading()?"Проверяем…":"↻ Проверить"}}</button></header>
-    @if(error()){<p class="error">{{error()}}</p>}
-    <div class="status-grid">
-      <article><div class="icon">PC</div><div><span>Windows VRP</span><b>{{status()?.panel?.online?"Подключён":"Не подключён"}}</b><small>{{latency(status()?.panel)}}</small></div><i [class.online]="status()?.panel?.online"></i></article>
-      <article><div class="icon">VR</div><div><span>ARVI Server</span><b>{{status()?.device?.online?"Доступен":"Недоступен"}}</b><small>{{latency(status()?.device)}}</small></div><i [class.online]="status()?.device?.online"></i></article>
-    </div>
-    <article class="launch-card" [class.ready]="status()?.ready">
-      <div><span class="eyebrow">{{status()?.location?.name||"Sankt Pölten"}}</span><h3>Панель запуска VR</h3><p>Откроется в отдельной вкладке. Доступ выдаётся только на текущую авторизованную сессию Quest Control.</p></div>
-      <button class="launch" (click)="launch()" [disabled]="!status()?.ready||launching()">{{launching()?"Открываем…":"Запустить VR-панель →"}}</button>
-    </article>
-    @if(status()&&!status()?.ready){<div class="notice"><b>Панель пока не готова</b><span>@if(!status()?.panel?.online){Windows-туннель не подключён. }@if(!status()?.device?.online){Нужен закрытый туннель к ARVI Server на порту 6101.}</span></div>}
-  </section></main>`,
-  styles:[`
-    .secondary{background:#eef1f6;color:#344054;box-shadow:none}.status-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:28px 0}.status-grid article{position:relative;display:flex;align-items:center;gap:15px;padding:20px;background:#fff;border:1px solid var(--line);border-radius:15px;box-shadow:0 8px 24px #19213a08}.icon{display:grid;place-items:center;width:48px;height:48px;border-radius:13px;background:#eef0ff;color:#434bc4;font-weight:800}.status-grid span,.status-grid small{display:block;color:var(--muted)}.status-grid b{display:block;margin:4px 0;font-size:17px}.status-grid i{position:absolute;right:20px;width:12px;height:12px;border-radius:50%;background:#d92d45;box-shadow:0 0 0 5px #d92d4512}.status-grid i.online{background:#12a05c;box-shadow:0 0 0 5px #12a05c18}.launch-card{display:flex;align-items:center;justify-content:space-between;gap:30px;padding:30px;background:linear-gradient(135deg,#1b2438,#273450);color:#fff;border-radius:18px;box-shadow:0 18px 42px #17203324}.launch-card.ready{background:linear-gradient(135deg,#25266d,#4d4fc4)}.launch-card h3{margin:6px 0 8px;font-size:25px}.launch-card p{max-width:680px;margin:0;color:#cbd3e4;line-height:1.6}.eyebrow{color:#aeb8ff;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:1.2px}.launch{white-space:nowrap;background:#fff;color:#3437a6;box-shadow:none;padding:14px 20px}.notice{display:grid;gap:7px;margin-top:16px;padding:18px;border:1px solid #f0d29d;border-radius:13px;background:#fff9eb}.notice span{color:#785b22}@media(max-width:800px){.status-grid{grid-template-columns:1fr}.launch-card{align-items:flex-start;flex-direction:column}.launch{width:100%}}
-  `]
+  selector:"app-vr-poelten", standalone:true, imports:[RouterLink],
+  templateUrl:"./vr-poelten.component.html",styleUrl:"./vr-poelten.component.css"
 })
-export class VrPoeltenComponent implements OnDestroy{
-  private http=inject(HttpClient);private timer?:ReturnType<typeof setInterval>;
-  status=signal<VrStatus|null>(null);loading=signal(false);launching=signal(false);error=signal("");
-  constructor(){this.load();this.timer=setInterval(()=>this.load(false),15_000);}
-  ngOnDestroy(){if(this.timer)clearInterval(this.timer);}
-  load(showSpinner=true){if(showSpinner)this.loading.set(true);this.http.get<VrStatus>("/api/vr/sankt-poelten/status").subscribe({next:value=>{this.status.set(value);this.loading.set(false);this.error.set("");},error:({status})=>{this.loading.set(false);this.error.set(status===403?"У вас нет доступа к локации Санкт-Пёльтен.":"Не удалось проверить VR-подключение.");}});}
-  launch(){const panel=window.open("about:blank","_blank");this.launching.set(true);this.error.set("");this.http.post<{url:string}>("/api/vr/sankt-poelten/launch",{}).subscribe({next:result=>{this.launching.set(false);if(panel)panel.location.href=result.url;else window.location.href=result.url;},error:()=>{panel?.close();this.launching.set(false);this.error.set("Не удалось открыть VR-панель.");}});}
-  latency(value:EndpointStatus|undefined){return value?.online&&value.latencyMs!==null?`Ответ ${value.latencyMs} мс`:"Нет ответа";}
+export class VrPoeltenComponent implements OnDestroy {
+  private router=inject(Router);
+  private route=inject(ActivatedRoute);
+  selected=signal("");
+  closeSession(){
+    void this.router.navigate([], {relativeTo:this.route,queryParams:{session:null},queryParamsHandling:"merge",replaceUrl:true});
+  }
+  urgent(s:Station){
+    const game=this.board()?.active.find(g=>g.members.includes(s.name));
+    return (game?.remaining??Infinity)<=900;
+  }
+  stationStatus(s:Station){
+    return s.online===false?"Нет связи":s.error||(s.session|| (s.online===true?"Свободна":"Статус неизвестен"));
+  }
+  @HostListener("document:click",["$event"])
+  @HostListener("document:keydown.escape",["$event"])
+  closeMenu(event:Event){
+    if(event.type==="keydown" || !(event.target instanceof Element && event.target.closest(".vr-more")))this.menu.set(false);
+  }
+  menu=signal(false);
+  readonly problems=problems;
+  private http=inject(HttpClient);
+  private requests=new Subscription();
+  private timer=setInterval(()=>this.load(),6000);
+  private lastCheck=0;
+  private checking=false;
+  status=signal<VrStatus|null>(null);
+  board=signal<Board|null>(null);
+  loading=signal(false);
+  launching=signal(false);
+  error=signal("");
+  launchError=signal("");
+  updated=signal("");
+  previews=signal(sessionStorage.getItem("vr.previews")!=="off");
+  filter=signal("Все");
+  search=signal("");
+  zoom=signal("");
+  stations=computed(()=>this.board()?.stations??[]);
+  focused=computed(()=>this.stations().find(s=>s.name===this.zoom()));
+  games=computed(()=>this.board()?.catalog.filter(g=>g.name.toLowerCase().includes(this.search().trim().toLowerCase()))??[]);
+  readonly filters=[
+    {name:"Все",test:(s:Station)=>true},
+    {name:"В игре",test:(s:Station)=>!!s.session},
+    {name:"Свободны",test:(s:Station)=>!s.session && !s.error && s.online===true},
+    {name:"Внимание",test:problems}
+  ];
+  visible=computed(()=>this.stations().filter(this.filters.find(f=>f.name===this.filter())!.test));
+  count=(test:(s:Station)=>boolean)=>this.stations().filter(test).length;
+  readonly labels={create:"Новая игра",join:"Добавить игроков",changepaidtime:"Изменить время",terminate:"Завершить игру"};
+  action=signal<Action>("create");
+  target=signal<Match|null>(null);
+  game=signal("");
+  private readonly names:Record<string,string>={
+    de:"Deutsch",en:"English",ru:"Русский",es:"Español",fr:"Français",it:"Italiano",
+    "zh-Hans":"简体中文",ja:"日本語","zh-Hant":"繁體中文",ar:"العربية",hi:"हिन्दी",id:"Bahasa Indonesia",
+    pt:"Português",tr:"Türkçe",cs:"Čeština",bg:"Български",uk:"Українська",pl:"Polski",
+    lv:"Latviešu",sk:"Slovenčina",nl:"Nederlands",hu:"Magyar",he:"עברית"
+  };
+  languages=computed(()=>(this.board()?.options?.codes?.[this.action()]??["de","en","ru"])
+    .map(code=>({code,name:this.names[code]??code})));
+  language=signal("de");
+  mode=signal<"paid"|"trial"|null>(null);
+  individual=signal(false);
+  overrides=signal<Record<string,string>>({});
+  stationLanguage(name:string){return this.overrides()[name]??this.language();}
+  setLanguage(name:string,value:string){
+    this.overrides.update(current=>({...current,[name]:value}));
+  }
+  setDefault(value:string){
+    this.language.set(value);
+    this.overrides.set({});
+  }
+  assignments=computed(()=>Object.fromEntries(this.chosen().map(n=>[n,this.stationLanguage(n)])));
+
+  minutes=signal(60);
+  chosen=signal<string[]>([]);
+  confirming=signal(false);
+  sending=signal(false);
+  message=signal("");
+  gameTitle=computed(()=>this.target()?.game||this.board()?.catalog.find(g=>g.id===this.game())?.name);
+  available=computed(()=>this.stations().filter(this.filters[2].test));
+  valid=computed(()=>{
+    const a=this.action(), b=this.board(), t=this.target();
+    if(!b?.commands.includes(a)||!this.gameTitle()||this.sending())return false;
+    if(a==="create" && !!b.options?.mode!==!!this.mode())return false;
+    if(this.individual()!==!!b.options?.languages.includes(a))return false;
+    if((a==="create"||this.individual()) && [this.language(),...Object.values(this.assignments())].some(code=>!this.languages().some(l=>l.code===code)))return false;
+    if(a!=="create" && (!t || !b.active.some(m=>m.id===t.id && m.gameId===t.gameId && m.manageable && m.members.join()===t.members.join())))return false;
+    if((a==="create"||a==="join") && (!this.chosen().length || !this.chosen().every(n=>this.available().some(s=>s.name===n))))return false;
+    return a==="terminate"||a==="join"||(Number.isInteger(this.minutes()) && this.minutes()>0 && this.minutes()<=180);
+  });
+  openAction(dialog:HTMLDialogElement,a:Action,item:Match|null=null,game=""){
+    this.target.set(item);this.action.set(a);this.game.set(item?.gameId||game);
+    this.mode.set(a==="create" && this.board()?.options?.mode?"paid":null);
+    this.individual.set(!!this.board()?.options?.languages.includes(a));
+    this.setDefault(this.languages().find(l=>l.code==="de")?.code??this.languages()[0]?.code??"");
+    this.chosen.set([]);this.minutes.set(60);this.confirming.set(false);this.message.set("");
+    dialog.showModal();
+  }
+  choose(n:string){
+    if(this.chosen().includes(n)){
+      this.overrides.update(current=>{const next={...current};delete next[n];return next;});
+    }
+    this.chosen.update(list=>list.includes(n)?list.filter(x=>x!==n):[...list,n]);
+  }
+  submit(dialog:HTMLDialogElement){
+    if(!this.valid())return;
+    if(!this.confirming()){this.confirming.set(true);return;}
+    const action=this.action(),target=this.target();
+    const cmd={nonce:crypto.randomUUID(),confirmed:true,action,game:this.game(),session:target?.id,
+      mode:this.mode()??undefined,languages:this.individual()?this.assignments():undefined,
+      members:target?.members,stations:this.chosen(),language:action==="create"?this.language():undefined,
+      minutes:action==="create"||action==="changepaidtime"?this.minutes():undefined};
+    this.sending.set(true);
+    this.requests.add(this.http.post(base+"/command",cmd).pipe(timeout(15000),finalize(()=>{this.sending.set(false);dialog.close();this.load();}))
+      .subscribe({next:()=>this.message.set("Запрос передан. Проверьте состояние игры после обновления."),
+        error:e=>this.message.set(e.status===409?"Команда остановлена. Обновите данные и проверьте сессию.":e.status===400||e.status===403?"Команда недоступна.":"Результат неизвестен. Проверьте ARVI перед повтором.")}));
+  }
+  constructor(){
+    this.requests.add(this.route.queryParamMap.subscribe(params=>this.selected.set(params.get("session")||"")));
+    this.load(true);
+  }
+  ngOnDestroy(){clearInterval(this.timer);this.requests.unsubscribe();}
+  @HostListener("document:visibilitychange")
+  visibility(){if(!document.hidden)this.load(true);else this.board.set(null);}
+  load(force=false){
+    if(document.hidden)return;
+    if(!this.checking && (force || Date.now()-this.lastCheck>=30000)){
+      this.checking=true;
+      this.lastCheck=Date.now();
+      this.requests.add(this.http.get<VrStatus>(base+"/status").pipe(timeout(6000),finalize(()=>this.checking=false))
+        .subscribe({next:v=>this.status.set(v),error:()=>this.status.set(null)}));
+    }
+    if(this.loading())return;
+    this.loading.set(true);
+    const frames=this.previews();
+    this.requests.add(this.http.get<Board>(base+"/board",{params:{previews:frames?"1":"0"}})
+      .pipe(timeout(13000),finalize(()=>this.loading.set(false))).subscribe({
+        next:value=>{
+          if(document.hidden)return;
+          if(!this.previews())value.stations.forEach(s=>delete s.frame);
+          this.board.set(value);
+          this.updated.set(new Date().toLocaleTimeString("ru-RU"));
+          this.error.set("");
+        },error:e=>{
+          this.board.set(null);
+          this.error.set(e.status===403?"Нет доступа к этой локации.":e.error?.error==="LOGIN"?
+            "Откройте ARVI и войдите в панель. Станции появятся здесь автоматически.":e.error?.error==="FORMAT"?
+            "Формат данных ARVI изменился. Проверьте станции в штатной панели.":"Нет свежих данных. Повторяем подключение…");
+        }
+      }));
+  }
+  toggle(){
+    this.previews.update(v=>!v);
+    sessionStorage.setItem("vr.previews",this.previews()?"on":"off");
+    if(!this.previews()){
+      this.zoom.set("");
+      this.board.update(b=>b && {...b,stations:b.stations.map(({frame,...s})=>s)});
+    }
+    this.load();
+  }
+  clock(seconds:number|null){
+    if(seconds===null)return "—";
+    return Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");
+  }
+  launch(){
+    if(this.launching())return;
+    const panel=window.open("about:blank","_blank");
+    if(panel)panel.opener=null;
+    this.launching.set(true);this.launchError.set("");
+    this.requests.add(this.http.post<{url:string}>(base+"/launch",{}).pipe(timeout(10000),finalize(()=>this.launching.set(false)))
+      .subscribe({next:r=>{if(panel)panel.location.href=r.url;else window.location.href=r.url;},
+        error:()=>{panel?.close();this.launchError.set("Не удалось открыть ARVI.");}}));
+  }
 }

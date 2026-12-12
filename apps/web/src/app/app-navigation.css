@@ -304,7 +304,9 @@
     --management-content-bottom: calc(var(--dock-bottom-offset) + var(--dock-control-height) + 2 * var(--dock-inner-edge) + 8px);
   }
 
-  .shell-rail, .shell-popover:popover-open { display: none; }
+  .shell-rail { display: contents; }
+  .shell-rail > .rail-block, .shell-popover:popover-open { display: none; }
+  :host:has(app-active-sessions .compact) .shell-location { padding-right: 76px; }
 
   .shell-location {
     flex: none;

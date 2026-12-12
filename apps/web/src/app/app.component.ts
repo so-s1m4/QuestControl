@@ -1,3 +1,4 @@
+import { ActiveSessionsComponent } from "./active-sessions.component";
 import { Component, ElementRef, HostListener, computed, inject, signal, viewChild } from "@angular/core";
 import { NgTemplateOutlet } from "@angular/common";
 import { HttpClient } from "@angular/common/http";
@@ -14,7 +15,7 @@ type InstallPromptEvent = Event & {
 @Component({
   selector: "app-root",
   standalone: true,
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, FormsModule, NgTemplateOutlet],
+  imports: [ActiveSessionsComponent, RouterOutlet, RouterLink, RouterLinkActive, FormsModule, NgTemplateOutlet],
   host: { "[class.standalone-app]": "isStandalone()" },
   templateUrl: "./app.component.html",
   styleUrl: "./app-navigation.css",

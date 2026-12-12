@@ -165,3 +165,22 @@ app-inventory-count-phone, app-inventory-registration-phone {
   }
 
 }
+
+/* The compact VR controls use the same palette without a button surface. */
+@layer quest-palette {
+  body.management-shell app-vr-poelten .vr :is(.summary,.screen,.tools button) {
+    background-color:transparent !important;
+    border:0 !important;
+    box-shadow:none !important;
+    color:inherit !important;
+    transform:none;
+  }
+  body.management-shell app-vr-poelten .vr .tools button[aria-pressed=true] {
+    background-color:var(--qc-control) !important;
+    color:var(--qc-ink) !important;
+  }
+  body.management-shell app-vr-poelten .vr :is(.summary,.tools button):hover {
+    color:var(--qc-ink) !important;
+    background-color:var(--qc-hover) !important;
+  }
+}

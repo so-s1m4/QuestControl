@@ -1,0 +1,170 @@
+<main><section class="vr">
+  <div class="top">
+    <h1>VR-станции</h1>
+    <small>@if(board()){Обновлено в {{updated()}}}@else if(status()?.ready){ARVI на связи}</small>
+    @if(board()){
+      <button class="new" (click)="search.set('');catalog.showModal()" [disabled]="sending()">
+        <svg width="16" height="16" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 1v14M1 8h14"/></svg>Новая игра
+      </button>
+    }@else{
+      <button class="new" (click)="launch()" [disabled]="launching()||!status()?.ready">Открыть ARVI ↗</button>
+    }
+    <div class="vr-more">
+      <button aria-label="Ещё" [attr.aria-expanded]="menu()" (click)="menu.set(!menu())">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>
+        </svg>
+      </button>
+      @if(menu()){
+        <div class="popup">
+          @for(game of board()?.active;track $index){
+            <a routerLink="/vr-sankt-poelten" [queryParams]="{session:game.id}" (click)="menu.set(false)">{{game.game}} · {{game.members.join(' ')}}</a>
+          }
+          <a routerLink="/vr-sankt-poelten/logs">Журнал сессий</a>
+          <button (click)="menu.set(false);launch()" [disabled]="launching()||(!board()&&!status()?.ready)">Управление в ARVI ↗</button>
+        </div>
+      }
+    </div>
+  </div>
+  @if(message()){<p role="status">{{message()}}</p>}
+  @if(launchError()){<p role="alert">{{launchError()}}</p>}
+  @if(board();as data){
+    @for(item of data.active;track item.id || $index){
+      @if(selected() && item.id===selected()){
+      <div class="match">
+        <button class="summary" title="Закрыть" (click)="closeSession()">
+          <i class="green"></i><strong>{{item.game}}</strong>
+          <span>{{item.members.join("  ·  ")||"Станции не указаны"}}</span>
+          <time [title]="item.remaining===null?'Прошло':'Осталось'">{{item.remaining===null?'↑ ':''}}{{clock(item.remaining??item.duration)}}</time>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M6 18L18 6"/></svg>
+        </button>
+
+          <div class="controls">
+            @if(item.manageable){
+              @for(a of data.commands;track a){
+                @if(a!=="create"){<button (click)="openAction(editor,a,item)" [disabled]="sending()">{{labels[a]}}</button>}
+              }
+            }
+            <button (click)="launch()" [disabled]="launching()">Управление в ARVI ↗</button>
+          </div>
+      </div>
+      }
+    }
+    <div class="tools" role="group" aria-label="Фильтр станций">
+      @for(f of filters;track f.name;let index=$index){
+        <button [attr.aria-pressed]="filter()===f.name" (click)="filter.set(f.name)">
+          @if(index===1||index===2){<i [class.green]="index===1"></i>}
+          {{f.name}} {{count(f.test)}}
+        </button>
+      }
+      <button class="frames" role="switch" [attr.aria-checked]="previews()" (click)="toggle()">Превью<span class="switch"></span></button>
+    </div>
+    <div class="grid">
+      @for(s of visible();track s.name){
+        @let frame = previews() && s.frame;
+        <article [class.preview]="previews()" [class.has-frame]="frame" [attr.title]="s.name+' · '+stationStatus(s)">
+          @if(frame){
+            <button class="screen" (click)="zoom.set(s.name);viewer.showModal()" [attr.aria-label]="'Экран '+s.name+' · '+stationStatus(s)">
+              <img [src]="frame" alt="">
+            </button>
+          }
+          <div class="station-strip">
+            <b><i [class.green]="s.session" [class.amber]="urgent(s)" [class.warn]="problems(s)" [class.unknown]="s.online===null&&!s.session"></i>{{s.name}}</b>
+            <em [class.low]="s.battery!==null && s.battery<=20">
+              <span class="battery"><span [style.width.%]="s.battery??0"></span></span>{{s.battery===null?"—":s.battery+"%"}}
+            </em>
+          </div>
+          @if(!frame || problems(s) || (s.online===null&&!s.session)){
+            <span class="info">{{stationStatus(s)}}@if(previews()&&!frame&&s.online!==false){ · Нет кадра}</span>
+          }
+        </article>
+      }@empty{<p class="empty">В этой группе нет станций.</p>}
+    </div>
+  }@else{
+    <div class="empty" role="status">
+      <strong>{{status()&&!status()?.ready?"Нет соединения с ARVI":error()||"Загружаем станции…"}}</strong>
+      @if(updated()){<small>Последнее обновление в {{updated()}}</small>}
+      <button (click)="load(true)" [disabled]="loading()">Обновить</button>
+    </div>
+  }
+  <dialog #catalog class="editor">
+    <div class="row"><strong>Новая игра</strong><button (click)="catalog.close()">Закрыть</button></div>
+    <div class="fields">
+      <input type="search" aria-label="Поиск игры" placeholder="Название игры" [value]="search()" (input)="search.set($any($event.target).value)">
+      @for(g of games();track g.id){
+        @if(board()?.commands?.includes("create")){
+          <button (click)="catalog.close();openAction(editor,'create',null,g.id)">{{g.name}}</button>
+        }@else{<span>{{g.name}}</span>}
+      }@empty{<span>Игры не найдены</span>}
+      @if(!board()?.commands?.includes("create")){
+        <button (click)="catalog.close();launch()" [disabled]="launching()">Запустить через ARVI ↗</button>
+      }
+    </div>
+  </dialog>
+  <dialog #editor class="editor" (cancel)="sending() && $event.preventDefault()">
+    <div class="row"><strong>{{labels[action()]}}</strong><button (click)="editor.close()" [disabled]="sending()">Отмена</button></div>
+    <div class="fields">
+      @if(target();as match){<strong>{{match.game}}</strong><span>{{match.members.join(" · ")}}</span>}
+      @if(confirming()){
+        @if(action()==="create"){
+          <strong>{{gameTitle()}} @if(mode()){ · {{mode()==='paid'?'Платно':'Trial'}} }</strong>
+          @if(!individual()){<span>Язык · {{language().toUpperCase()}}</span>}
+        }
+        @if(individual()){
+          @for(n of chosen();track n){<div class="assignment">{{n}}<strong>{{stationLanguage(n).toUpperCase()}}</strong></div>}
+        }@else if(chosen().length){<span>Выбраны {{chosen().join(" · ")}}</span>}
+        @if(action()==="create"||action()==="changepaidtime"){<span>Общее время — {{minutes()}} мин</span>}
+        @if(action()==="terminate"){<p>Игра завершится для всех участников этой сессии.</p>}
+        @if(!valid()&&!sending()){<p>Данные изменились. Проверьте станции.</p>}
+        <button (click)="confirming.set(false)" [disabled]="sending()">Назад</button>
+      }@else{
+        @if(action()==="create"){
+          <label>Игра<select [value]="game()" (change)="game.set($any($event.target).value)">
+            <option value="">Выберите игру</option>
+            @for(g of board()?.catalog;track $index){<option [value]="g.id" [selected]="g.id===game()">{{g.name}}</option>}
+          </select></label>
+          @if(mode()){
+            <div class="modes" role="group" aria-label="Режим игры">
+              <button [attr.aria-pressed]="mode()==='paid'" (click)="mode.set('paid')">Платно</button>
+              <button [attr.aria-pressed]="mode()==='trial'" (click)="mode.set('trial')">Trial</button>
+            </div>
+          }
+        }
+        @if(action()==="create" || individual()){
+          <label>{{individual()?'Язык для всех шлемов':'Язык'}}
+            <select (change)="setDefault($any($event.target).value)">
+              @for(lang of languages();track lang.code){<option [value]="lang.code" [selected]="language()===lang.code">{{lang.name}}</option>}
+            </select>
+          </label>
+        }
+        @if(action()==="create"||action()==="changepaidtime"){
+          <label>Общее время в минутах<input type="number" min="1" max="180" [value]="minutes()" (input)="minutes.set($any($event.target).valueAsNumber)"></label>
+        }
+        @if(action()==="create"||action()==="join"){
+          <div>Свободные станции</div>
+          <div class="filters">@for(s of available();track s.name){
+            <button [attr.aria-pressed]="chosen().includes(s.name)" (click)="choose(s.name)">{{s.name}}</button>
+          }@empty{Нет доступных станций}</div>
+          @if(individual() && chosen().length){
+            <div class="assignments">
+              @for(n of chosen();track n){
+                <label class="assignment">{{n}}
+                  <select [attr.aria-label]="'Язык '+n" (change)="setLanguage(n,$any($event.target).value)">
+                    @for(lang of languages();track lang.code){
+                      <option [value]="lang.code" [selected]="stationLanguage(n)===lang.code">{{lang.name}}</option>
+                    }
+                  </select>
+                </label>
+              }
+            </div>
+          }
+        }
+      }
+      <button class="primary" (click)="submit(editor)" [disabled]="!valid()">{{sending()?"Отправляем…":confirming()?"Подтвердить":"Проверить"}}</button>
+    </div>
+  </dialog>
+  <dialog #viewer (close)="zoom.set('')">
+    <div class="row"><strong>{{zoom()}}</strong><button (click)="viewer.close()">Закрыть</button></div>
+    @if(focused()?.frame){<img [src]="focused()?.frame" alt="Превью станции">}@else{Кадр недоступен}
+  </dialog>
+</section></main>

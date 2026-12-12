@@ -1,0 +1,107 @@
+@if(games().length){
+  <div class="sessions" [class.compact]="!capacity()" role="group" aria-label="Активные сессии">
+    @for(g of visible();track g.key){
+      <a #icon class="ring" [class.highlight]="hover()===g.key" [class.paused]="g.paused"
+        [style.--c]="g.color" [style.--left]="(g.percent??100)+'%'" [routerLink]="g.link" [queryParams]="g.params"
+        [attr.aria-label]="g.name+' · '+g.site+' '+(g.detail||'')+' '+g.time"
+        (mouseenter)="show(g.key,icon)" (mouseleave)="hide()" (focus)="show(g.key,icon)" (blur)="hide()" (click)="close()">
+        <span [class]="'face '+g.cover">{{g.kind==='room'?g.name.slice(0,2):''}}</span>
+      </a>
+    }
+    @if(games().length>visible().length){
+      <button class="more" (click)="hover.set('');list.showModal()" [attr.aria-label]="'Все активные сессии · '+games().length">
+        {{visible().length?'+':'▶ '}}{{games().length-visible().length}}
+      </button>
+    }
+  </div>
+}
+@if(selected();as g){
+  <a class="fly" [style.top.px]="top()" [routerLink]="g.link" [queryParams]="g.params" (click)="close()"
+    (mouseenter)="keep()" (mouseleave)="hide()" (focus)="keep()" (blur)="hide()">
+    <div class="head">
+      <div [class]="'face '+g.cover">{{g.kind==='room'?g.name.slice(0,2):''}}</div>
+      <div class="name"><strong>{{g.name}}</strong><small>{{g.site}}</small></div>
+      <div class="status" [style.color]="g.color"><i></i>{{g.paused?'Пауза':'Идёт игра'}}</div>
+    </div>
+    @if(g.time){
+      <div class="timer">{{g.remaining===null?'Прошло':'Осталось'}}<time>{{g.time}}</time></div>
+      @if(g.percent!==null){<div class="bar"><i [style.width.%]="g.percent" [style.background]="g.color"></i></div>}
+    }
+    @if(g.count!==undefined){
+      <div class="line">Артефакты на столе<strong>{{g.count}} из 5</strong></div>
+      @if(g.artifacts){<ng-container *ngTemplateOutlet="table; context: {$implicit:g.artifacts}" />}
+    }
+    @if(g.detail){<div class="line">{{g.detail}}</div>}
+    @if(g.event){
+      <div class="event"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></svg>{{g.event}}</div>
+    }
+    <div class="open">{{g.kind==='krampus'?'Открыть Крампус':g.kind==='vr'?'Открыть VR-сессию':'Открыть комнату'}}
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m9 6 6 6-6 6"/></svg>
+    </div>
+  </a>
+}
+<dialog #list aria-label="Активные сессии">
+  <div class="head"><strong>Активные сессии</strong><button (click)="close()" aria-label="Закрыть">×</button></div>
+  @for(g of games();track g.key){
+    <a class="entry" [routerLink]="g.link" [queryParams]="g.params" (click)="close()">
+      <div [class]="'face '+g.cover">{{g.kind==='room'?g.name.slice(0,2):''}}</div>
+      <div class="name"><strong>{{g.name}}</strong><small>{{g.site}} {{g.detail}}</small>
+        @if(g.count!==undefined){<small>Артефакты {{g.count}} из 5</small>}
+        @if(g.event){<small>{{g.event}}</small>}
+      </div>
+      <time>{{g.paused?'Ⅱ ':g.remaining===null?'↑ ':''}}{{g.time}}</time>
+      @if(g.artifacts){<ng-container *ngTemplateOutlet="table; context: {$implicit:g.artifacts}" />}
+    </a>
+  }
+</dialog>
+
+<ng-template #table let-placed>
+  <div class="artifacts">
+    @for(name of artifacts;track name;let i=$index){
+      @let label = name + (placed[i]?' на месте':' не на месте');
+      <div class="artifact" [class.placed]="placed[i]" [title]="label" role="img" [attr.aria-label]="label">
+        <div class="tile">
+          <svg width="32" height="32" viewBox="0 0 36 36" fill="none" stroke="currentColor"
+            stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            @switch(i){
+              @case(0){
+                <path class="wash" d="m18 3 8 8-2 15-6 7-7-7-1-15Z"/>
+                <path d="m10 11 5 3 6-2 5-1m-11 3 3-11 3 9-3 21-3-19"/>
+                <path class="wash" d="m10 17-5-3 1 11 9 6m10-11 6-4-2 10-9 6"/>
+                <path d="M28 3v5m-2.5-2.5h5M5 8v3M3.5 9.5h3"/>
+              }
+              @case(1){
+                <path class="wash" d="M7 6.5 25 3l4 24-19 4a3 3 0 0 1-3.5-2.6L4.2 10A3.2 3.2 0 0 1 7 6.5Z"/>
+                <path d="m9 6 3.1 20M7 29q0-2 3-2.5L29 23m-1 1 .8 4 2-.4M16 29l.8 5 2-2 2.4 1-.7-5"/>
+                <path d="m18 9 2.2 3.7 3.8 1.1-3.4 2.3-.9 4.1-2.1-3.6-3.5-1.1 3-2.7Z"/>
+                <path d="m13 9 1-.2M23 20l1-.2"/>
+              }
+              @case(2){
+                <path class="wash" d="M9 5h18l-2 10q-1 5-7 7-6-2-7-7Z"/>
+                <path d="M9 8h18M10 10H5q-1 8 8 8m13-8h5q1 8-8 8M18 22v6m-2-4h4m-2 3q-2 4-7 4v1h14v-1q-5 0-7-4Z"/>
+                <path d="m18 11 2.5 3.5L18 18l-2.5-3.5Z"/>
+              }
+              @case(3){
+                <path class="wash" d="m12 19 9-11 11-5-5 11-11 9Z"/>
+                <path d="m14 21 13-13M8 16l2.5.5 8.5 8.5.5 2.5m-8-7-7 7 3.5 3.5 7-7M6 26l4 4"/>
+                <circle cx="5" cy="30.5" r="2.2"/>
+                <path d="M12 5v5M9.5 7.5h5M28 23v4m-2-2h4"/>
+              }
+              @case(4){
+                <path class="wash" fill-rule="evenodd" d="M15 16Q10 11 11 8a7.1 7.1 0 0 1 14 0q1 3-4 8l8-1v5l-9-1 1 13h-6l1-13-9 1v-5Zm3-2q4-3 4-6a4 4 0 0 0-8 0q0 3 4 6Z"/>
+                <path d="M18 23v6M6 7v4M4 9h4m20 15v4m-2-2h4"/>
+              }
+            }
+          </svg>
+          @if(placed[i]){
+            <svg class="check" viewBox="0 0 14 14" aria-hidden="true">
+              <circle cx="7" cy="7" r="7" fill="currentColor"/>
+              <path d="m4 7 2 2 4-4" stroke="var(--nav-surface)" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          }
+        </div>
+        {{name}}
+      </div>
+    }
+  </div>
+</ng-template>

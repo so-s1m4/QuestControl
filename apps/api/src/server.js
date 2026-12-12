@@ -1,3 +1,6 @@
+import { profiles, parseCommand, planCommand, dispatch as dispatchVr } from "./vr-commands.js";
+import { activeSessions, cacheVrGames } from "./active-sessions.js";
+import { createBoard } from "./vr-board.js";
 import { krampusRoomId, registerKrampusPower } from "./krampus-power.js";
 import { finishKrampusSession } from "./krampus-finish.js";
 import {startKrampusObserver} from "./krampus-progress.js";
@@ -2282,6 +2285,8 @@ app.post("/time-to-grow/import", auth, permit("bookings:read"), async (req,res) 
   }
 });
 
+const listActiveSessions=activeSessions({db,redis,isOwner,hasPermission,vrPoeltenLocation,krampusRoomId});
+app.get("/active-sessions",auth,(req,res,next)=>listActiveSessions(req,res).catch(next));
 app.get("/sessions", auth, permit("sessions:read"), async (req, res) => {
   if (!["OWNER","ADMIN","OPERATOR"].includes(req.user?.role)) return res.status(403).json({ error:"SESSIONS_HISTORY_FORBIDDEN" });
   const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -4046,6 +4051,66 @@ const vrBrowserRequestGuard=`(()=>{
 })();`;
 const vrSocksAgent=new SocksProxyAgent(env.VR_SANKT_POELTEN_SOCKS_URL);
 const vrScreenCache=new Map();
+const vrBoard=createBoard({deviceUrl:vrPoelten.deviceUrl,agent:vrSocksAgent});
+const vrBoardOwners=new Map();
+const vrProfiles=profiles(process.env.VR_SANKT_POELTEN_COMMANDS);
+async function vrBoardAccess(req,res,next){
+  res.set("cache-control","private, no-store");
+  try{
+    const location=await vrPoeltenLocation(req);
+    if(!location)return res.status(403).json({error:"LOCATION_FORBIDDEN"});
+    const sessionId=vrCookie(req);
+    const raw=sessionId && await redis.get("vr-session:"+sessionId);
+    const session=raw && JSON.parse(raw);
+    if(!session || session.userId!==req.user.sub || session.locationId!==location.id)
+      return res.status(409).json({error:"LOGIN"});
+    const credentials=await redis.get("vr-board-auth:"+sessionId);
+    if(!credentials)return res.status(409).json({error:"LOGIN"});
+    req.vrBoard={location,sessionId,headers:JSON.parse(credentials)};
+    next();
+  } catch {res.status(503).json({error:"OFFLINE"});}
+}
+app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("devices:command"),vrBoardAccess,async(req,res)=>{
+  const {location,headers}=req.vrBoard;
+  try{
+    const cmd=parseCommand(req.body,vrProfiles);
+    if(!await redis.set("vr-once:"+cmd.nonce,"1","EX",3600,"NX"))return res.status(409).json({error:"DUPLICATE"});
+    if(!await redis.set("vr-lock:"+location.id,cmd.nonce,"EX",15,"NX"))return res.status(409).json({error:"BUSY"});
+    const current=await vrBoard(headers,false,null,true);
+    const plan=planCommand(cmd,current,vrProfiles);
+    await audit(req,"vr."+cmd.action+".request","location",location.id,null,cmd);
+    await dispatchVr(plan,headers,vrSocksAgent);
+    res.status(202).json({accepted:true});
+  }catch(error){
+    const code=["INVALID","CHANGED","LOGIN","FORMAT"].includes(error.message)?error.message:"UNKNOWN";
+    res.status(code==="INVALID"?400:code==="UNKNOWN"?502:409).json({error:code});
+  }
+});
+app.get("/vr/sankt-poelten/board",auth,permit("local_sites:open"),vrBoardAccess,async(req,res)=>{
+  const {sessionId,headers}=req.vrBoard;
+  try {
+    let owner=vrBoardOwners.get(sessionId);
+    if(!owner) {
+      owner={};
+      vrBoardOwners.set(sessionId,owner);
+      setTimeout(()=>vrBoardOwners.delete(sessionId),120000).unref();
+    }
+    const previews=req.query.previews==="1";
+    if(!owner.pending){
+      owner.pending=vrBoard(headers,previews,owner).finally(()=>{owner.pending=null;});
+    }
+    const board=await owner.pending;
+    await cacheVrGames(redis,req.vrBoard.location.id,board.active).catch(()=>{});
+    const commands=hasPermission(req.user,"devices:command")?Object.keys(vrProfiles):[];
+    const options={mode:commands.includes("create")&&!!vrProfiles.create.fields.mode,
+      languages:commands.filter(action=>vrProfiles[action].fields.languages),
+      codes:Object.fromEntries(commands.filter(a=>vrProfiles[a].codes).map(a=>[a,Object.keys(vrProfiles[a].codes)]))};
+    res.json({...board,commands,options,stations:previews?board.stations:board.stations.map(({frame,...s})=>s)});
+  } catch(error) {
+    const code=["LOGIN","FORMAT"].includes(error.message)?error.message:"OFFLINE";
+    res.status(code==="LOGIN"?409:502).json({error:code});
+  }
+});
 async function requireVrPoeltenAccess(req,res,next) {
   const sessionId=vrCookie(req);
   const raw=sessionId&&await redis.get(`vr-session:${sessionId}`);
@@ -4078,6 +4143,7 @@ async function trackVrSession(req,path,responseValue,responseOk) {
   await rememberVrCatalog(path,responseValue);
   if(path==="webadmin/v1/sessions") {
     const sessions=vrResponseItems(responseValue);
+    const active=[];
     const visibleIds=[];
     for(const session of sessions) {
       const externalId=String(session.id??session.sid??"");
@@ -4102,18 +4168,24 @@ async function trackVrSession(req,path,responseValue,responseOk) {
       const stationNames=[];
       for(const member of Array.isArray(session.members)?session.members:[]) {
         const station=member?.station??member?.instance??member;
-        const stationId=String(station?.sid??station?.id??"");
+        const stationId=typeof station==="object"?String(station?.station_sid??station?.instance_sid??station?.sid??station?.id??""):String(station);
         const stationName=station?.name??(stationId&&await redis.hget("vr-catalog:stations",stationId));
         if(stationName&&!stationNames.includes(String(stationName))) stationNames.push(String(stationName));
       }
       const reportedDuration=Number(session.duration);
       const durationSeconds=Number.isFinite(reportedDuration)&&reportedDuration>=0?Math.round(reportedDuration):0;
+      if(session.is_terminated==null || session.is_terminated===false || session.is_terminated===0){
+        const duration=Number.isFinite(session.duration)&&session.duration>=0?Math.floor(session.duration):null;
+        const remaining=duration!==null&&Number.isFinite(session.paid_time)&&session.paid_time>=0?Math.max(0,Math.floor(session.paid_time)-duration):null;
+        active.push({id:externalId,game:gameName,members:stationNames,duration,remaining});
+      }
       await db.query(`INSERT INTO vr_session_logs(location_id,external_session_id,game_name,stations,started_at,started_by,raw_start)
         VALUES($1,$2,$3,$4,now()-($5::int*interval '1 second'),$6,$7)
         ON CONFLICT(location_id,external_session_id) WHERE external_session_id IS NOT NULL
         DO UPDATE SET game_name=EXCLUDED.game_name,stations=EXCLUDED.stations`,
         [req.vrSession.locationId,externalId,gameName,stationNames,req.vrSession.userId||null,{source:"sessions-monitor",gameId,durationSeconds}]);
     }
+    await cacheVrGames(redis,req.vrSession.locationId,active);
     await db.query(`UPDATE vr_session_logs SET status='FINISHED',ended_at=now(),
       duration_seconds=GREATEST(0,extract(epoch FROM now()-started_at)::int),raw_end=$3
       WHERE location_id=$1 AND status='ACTIVE' AND started_at < now()-interval '15 seconds'
@@ -4183,7 +4255,7 @@ app.get("/vr/sankt-poelten/status",auth,permit("local_sites:open"),async(req,res
     vrReachable(vrPoelten.deviceUrl,"/content/79/dist/bundle.js"),
     redis.mget("vr-monitor:last-success","vr-monitor:last-error","vr-monitor:headers"),
   ]);
-  res.json({location,panel,device,ready:panel.online&&device.online,monitor:{authorized:Boolean(monitorState[2]),lastSuccess:monitorState[0],lastError:monitorState[1]}});
+  res.json({location,panel,device,ready:device.online,monitor:{authorized:Boolean(monitorState[2]),lastSuccess:monitorState[0],lastError:monitorState[1]}});
 });
 app.get("/vr/sankt-poelten/session-logs",auth,permit("local_sites:open"),async(req,res)=>{
   const location=await vrPoeltenLocation(req);
@@ -4328,9 +4400,6 @@ app.all("/vr/sankt-poelten/proxy/*",rateLimit({windowMs:60_000,limit:900,standar
   for(const name of ["accept","content-type","vrp_authorization","vrp_user","vrp_session"]) {
     const value=req.get(name)||req.get(name.replaceAll("_","-")); if(value) headers[name]=value;
   }
-  if(headers.vrp_authorization&&headers.vrp_user&&headers.vrp_session) {
-    await redis.set("vr-monitor:headers",JSON.stringify({accept:"application/json",vrp_authorization:headers.vrp_authorization,vrp_user:headers.vrp_user,vrp_session:headers.vrp_session}));
-  }
   let body;
   if(!["GET","HEAD"].includes(req.method)&&req.body!==undefined) body=Buffer.isBuffer(req.body)?req.body:JSON.stringify(req.body);
   try {
@@ -4354,6 +4423,13 @@ app.all("/vr/sankt-poelten/proxy/*",rateLimit({windowMs:60_000,limit:900,standar
         .replace('Nk=function(e,t,n){return!La&&ai(void 0,Ck(Ck({action:e},n||xk),null==t?void 0:t.queryParams))||ri(e,Object.assign({path:"session/"},t||{}))}', 'Nk=function(e,t,n){return!La&&ai(void 0,Ck(Ck({action:e},n||xk),null==t?void 0:t.queryParams))||ri(e,Object.assign({},t||{},{protocol:"https",host:location.hostname,port:"443",path:"api/vr/sankt-poelten/station/"+encodeURIComponent((null==t?void 0:t.host)||"auto")+"/session/"}))}'));
     }
     if(req.method==="GET"&&response.headers.get("content-type")?.includes("application/json")&&/^(webadmin\/v1\/(games|instances|sessions)|webadmin\/v1\/(?:meta)?session\/(create|terminate))$/.test(path)&&response.ok) {
+      if(/^webadmin\/v1\/(games|instances|sessions)$/.test(path) && headers.vrp_authorization && headers.vrp_user && headers.vrp_session) {
+        const credentials=JSON.stringify({accept:"application/json",vrp_authorization:headers.vrp_authorization,vrp_user:headers.vrp_user,vrp_session:headers.vrp_session});
+        const sessionId=vrCookie(req);
+        const ttl=await redis.ttl("vr-session:"+sessionId);
+        if(ttl>0) await redis.setex("vr-board-auth:"+sessionId,ttl,credentials);
+        await redis.set("vr-monitor:headers",credentials);
+      }
       try { await trackVrSession(req,path,JSON.parse(responseBytes.toString("utf8")),true); } catch(error) { console.warn("VR session log capture failed",error.message); }
     }
     for(const name of ["content-type","cache-control","last-modified","etag"]) {

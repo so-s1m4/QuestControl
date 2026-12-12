@@ -4,7 +4,7 @@ import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { DatePipe, NgTemplateOutlet } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 import { HttpClient } from "@angular/common/http";
-import { RouterLink } from "@angular/router";
+import { ActivatedRoute, RouterLink } from "@angular/router";
 import { Subscription } from "rxjs";
 import { EditorDrawerComponent } from "../../shared/editor-drawer.component";
 type Room = {
@@ -102,6 +102,13 @@ export class RoomsComponent {
   });
 
   constructor() {
+    inject(ActivatedRoute).queryParamMap.pipe(takeUntilDestroyed()).subscribe(params => {
+      const room = params.get("roomId");
+      if (room) {
+        this.selectedRoomId.set(room);
+        if (this.isMobile()) this.mobileRoomOpen.set(true);
+      }
+    });
     const updateViewport = (event: MediaQueryListEvent) => {
       this.isMobile.set(event.matches);
       if (!event.matches) this.mobileRoomOpen.set(false);
