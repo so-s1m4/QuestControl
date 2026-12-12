@@ -1,4 +1,4 @@
-import {targetFor,desktopTicket,desktopHost} from "./vr-desktop.js";
+import {targetFor,desktopTicket,desktopHost,panelTicket,withDesktopAction} from "./vr-desktop.js";
 import {vrLogin,registerVrLogin} from "./vr-login.js";
 import { profiles, parseCommand, planCommand, dispatch as dispatchVr } from "./vr-commands.js";
 import { activeSessions, cacheVrGames } from "./active-sessions.js";
@@ -4086,7 +4086,8 @@ app.post("/vr/sankt-poelten/desktop",auth,permit("local_sites:open"),permit("dev
     const host=targetFor(board.stations,station);
     if(!host)return res.status(409).json({error:"STATION_UNAVAILABLE"});
     await audit(req,"vr.desktop.open","location",location.id,null,{station});
-    res.json({ticket:await desktopTicket(redis,host,req.user.sub,location.id)});
+    res.json({ticket:await desktopTicket(redis,host,req.user.sub,location.id),
+      panel:await panelTicket(redis,host,station,req.user.sub,location.id)});
   }catch{return res.status(503).json({error:"OFFLINE"});}
 });
 app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("devices:command"),vrBoardAccess,async(req,res)=>{
@@ -4315,7 +4316,14 @@ app.get("/vr/sankt-poelten/panel/content/79/index",async(req,res)=>{
   if(!launchRaw&&sessionId) launchRaw=await redis.get(`vr-session:${sessionId}`);
   if(!launchRaw) return res.status(410).send("Сессия VR завершена. Вернитесь в Quest Control и откройте панель снова.");
   const launch=JSON.parse(launchRaw);
-  if(ticketRaw||!sessionId) sessionId=crypto.randomBytes(32).toString("base64url");
+  const target=ticketRaw&&launch.desktop&&launch.target;
+  delete launch.target;
+  if(target){
+    const previous=sessionId&&await redis.get("vr-session:"+sessionId);
+    const existing=previous&&JSON.parse(previous);
+    if(!existing?.desktop||existing.userId!==launch.userId||existing.locationId!==launch.locationId)sessionId=null;
+  }
+  if((ticketRaw&&!target)||!sessionId) sessionId=crypto.randomBytes(32).toString("base64url");
   const assetVersion=crypto.randomBytes(8).toString("hex");
   await redis.setex(`vr-session:${sessionId}`,8*60*60,JSON.stringify(launch));
   res.cookie("quest_vr_poelten",sessionId,{httpOnly:true,secure:true,sameSite:"strict",maxAge:8*60*60*1000,path:"/api/vr/sankt-poelten/"});
@@ -4323,7 +4331,7 @@ app.get("/vr/sankt-poelten/panel/content/79/index",async(req,res)=>{
   res.cookie("quest_vr_poelten",sessionId,{httpOnly:true,secure:true,sameSite:"strict",maxAge:8*60*60*1000,path:"/content/"});
   const host=req.get("host").split(":")[0];
   const query=new URLSearchParams({protocol:"https",api:host,apiPort:"443",apiPath:"api/vr/sankt-poelten/proxy/webadmin/v1/",ip:host,cb:assetVersion});
-  res.type("html").set("cache-control","no-store").send(`<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VR Санкт-Пёльтен</title><style>body{margin:0;background:#3b3b3b;color:#fff;font-family:Arial,sans-serif}#pre-load{margin:16px}</style></head><body><div id="app" class="root"><p id="pre-load">Загрузка VR…</p></div><script>history.replaceState(null,"",location.pathname+"?${query.toString()}");${vrBrowserRequestGuard}</script><script src="/api/vr/sankt-poelten/proxy/content/79/dist/bundle.js?cb=${assetVersion}"></script></body></html>`);
+  res.type("html").set("cache-control","no-store").send(`<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VR Санкт-Пёльтен</title><style>body{margin:0;background:#3b3b3b;color:#fff;font-family:Arial,sans-serif}#pre-load{margin:16px}</style></head><body><div id="app" class="root"><p id="pre-load">Загрузка VR…</p></div><script>history.replaceState(null,"",location.pathname+"?${query.toString()}${target?"#/stations":""}");${target?`window.questDesktopTarget=${JSON.stringify(target)};`:""}${vrBrowserRequestGuard}</script><script src="/api/vr/sankt-poelten/proxy/content/79/dist/bundle.js?cb=${assetVersion}"></script></body></html>`);
 });
 app.get("/vr/sankt-poelten/support/unread-count",requireVrPoeltenAccess,async(req,res)=>{
   try {
@@ -4437,7 +4445,7 @@ app.all("/vr/sankt-poelten/proxy/*",rateLimit({windowMs:60_000,limit:900,standar
     const response=await fetch(target,{method:req.method,headers,body,redirect:"manual",signal:AbortSignal.timeout(30_000)});
     let responseBytes=Buffer.from(await response.arrayBuffer());
     if(path==="content/79/dist/bundle.js"&&response.ok) {
-      responseBytes=Buffer.from(responseBytes.toString("utf8")
+      responseBytes=Buffer.from(withDesktopAction(responseBytes.toString("utf8"))
         .replaceAll('REACT_APP_API_PROTOCOL:"http"','REACT_APP_API_PROTOCOL:"https"')
         .replaceAll('REACT_APP_API_HOST:"localhost"','REACT_APP_API_HOST:location.hostname')
         .replaceAll('REACT_APP_API_PORT:"6101"','REACT_APP_API_PORT:"443"')

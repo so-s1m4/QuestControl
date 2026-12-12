@@ -29,3 +29,28 @@ export async function desktopHost(req,url,redis,privateHost){
   if(!raw||!JSON.parse(raw).desktop)return null;
   return (await redis.hvals("vr-catalog:station-ips")).includes(host)?host:null;
 }
+
+// Use the same signed-in ARVI station action the operator can click.
+// Never copy the vendor's VNC credentials to the QuestControl app.
+export function withDesktopAction(source){
+  const button="l=function(){i(rH(e.data))};return n?null:r?";
+  const hook=`l=function(){i(rH(e.data))};
+    Object(r.useEffect)(function(){
+      var target=window.questDesktopTarget;
+      if(!target || n || !e.data || e.data.ip!==target.ip ||
+        (e.data.name||e.data.hostname)!==target.name)return;
+      delete window.questDesktopTarget;
+      l();
+      window.parent.postMessage("quest-arvi-opened",location.origin);
+    },[n,e.data]);
+    return n?null:r?`;
+  return source.replace(button,hook);
+}
+
+export async function panelTicket(redis,host,station,userId,locationId){
+  const ticket=randomBytes(32).toString("base64url");
+  await redis.setex("vr-launch:"+ticket,60,JSON.stringify({
+    userId,locationId,desktop:true,target:{ip:host,name:station}
+  }));
+  return ticket;
+}

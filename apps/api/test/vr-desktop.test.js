@@ -29,3 +29,26 @@ test("old panel launch or unrelated address cannot grant control",async()=>{
   assert.equal(await check(true,[host]),null);
   assert.equal(await check(true,["192.168.31.52"]),"192.168.31.52");
 });
+
+import {panelTicket,withDesktopAction} from "../src/vr-desktop.js";
+test("ARVI handoff binds operator, location and station to a temporary launch",async()=>{
+  let saved;
+  const panel=await panelTicket({setex:(key,ttl,value)=>saved={key,ttl,value:JSON.parse(value)}},host,"SP06","u","loc");
+  assert.match(panel,/^[\w-]{43}$/);
+  assert.deepEqual(saved,{key:"vr-launch:"+panel,ttl:60,value:{userId:"u",locationId:"loc",desktop:true,target:{ip:host,name:"SP06"}}});
+});
+test("ARVI 4.7 opens the selected station once, only when its desktop control is mounted",()=>{
+  const stub='var l=function(){i(rH(e.data))};return n?null:r?1:0';
+  const render=new Function("e","n","r","i","rH","window","location",withDesktopAction(stub));
+  const calls=[];
+  const win={parent:{postMessage(){}},questDesktopTarget:{ip:host,name:"SP06"}};
+  const mount=(data,mobile=false)=>render({data},mobile,{useEffect:f=>f()},x=>calls.push(x),x=>x,win,{origin:"https://example.test"});
+  mount({...station,name:"SP07"});
+  mount({...station,ip:"192.168.31.52"});
+  mount(station,true);
+  assert.deepEqual(calls,[]);
+  mount(station);
+  mount(station);
+  assert.deepEqual(calls,[station]);
+  assert.equal(withDesktopAction("other version"),"other version");
+});
