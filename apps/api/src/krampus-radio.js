@@ -1,3 +1,4 @@
+import {coach} from "./krampus-coach.js";
 import {lunaChoice,writeLunaHint} from "./krampus-luna.js";
 import {ankhWasPlaced,tileHint,tileStage} from "./krampus-tile-progress.js";
 import {continuedHint,conversationalReply,dialogueState,gridStep,liveDialogue} from "./krampus-conversation.js";
@@ -351,9 +352,9 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     const {rows}=await db.query(`WITH RECURSIVE chain AS (
       SELECT * FROM krampus_demo_turn WHERE id=$1 AND game_id=$2
       UNION ALL SELECT p.* FROM krampus_demo_turn p JOIN chain c ON p.id=c.parent AND p.conversation=c.conversation
-    ) SELECT id,conversation,turn,state FROM chain ORDER BY created_at,id`,[id,book.game_id]);
+    ) SELECT id,conversation,turn,state,created_at FROM chain ORDER BY created_at,id`,[id,book.game_id]);
     const last=rows.at(-1);
-    return {parent:last?.id,conversation:last?.conversation,state:last?.state,turns:rows.flatMap(row=>row.turn)};
+    return {parent:last?.id,conversation:last?.conversation,state:last?.state,started:rows[0]?.created_at,turns:rows.flatMap(row=>row.turn.map(t=>({...t,at:row.created_at})))};
   }
   let nextDemoCleanup=0;
   async function recordDemo(book,history,text,language,answer,state){
@@ -362,7 +363,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       await db.query("DELETE FROM krampus_demo_turn WHERE conversation IN (SELECT conversation FROM krampus_demo_turn GROUP BY conversation HAVING max(created_at)<now()-interval '7 days')");
     }
     const events=[{role:"player",text,original:text,language}];
-    if(answer)events.push({role:"krampus",text:answer,language,puzzle:state?.puzzle,level:state?.level});
+    if(answer)events.push({role:"krampus",text:answer,language,puzzle:state?.puzzle,level:state?.level,coach:state?.coach});
     const result=await one(`INSERT INTO krampus_demo_turn(conversation,parent,game_id,turn,state)
       VALUES($1,$2,$3,$4,$5) RETURNING id`,[history.conversation??crypto.randomUUID(),history.parent??null,book.game_id,JSON.stringify(events),state??null]);
     return result.id;
@@ -380,7 +381,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     }));
   }
   async function context(room,sid,refresh=true){
-    const row=await one(`SELECT s.id,s.game_id,b.*,t.puzzle,t.epoch,t.question,t.automatic FROM sessions s
+    const row=await one(`SELECT s.id,s.game_id,s.started_at,s.remaining_seconds,b.*,t.puzzle,t.epoch,t.question,t.automatic FROM sessions s
       JOIN rooms r ON r.id=s.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled
       JOIN krampus_radio_book b ON b.game_id=s.game_id LEFT JOIN krampus_radio_state t ON t.session_id=s.id
       WHERE s.room_id=$1 AND s.id=$2 AND s.status='RUNNING'`,[room.id,id.parse(sid)]);
@@ -569,7 +570,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
   let demoTail=Promise.resolve();
   app.post("/krampus-radio/demo/question",wrap(async(req,res)=>{
     res.set("Cache-Control","no-store");
-    const {data,previous}=z.object({data:z.string().min(4).max(640344).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+    const {data,previous,minutes}=z.object({minutes:z.number().int().min(1).max(120).optional(),data:z.string().min(4).max(640344).regex(/^[A-Za-z0-9+/]+={0,2}$/),
       previous:z.string().max(12000).nullish()}).parse(req.body);
     const predecessor=demoTail;
     let release;
@@ -592,6 +593,18 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       const tentative=acousticGuess||(unclear&&language&&text.trim()?tentativeScene(text,book.cards):null);
       const continuation=prior?.puzzle&&conversationalReply(text);
       if(!language || !text.trim() || (unclear&&!tentative&&!continuation))return res.json({text,language,kind:"unclear",answer:null,context:await recordDemo(book,history,text,language,null,prior)});
+      book.started_at=minutes?new Date():history.started;
+      book.remaining_seconds=minutes?minutes*60:3600;
+      const plan=await coach(book,text);
+      if(plan){
+        const {answer,card,level,insight}=plan;
+        const {stage,specificity,source,minutesAtStep,remaining}=insight;
+        const audio=await generatedClip(answer,language,book.voice).then(bytes=>"data:audio/mpeg;base64,"+bytes.toString("base64")).catch(()=>null);
+        const state={puzzle:card.id,answer,level,observation:-1,inventory:dialogueState(history.turns).inventory,coach:{stage,specificity}};
+        // The public demo never gets the room cards, traces or operator-only notes.
+        return res.json({text,language,audio,kind:"hint",answer,insight:{specificity,source,minutesAtStep,remaining,previousHint:history.turns.findLast(t=>t.role==="krampus"&&t.puzzle===card.id)?.text},
+          context:await recordDemo(book,history,text,language,answer,state)});
+      }
       const resolved=await resolveTopic(text,book,prior);
       const {card,followUp,prompt,anchor,row,inventory,decision}=tentative?{card:tentative}:resolved;
       const same=card&&prior?.puzzle===card.id;
@@ -715,6 +728,19 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
           fail("Показания датчиков изменились. Подготовьте подсказку заново.");
         return {c,card:selected,answer:v.answer,level:v.level??0,reading:current,fixed:true};
       }
+      if(!v.answer){
+        if(sensorValue(sample,"game")===0)fail("Контроллер комнаты в режиме сброса. Проверьте запуск игры.");
+        const requested=z.number().int().min(1).max(5).optional().parse(req.body.specificity);
+        c.topicOverride=v.topicOverride||(c.automatic===false?c.puzzle:null);
+        const plan=await coach(c,v.question,requested??(v.level==null?undefined:1+2*v.level));
+        if(plan){
+          const withTable=["ritual-table","lid"].includes(plan.card.id);
+          const current=hintReading(plan.card,sample,withTable);
+          if(JSON.parse(current).lidConflict)fail("Одновременно сработали оба концевика крышки. Проверьте механизм.");
+          return {c,...plan,reading:current,fixed:true};
+        }
+        c.topicOverride=v.topicOverride;
+      }
       conversation=dialogueState(c.dialogue);
       previous=await one(`SELECT puzzle,level,status,answer,guide_memory,dialogue_observation,table_reading,CASE WHEN puzzle IS NULL THEN answer END AS asked FROM krampus_radio_draft WHERE session_id=$1 AND started_at IS NOT NULL AND ($2 OR (epoch=$3 AND revision=$4 AND started_at>now()-interval '5 minutes')) ORDER BY started_at DESC,id DESC LIMIT 1`,[c.id,Boolean(c.conversation_enabled),c.epoch,c.revision]);
       if(previous?.status==="error")previous={...previous,level:-1,guide_memory:null,dialogue_observation:null};
@@ -831,10 +857,10 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     return {c,card,answer,level,reason,reading};
   }
   route("post","/proposal","devices:command",async(req,res,r)=>{
-    const {answer,level,c,card,reason,reading,fixed}=await proposal(req,r);
+    const {answer,level,c,card,reason,reading,fixed,insight}=await proposal(req,r);
     const debug={session:c.id,question:req.body.question,dialogue:c.dialogue??[],...c.lunaTrace};
-    const topic={debug,topicId:card?.id??null,clarifying:!card,reason,tableReading:reading};
-    if(c.writer==="luna"&&req.body.questionKey&&!req.body.answer&&card&&answer!==clarification[c.language]){
+    const topic={debug,insight,topicId:card?.id??null,clarifying:!card,reason,tableReading:reading};
+    if(!insight&&c.writer==="luna"&&req.body.questionKey&&!req.body.answer&&card&&answer!==clarification[c.language]){
       const spoken=await writeLunaHint(c,card,req.body.question,answer,level);
       debug.writing=c.writingTrace;
       return res.json({answer:spoken,level,...topic});
@@ -865,6 +891,13 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
       storedMemory=legacyGuide(card,last?.guide_memory,req.body.question,answer,c.language);
       for(const [step,entry] of card.guide.entries())for(const mode of ["ask","hint"]){
         if(entry[mode]?.[c.language]===answer)Object.assign(storedMemory,{step,mode});
+      }
+    }
+    if(req.body.coach&&req.body.questionKey&&card){
+      const checkpoint=z.object({stage:z.string().regex(/^[a-z0-9_-]{1,60}\/[a-zA-Z]+$/),specificity:z.number().int().min(1).max(5)}).parse(req.body.coach);
+      if(checkpoint.stage.startsWith(card.id+"/")){
+        storedMemory??={turns:[{text:req.body.question,answer,language:c.language}],mode:"legacy",step:0,puzzle:card.id};
+        storedMemory.coach=checkpoint;
       }
     }
     const rec=card&&answer===card.levels[c.language]?.[level]&&card.recordings?.[c.language]?.[level];

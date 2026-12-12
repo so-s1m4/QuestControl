@@ -10,9 +10,24 @@
       <h2>{{de()?'Vorschlag von Krampus':'Что предлагает Крампус'}}</h2>
       <p [attr.lang]="reply.language">{{reply.answer || demoFallback(reply.kind,reply.language)}}</p>
       @if(reply.audio){<audio controls preload="metadata" [src]="reply.audio" [attr.aria-label]="de()?'Stimme von Krampus anhören':'Послушать голос Крампуса'"></audio>}
+      @if(reply.insight;as i){
+        <details><summary>{{de()?'Hinweisstufe':'Конкретность'}} {{i.specificity}} / 5</summary>
+          {{de()?'Grundlage':'Источник'}} · {{demoSource(i.source)}}<br>
+          @if(i.previousHint){<p>{{de()?'Letzter Hinweis dazu':'Прошлая подсказка по этой теме'}} · {{i.previousHint}}</p>}
+          {{de()?'Minuten bei diesem Schritt':'Минут на этом шаге'}} · {{i.minutesAtStep}}<br>
+          {{de()?'Restzeit':'Осталось'}} · {{(i.remaining-i.remaining%60)/60}} {{de()?"Min.":"мин"}}
+        </details>}
     </section>
   }
   <div class="controls">
+    @if(demo){
+      <div class="demo-options">
+        <select aria-label="Demo timer" [disabled]="busy()||speaking()" (change)="demoMinutes=+$any($event.target).value">
+          <option value="0">{{de()?'Spielzeit ab Start':'От начала игры'}}</option>
+          @for(m of [45,15,8,2];track m){<option [value]="m">{{de()?'Noch':'Осталось'}} {{m}} {{de()?'Min.':'мин'}}</option>}
+        </select>
+        <button [disabled]="busy()||speaking()" (click)="resetDemo()">{{de()?'Neu starten':'Новая игра'}}</button>
+      </div>}
     @if(!mic()){
       <button class="ptt" [disabled]="(!online()&&!demo)||busy()" (click)="enable()" [attr.aria-label]="de()?'Mikrofon aktivieren':'Включить микрофон'"><ng-container *ngTemplateOutlet="micIcon"/></button>
     }@else{

@@ -16,7 +16,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const [loc,room,game,session]=Array.from({length:4},()=>crypto.randomUUID());
   await pg.exec(`
     CREATE TABLE locations(id uuid PRIMARY KEY);CREATE TABLE rooms(id uuid PRIMARY KEY,location_id uuid,name text);
-    CREATE TABLE games(id uuid PRIMARY KEY,room_id uuid);CREATE TABLE sessions(id uuid PRIMARY KEY,game_id uuid,room_id uuid,status text,started_at timestamptz DEFAULT now());
+    CREATE TABLE games(id uuid PRIMARY KEY,room_id uuid);CREATE TABLE sessions(id uuid PRIMARY KEY,game_id uuid,room_id uuid,status text,started_at timestamptz DEFAULT now(),remaining_seconds integer DEFAULT 3600);
     CREATE TABLE devices(id uuid,room_id uuid,agent_id text,last_seen timestamptz);
     INSERT INTO locations VALUES('${loc}');INSERT INTO rooms VALUES('${room}','${loc}','Krampus House');
     INSERT INTO games VALUES('${game}','${room}');INSERT INTO sessions VALUES('${session}','${game}','${room}','RUNNING');
@@ -255,24 +255,24 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       if(url!=="https://api.openai.com/v1/responses")return originalFetch(url,options);
       const name=JSON.parse(options.body).text.format.name;
       calls.push(name);
-      const result=name==="krampus_hint"?{puzzle:"tiles",guideStep:0}:name==="review_hint"?{allowed:true}:{answer:custom};
+      const result=name==="radio_plan"?{stage:"tiles/pattern",answer:custom,source:"слова команды",done:"Нашли детали",problem:"Неясен порядок"}:{allowed:true};
       return Response.json({output:[{content:[{type:"output_text",text:JSON.stringify(result)}]}]});
     });
     try{
       await pg.exec("UPDATE krampus_radio_book SET writer='luna'");
-      const input={...turn,question:"На деревянных плитках разные знаки, что с ними делать?"};
+      const input={...turn,topicOverride:"tiles",question:"На деревянных плитках разные знаки, что с ними делать?"};
       const hint=await call(base+"/proposal",input);
       assert.equal(hint.answer,custom);assert.equal(hint.debug.writing.status,"accepted");
       for(const answer of [custom,edit]){
         const {createHash}=await import("node:crypto");
         const key=createHash("sha256").update(JSON.stringify([answer,"ru","winter",voiceProfile.version,null])).digest("hex");
         await pg.query("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING",[key,Buffer.from("fixture")]);
-        const draft=await call(base+"/draft",{...input,level:hint.level,answer,tableReading:hint.tableReading});
+        const draft=await call(base+"/draft",{...input,level:hint.level,answer,coach:hint.insight,tableReading:hint.tableReading});
         assert.equal(draft.answer,answer);assert.equal(draft.status,"draft");
         assert.equal((await pg.query("SELECT audio_key FROM krampus_radio_draft WHERE id=$1",[draft.id])).rows[0].audio_key,key);
         await call(base+"/"+draft.id+"/reject",{});
       }
-      assert.equal(calls.filter(n=>n==="spoken_hint").length,1);assert.deepEqual(deliveries,[]);
+      assert.deepEqual(calls,["radio_plan","radio_check"]);assert.deepEqual(deliveries,[]);
     }finally{
       if(oldKey===undefined)delete process.env.KRAMPUS_OPENAI_API_KEY;else process.env.KRAMPUS_OPENAI_API_KEY=oldKey;
       await pg.exec("UPDATE krampus_radio_book SET writer='qwen'");

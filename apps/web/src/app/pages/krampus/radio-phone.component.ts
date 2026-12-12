@@ -9,7 +9,13 @@ host:{"(window:blur)":"release()","(window:pagehide)":"release()"}})
 export class RadioPhoneComponent implements OnDestroy {
   private params=new URLSearchParams(location.hash.slice(1));
   readonly demo=!this.params.has("channel") && new URLSearchParams(location.search).get("demo")==="1";
-  result=signal<{audio?:string|null;language?:string|null;text:string;kind:string;answer:string|null}|null>(null);
+  demoMinutes=0;
+  demoSource(source:string){
+    if(!this.de())return source;
+    return source==="история"?"Gesprächsverlauf":source==="начало игры"?"Spielstart":"Team";
+  }
+  resetDemo(){this.lastDemo=null;this.result.set(null);this.message.set("");}
+  result=signal<{insight?:{previousHint?:string;specificity:number;source:string;minutesAtStep:number;remaining:number};audio?:string|null;language?:string|null;text:string;kind:string;answer:string|null}|null>(null);
   demoFallback(kind:string,language?:string|null){
     const repeat=kind==="unclear";
     switch(language??(this.de()?"de":"ru")){
@@ -116,7 +122,7 @@ export class RadioPhoneComponent implements OnDestroy {
       for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode(...bytes.subarray(i,i+8192));
       const previous=this.lastDemo;
       const response=await fetch("/api/krampus-radio/demo/question",{method:"POST",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({data:btoa(data),previous}),
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({data:btoa(data),previous,minutes:this.demoMinutes||undefined}),
         signal:AbortSignal.timeout(120000)});
       if(!response.ok)throw Error();
       const reply=await response.json();

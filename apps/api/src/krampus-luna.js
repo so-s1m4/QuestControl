@@ -28,7 +28,7 @@ export async function lunaChoice(question,book,previous){
   }catch(error){book.lunaTrace.status="failed";console.warn("Krampus Luna unavailable:",error.name==="Error"&&/^\d{3}$/.test(error.message)?error.message:error.name);return null;}
 }
 
-async function requestLuna(key,instructions,input,name,properties){
+export async function requestLuna(key,instructions,input,name,properties){
   const response=await fetch("https://api.openai.com/v1/responses",{method:"POST",
     headers:{authorization:"Bearer "+key,"content-type":"application/json"},signal:AbortSignal.timeout(12000),
     body:JSON.stringify({model:"gpt-6-luna",store:false,instructions,input,reasoning:{effort:"low"},max_output_tokens:512,

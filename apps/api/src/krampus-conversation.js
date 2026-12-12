@@ -6,13 +6,13 @@ const shortReply=/^(?:ja|jo|yes|yep|да|ага|уже|нет|ничего|ни�
 export const conversationalReply=text=>isFollowUp(text)||shortReply.test(plain(text));
 
 export async function liveDialogue(db,session){
-  const {rows}=await db.query(`SELECT role,original,text,language,puzzle,level,delivery,at FROM (
+  const {rows}=await db.query(`SELECT role,original,text,language,puzzle,level,delivery,at,coach FROM (
     SELECT 'player' AS role,original,coalesce(corrected,original) AS text,language,null::text AS puzzle,
-      null::int AS level,kind AS delivery,received_at AS at,question_key AS id
+      null::int AS level,kind AS delivery,received_at AS at,question_key AS id,null::jsonb AS coach
     FROM krampus_radio_utterance WHERE session_id=$1
     UNION ALL
     SELECT 'krampus',null,answer,answer_language,puzzle,level,
-      CASE WHEN status='error' THEN 'interrupted' ELSE status END,started_at,id
+      CASE WHEN status='error' THEN 'interrupted' ELSE status END,started_at,id,guide_memory->'coach'
     FROM krampus_radio_draft WHERE session_id=$1 AND started_at IS NOT NULL
   ) t ORDER BY at,id`,[session]);
   return rows;
