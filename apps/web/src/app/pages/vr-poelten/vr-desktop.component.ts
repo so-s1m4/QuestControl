@@ -78,7 +78,7 @@ export class VrDesktopComponent implements OnDestroy {
         this.native.set(true);
         this.status.set("Открываем VNC через ARVI…");
         this.panel.nativeElement.src="/api/vr/sankt-poelten/panel/content/79/index?ticket="+panel;
-        this.waiting=setTimeout(()=>this.status.set("Если ARVI просит войти, войдите в панель и откройте Stations."),10000);
+        this.waiting=setTimeout(()=>this.status.set("Рабочий стол не открылся автоматически. Нажмите VNC на карточке "+this.station+"."),10000);
       });
       client.addEventListener("connect",()=>{
         if(this.client!==client)return;

@@ -33,18 +33,20 @@ export async function desktopHost(req,url,redis,privateHost){
 // Use the same signed-in ARVI station action the operator can click.
 // Never copy the vendor's VNC credentials to the QuestControl app.
 export function withDesktopAction(source){
-  const button="l=function(){i(rH(e.data))};return n?null:r?";
-  const hook=`l=function(){i(rH(e.data))};
+  // ARVI 4.7: pF renders a station even in compact mode, where the VNC
+  // button isn't mounted. Inside the button "r" is a prop, not React.
+  const card="Y=fF(S),J=S>=cu.dense;return a.a.createElement(HB.a,";
+  const hook=`Y=fF(S),J=S>=cu.dense,qcOpenDesktop=Ag().openDialog;
     Object(r.useEffect)(function(){
       var target=window.questDesktopTarget;
-      if(!target || n || !e.data || e.data.ip!==target.ip ||
-        (e.data.name||e.data.hostname)!==target.name)return;
+      if(!target || C.isMobile || !Yl(w) || w.ip!==target.ip ||
+        (w.name||w.hostname)!==target.name)return;
       delete window.questDesktopTarget;
-      l();
+      qcOpenDesktop(rH(w));
       window.parent.postMessage("quest-arvi-opened",location.origin);
-    },[n,e.data]);
-    return n?null:r?`;
-  return source.replace(button,hook);
+    },[C.isMobile,w,qcOpenDesktop]);
+    return a.a.createElement(HB.a,`;
+  return source.replace(card,hook);
 }
 
 export async function panelTicket(redis,host,station,userId,locationId){

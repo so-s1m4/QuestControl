@@ -37,18 +37,23 @@ test("ARVI handoff binds operator, location and station to a temporary launch",a
   assert.match(panel,/^[\w-]{43}$/);
   assert.deepEqual(saved,{key:"vr-launch:"+panel,ttl:60,value:{userId:"u",locationId:"loc",desktop:true,target:{ip:host,name:"SP06"}}});
 });
-test("ARVI 4.7 opens the selected station once, only when its desktop control is mounted",()=>{
-  const stub='var l=function(){i(rH(e.data))};return n?null:r?1:0';
-  const render=new Function("e","n","r","i","rH","window","location",withDesktopAction(stub));
+test("ARVI 4.7 opens the matching online station once even without the compact card button",()=>{
+  const stub=`var w=e.data,S=e.compact,C=Ed(),Y=fF(S),J=S>=cu.dense;return a.a.createElement(HB.a,{})`;
+  const render=new Function("e","Ed","Ag","rH","window","location",`
+    const a={a:{createElement(){}}},HB={},cu={dense:2},fF=()=>0,
+      r={useEffect:f=>f()},Yl=row=>row?.state==="Online";
+    ${withDesktopAction(stub)}`);
   const calls=[];
   const win={parent:{postMessage(){}},questDesktopTarget:{ip:host,name:"SP06"}};
-  const mount=(data,mobile=false)=>render({data},mobile,{useEffect:f=>f()},x=>calls.push(x),x=>x,win,{origin:"https://example.test"});
+  const mount=(data,mobile=false)=>render({data:{state:"Online",...data},compact:2},
+    ()=>({isMobile:mobile}),()=>({openDialog:x=>calls.push(x)}),x=>x,win,{origin:"https://example.test"});
   mount({...station,name:"SP07"});
   mount({...station,ip:"192.168.31.52"});
+  mount({...station,state:"Offline"});
   mount(station,true);
   assert.deepEqual(calls,[]);
   mount(station);
   mount(station);
-  assert.deepEqual(calls,[station]);
+  assert.deepEqual(calls,[{state:"Online",...station}]);
   assert.equal(withDesktopAction("other version"),"other version");
 });
