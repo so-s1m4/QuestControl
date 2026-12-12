@@ -76,11 +76,14 @@ export class RadioPhoneComponent implements OnDestroy {
   }
   key(e:Event){e.preventDefault();if(!(e as KeyboardEvent).repeat)this.start();}
   press(e:PointerEvent){if(e.button!==0||!e.isPrimary)return;e.preventDefault();(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);this.start();}
+  private pressedAt=0;
+  private duration=0;
   private start(){
     const socket=this.socket,stream=this.stream;
     if(!stream||this.speaking()||this.busy()||this.ended)return;
+    this.pressedAt=performance.now();
     if(this.demo){
-      this.demoFrames=[];this.result.set(null);this.message.set("");
+      this.demoFrames=[];this.message.set("");
       void this.audio?.resume().catch(()=>{});
       stream.getAudioTracks()[0].enabled=true;this.speaking.set(true);
       this.timer=setTimeout(()=>this.release(),15000);return;
@@ -104,8 +107,12 @@ export class RadioPhoneComponent implements OnDestroy {
           socket.emit("end");
           const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());
           let data="";for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode(...bytes.slice(i,i+8192));
-          const response=await fetch("/api/krampus-radio/question",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ticket,data:btoa(data)}),signal:AbortSignal.timeout(120000)});
+          const response=await fetch("/api/krampus-radio/question",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ticket,cancel:this.duration<250,data:this.duration<250?"":btoa(data)}),signal:AbortSignal.timeout(120000)});
           if(!response.ok)throw Error();
+          if((await response.json()).ignored){
+            if(this.duration>=250)this.message.set(this.de()?"Bitte noch einmal sprechen.":"Повторите вопрос.");
+            return;
+          }
           this.message.set(this.de()?'Gesendet. Bereit für den nächsten Funkspruch.':'Передано. Можно говорить снова.');
         }catch{if(!this.ended)this.message.set(this.de()?'Übertragung fehlgeschlagen. Bitte erneut versuchen.':'Не удалось передать вопрос. Попробуйте ещё раз.');}
         finally{this.pendingFrames=[];this.authorized=false;this.busy.set(false);}
@@ -116,7 +123,7 @@ export class RadioPhoneComponent implements OnDestroy {
   private async processDemo(chunks:ArrayBuffer[]){
     try{
       if(this.closed)return;
-      if(!chunks.length){this.result.set({text:"",kind:"unclear",answer:null});return;}
+      if(this.duration<250||!chunks.length)return;
       const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());
       let data="";
       for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode(...bytes.subarray(i,i+8192));
@@ -126,6 +133,10 @@ export class RadioPhoneComponent implements OnDestroy {
         signal:AbortSignal.timeout(120000)});
       if(!response.ok)throw Error();
       const reply=await response.json();
+      if(reply.kind==="unclear"&&this.result()?.answer){
+        this.message.set(this.de()?"Bitte noch einmal sprechen.":"Повторите вопрос.");
+        return;
+      }
       this.lastDemo=reply.context??null;
       this.result.set(reply);
     }catch{this.message.set(this.de()?"Spracherkennung nicht erreichbar. Bitte erneut versuchen.":"Распознавание недоступно. Попробуйте ещё раз.");}
@@ -133,6 +144,7 @@ export class RadioPhoneComponent implements OnDestroy {
   }
   release(){
     if(!this.speaking())return;
+    this.duration=performance.now()-this.pressedAt;
     this.speaking.set(false);clearTimeout(this.timer);
     this.busy.set(true);
     if(this.demo){

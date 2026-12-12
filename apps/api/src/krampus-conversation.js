@@ -13,7 +13,7 @@ export async function liveDialogue(db,session){
     UNION ALL
     SELECT 'krampus',null,answer,answer_language,puzzle,level,
       CASE WHEN status='error' THEN 'interrupted' ELSE status END,started_at,id,guide_memory->'coach'
-    FROM krampus_radio_draft WHERE session_id=$1 AND started_at IS NOT NULL
+    FROM krampus_radio_draft WHERE session_id=$1 AND started_at IS NOT NULL AND guide_memory->>'repeatOf' IS NULL
   ) t ORDER BY at,id`,[session]);
   return rows;
 }

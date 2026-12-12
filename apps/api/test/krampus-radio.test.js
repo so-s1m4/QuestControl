@@ -150,7 +150,7 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
       assert.match(extra.answer,/Kristall, Buch, Kelch, Messer/);
       transcript={text:"",language:"de",unclear:true};
       const noise=await call("/krampus-radio/demo/question",{data:"YQ==",previous:extra.context},200,{"X-Forwarded-For":"192.0.2.3"});
-      assert.equal(noise.answer,null);
+      assert.equal(noise.answer,null);assert.equal(noise.context,extra.context);
       const followTable=await turn("What now?","en",noise.context);
       assert.match(followTable.answer,/crystal, book, goblet, knife/);
       assert.doesNotMatch(followTable.answer,/ankh/i);
@@ -206,6 +206,23 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     try{await assert.rejects(ready(forbidden),/RADIO_UNAVAILABLE/);}finally{forbidden.disconnect();}
     await Promise.all([ready(phone),ready(receiver)]);
     const firstId=phone.id;
+    if(!real){
+      const saved={text:"Was jetzt?",key:crypto.randomUUID(),kind:"question"};
+      await pg.query("UPDATE krampus_radio_state SET question=$1 WHERE session_id=$2",[saved,session]);
+      for(const cancel of [true,false]){
+        const {ticket}=await phone.timeout(2000).emitWithAck("transmit");
+        assert.equal((await call(base+"/session/"+session)).question.key,saved.key);
+        phone.emit("end");
+        const old=process.env.KRAMPUS_SPEECH_URL;
+        process.env.KRAMPUS_SPEECH_URL="http://127.0.0.1:1";
+        try{
+          const reply=await call("/krampus-radio/question",{ticket,cancel,data:cancel?"":"AAAA"});
+          assert.equal(reply.ignored,true);
+          assert.deepEqual((await call(base+"/session/"+session)).question,saved);
+        }finally{if(old)process.env.KRAMPUS_SPEECH_URL=old;else delete process.env.KRAMPUS_SPEECH_URL;}
+      }
+      await pg.query("UPDATE krampus_radio_state SET question=null WHERE session_id=$1",[session]);
+    }
     for(let i=0;i<2;i++){
       const {ticket}=await phone.timeout(2000).emitWithAck("transmit");assert.ok(ticket);
       const frame=new Promise(resolve=>receiver.once("pcm",resolve));phone.emit("pcm",Buffer.from([1,0,2,0]));
@@ -615,7 +632,16 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   await pg.query("UPDATE krampus_radio_state SET puzzle='crystal' WHERE session_id=$1",[session]);
   const scopeDraft=await call(base+"/draft",{...turn,question:"Gitter"});
   assert.equal((await call(base+"/"+scopeDraft.id+"/status")).status,"draft");
-  await call(base+"/listen",{session});
+  const tap=await call(base+"/listen",{session});
+  await call("/krampus-radio/recording",{ticket:tap.ticket});
+  assert.equal((await call(base+"/"+scopeDraft.id+"/status")).status,"draft");
+  await call("/krampus-radio/question",{ticket:tap.ticket,data:"",cancel:true});
+  assert.equal((await call(base+"/"+scopeDraft.id+"/status")).status,"draft");
+  const valid=await call(base+"/listen",{session});
+  const nativeFetch=globalThis.fetch;
+  const speech=t.mock.method(globalThis,"fetch",(url,opts)=>String(url).endsWith("/hear/auto")
+    ?Promise.resolve(Response.json({text:"Мы нашли маску",language:"ru",unclear:false})):nativeFetch(url,opts));
+  try{await call("/krampus-radio/question",{ticket:valid.ticket,data:"AAAA"});}finally{speech.mock.restore();}
   assert.equal((await call(base+"/"+scopeDraft.id+"/status")).status,"expired");
   if(real){
     for(let i=0;i<2;i++){
@@ -665,6 +691,19 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     await call("/agent-radio/"+d.id+"/claim",{});await call("/agent-radio/"+d.id+"/claim",{},409);
     await call("/agent-radio/"+d.id+"/start",{});await call("/agent-radio/"+d.id+"/finish",{});
   }
+  if(!real){
+    assert.equal((await call(base+"/session/"+session)).replay.id,d.id);
+    const repeated=await call(base+"/"+d.id+"/repeat",{session});
+    assert.ok(repeated.ok);assert.notEqual(repeated.id,d.id);
+    await call(base+"/"+d.id+"/repeat",{session},409);
+    const copy=await fetch(origin+"/api"+base+"/"+repeated.id+"/audio");
+    const original=await fetch(origin+"/api"+base+"/"+d.id+"/audio");
+    assert.deepEqual(Buffer.from(await copy.arrayBuffer()),Buffer.from(await original.arrayBuffer()));
+    for(const action of ["claim","start","finish"])await call("/agent-radio/"+repeated.id+"/"+action,{});
+    assert.equal((await call(base+"/session/"+session)).replay.id,repeated.id);
+    await call(base+"/"+d.id+"/repeat",{session},409);
+    await call(base+"/"+repeated.id+"/repeat",{session:crypto.randomUUID()},409);
+  }
   const discarded=await call(base+"/draft",input);
   await call(base+"/"+discarded.id+"/reject",{});await call(base+"/"+discarded.id+"/send",{},409);
   const expired=await call(base+"/draft",input);
@@ -680,9 +719,10 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const prevSpeech=process.env.KRAMPUS_SPEECH_URL;
     try{
       process.env.KRAMPUS_SPEECH_URL="http://127.0.0.1:1";
+      const existing=(await call(base+"/session/"+session)).question;
       const listen=await call(base+"/listen",{session});
-      await call("/krampus-radio/question",{ticket:listen.ticket,data:"AAAA"});
-      assert.equal((await call(base+"/session/"+session)).question.kind,"unclear");
+      assert.equal((await call("/krampus-radio/question",{ticket:listen.ticket,data:"AAAA"})).ignored,true);
+      assert.deepEqual((await call(base+"/session/"+session)).question,existing);
       await call(base+"/draft",{...input,answer:"Новая запись для проверки отказа."},503);
       await call(base+"/draft",{...input,level:2});
     }finally{if(prevSpeech)process.env.KRAMPUS_SPEECH_URL=prevSpeech;else delete process.env.KRAMPUS_SPEECH_URL;}

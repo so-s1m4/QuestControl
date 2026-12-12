@@ -134,7 +134,8 @@ export async function coach(book,question,requested,call=requestLuna){
     const done=rule?.done||proposed.done?.trim()||"Нет подтверждённых действий.";
     const problem=rule?.problem||proposed.problem?.trim()||"Команда просит следующий шаг.";
     const card=book.cards.find(c=>c.id===stage.split("/")[0]);
-    if(!card||!Object.hasOwn(input.options,stage)||!acceptable(answer,input.dialogue)||rule&&!rule.matches(answer))return backup();
+    const wrongScript=book.language==="ru"?!/[а-яё]/iu.test(answer):/[а-яё]/iu.test(answer);
+    if(wrongScript||!card||!Object.hasOwn(input.options,stage)||!acceptable(answer,input.dialogue)||rule&&!rule.matches(answer))return backup();
     const verdict=await call(key,review,JSON.stringify({...input,proposed:{stage,answer}}),"radio_check",{allowed:{type:"boolean"}});
     trace.writing={instructions:review,status:verdict.allowed===true?"accepted":"fallback"};
     if(verdict.allowed!==true)return backup();

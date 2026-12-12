@@ -14,7 +14,7 @@ type Card={tileHints?:Record<string,string>[];spoilers?:string;guideEnd?:Record<
 type Book={conversation_enabled?:boolean;writer:string;microphone:string;output_device:string;enabled:boolean;language:string;voice:string;ttl:number;cards:Card[];revision:number;game_id:string};
 type LunaTrace={writing?:{status:string;input:unknown;proposed?:string};session:string;question:string;dialogue:{role:string;text:string}[];status?:"sent"|"cached"|"failed";model?:string;instructions?:string;input?:unknown;result?:unknown};
 type Question={corrected?:string;evidence?:string;phase?:string;key:string;text:string;kind:string;ms:number};
-type State={actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
+type State={replay?:{id:string;answer:string;status:string};actions?:{action:string;observed_at:string}[];automatic:boolean;epoch:number;puzzle:string|null;question:Question|null};
 type Draft={id:string;answer:string;level:number;expires:string;status:string;accepted_at?:string;started_at?:string;finished_at?:string};
 const actionNames:Record<string,string>={pulledRope:"Натяжение верёвки",activatedMask:"Срабатывание маски",triggeredTooth:"Геркон у зуба медведя",reachedTileThreshold:"Порог пятнашек"};
 const labels:Record<string,string>={draft:"Готова к подтверждению",queued:"Передаём агенту",accepted:"Агент принял команду",started:"Начато воспроизведение",finished:"Воспроизведение завершено",error:"Ошибка доставки или проигрывателя",unknown:"Нет подтверждения от проигрывателя",expired:"Команда устарела",rejected:"Отклонено"};
@@ -76,6 +76,9 @@ const labels:Record<string,string>={draft:"Готова к подтвержде�
 <button [disabled]="busy" (click)="save()">Сохранить</button></fieldset>}
 @if(!book.enabled){<small>Рация выключена</small>}
 @if(book.enabled){<small aria-live="polite">{{radioStatus}}</small><small>{{session?(book.microphone==='phone'?'Источник — телефон игроков':'Источник — микрофон устройства оператора'):'Для записи запустите игровую сессию'}}</small>
+@if(state?.replay;as last){
+<div class="radio-tools"><small>Последняя запись в комнате</small><p>{{last.answer}}</p>
+<button [disabled]="busy||last.status!=='finished'" (click)="repeat(last.id)">{{last.status==='finished'?'Повторить в комнате':'Воспроизводится…'}}</button></div>}
 @if(!questionKey && session){<p>{{phase==='recording'?'Команда задаёт вопрос…':phase==='processing'?'Распознаём вопрос…':'Ожидаем вопрос команды'}}</p>}
 @if(questionKey){<label>Вопрос команды<textarea [ngModel]="question" (ngModelChange)="correct($event)" (blur)="saveCorrection()" rows="2"></textarea></label>
 @if(alert){<p role="alert" class="alert">{{alert}} {{state?.question?.evidence}}</p>}
@@ -284,6 +287,13 @@ export class RadioComponent implements OnInit,OnDestroy{
   edit(){if(this.editing)return this.prepare(this.draft?.level,this.answer);
     return this.run(async()=>{if(this.draft)await this.post("/"+this.draft.id+"/reject",{});this.editing=true;if(this.audio)URL.revokeObjectURL(this.audio);this.audio="";});}
   reject(){return this.run(async()=>{await this.discard();this.questionKey="";this.qr="";this.alert="";this.questionKey=this.state?.question?.key||"";this.alert="Подсказка отклонена";});}
+  repeat(id:string){return this.run(async()=>{
+    const session=this.session;
+    const result=await this.post<{ok:boolean} >("/"+id+"/repeat",{session});
+    if(session!==this.session)return;
+    if(!result.ok)throw Error("Агент не принял повтор. Попробуйте ещё раз.");
+    if(this.state?.replay?.id===id)this.state.replay.status="queued";
+  });}
   send(){return this.run(async()=>{const d=this.draft;if(d?.status!=="draft"||this.editing||d.answer!==this.answer)return;d.status="queued";await this.post("/"+d.id+"/send",{});});}
   ngOnDestroy(){this.closeRadio();this.closed=true;clearTimeout(this.timer);this.clear();}
 }

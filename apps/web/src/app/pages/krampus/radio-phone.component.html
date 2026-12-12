@@ -9,7 +9,8 @@
       <p [attr.lang]="reply.language">{{reply.text || (de()?'Keine Sprache erkannt.':'Речь не распознана.')}}</p>
       <h2>{{de()?'Vorschlag von Krampus':'Что предлагает Крампус'}}</h2>
       <p [attr.lang]="reply.language">{{reply.answer || demoFallback(reply.kind,reply.language)}}</p>
-      @if(reply.audio){<audio controls preload="metadata" [src]="reply.audio" [attr.aria-label]="de()?'Stimme von Krampus anhören':'Послушать голос Крампуса'"></audio>}
+      @if(reply.audio){<audio #clip controls preload="metadata" [src]="reply.audio" [attr.aria-label]="de()?'Stimme von Krampus anhören':'Послушать голос Крампуса'"></audio>
+        <div class="demo-options"><button [disabled]="speaking()||busy()" (click)="clip.currentTime=0;clip.play()">{{de()?'Noch einmal hören':'Прослушать ещё раз'}}</button></div>}
       @if(reply.insight;as i){
         <details><summary>{{de()?'Hinweisstufe':'Конкретность'}} {{i.specificity}} / 5</summary>
           {{de()?'Grundlage':'Источник'}} · {{demoSource(i.source)}}<br>
