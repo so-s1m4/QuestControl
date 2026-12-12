@@ -1,3 +1,4 @@
+import {launchOptions} from "./vr-launch.js";
 import http from "node:http";
 
 const id = row => String(row?.sid ?? row?.id ?? "");
@@ -14,7 +15,8 @@ function stationIp(value) {
   return match && +match[1] > 1 && +match[1] < 255 && +match[1] !== 131 ? match[0] : null;
 }
 export function normalizeBoard(instances, sessions, games, telemetry = []) {
-  const catalog = array(games).map(g=>({id:id(g),name:text(g.name)||text(g.title)}))
+  const devices=array(instances);
+  const catalog = array(games).map(g=>({id:id(g),name:text(g.name)||text(g.title),launch:launchOptions(g,devices)}))
     .filter(g=>g.id && g.name).sort((a,b)=>a.name.localeCompare(b.name));
   const stations = array(instances).map(row=>{
     const name = (text(row.name)||text(row.hostname)).toUpperCase();
@@ -122,7 +124,7 @@ export function createBoard({deviceUrl,agent,readFrame=frameReader(agent),get=fe
     if(board.active.some(s=>!s.members.length)){
       for(const station of board.stations)if(!station.session && station.online)station.online=null;
     }
-    if(internal)return board;
+    if(internal)return {...board,launchGames:array(games)};
     for(const session of board.active){session.manageable=!!session.host && !!session.id && !!session.gameId;delete session.host;}
     const queue=board.stations.filter(s=>previews && s.ip && s.online!==false);
     async function worker(){

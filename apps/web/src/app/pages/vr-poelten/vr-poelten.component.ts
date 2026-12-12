@@ -8,7 +8,10 @@ type VrStatus={location:{id:string;name:string};device:{online:boolean;latencyMs
 type Station={name:string;online:boolean|null;error:string|null;battery:number|null;session:string|null;frame?:string|null};
 type Match={id:string;gameId:string;manageable:boolean;game:string;members:string[];duration:number|null;remaining:number|null};
 type Action="create"|"join"|"changepaidtime"|"terminate";
-type Board={desktop:boolean;options?:{mode:boolean;languages:Action[];codes?:Partial<Record<Action,string[]>>};stations:Station[];catalog:{id:string;name:string}[];active:Match[];commands:Action[]};
+type Mode="trial"|"paid"|"included";
+type Launch={prices:Partial<Record<Mode,string>>;languages:Record<string,number>;min:number;max:number;
+  times:number[];stations:string[];revision:string};
+type Board={desktop:boolean;options?:{native?:boolean;mode:boolean;languages:Action[];codes?:Partial<Record<Action,string[]>>};stations:Station[];catalog:{id:string;name:string;launch?:Launch}[];active:Match[];commands:Action[]};
 const base="/api/vr/sankt-poelten";
 const problems=(s:Station)=>s.online===false || !!s.error || (s.battery!==null && s.battery<=20);
 @Component({
@@ -54,7 +57,10 @@ export class VrPoeltenComponent implements OnDestroy {
   zoom=signal("");
   stations=computed(()=>this.board()?.stations??[]);
   focused=computed(()=>this.stations().find(s=>s.name===this.zoom()));
-  games=computed(()=>this.board()?.catalog.filter(g=>g.name.toLowerCase().includes(this.search().trim().toLowerCase()))??[]);
+  startable=computed(()=>this.board()?.catalog.filter(g=>!this.board()?.options?.native||g.launch)??[]);
+  launchInfo=computed(()=>this.action()==="create"&&this.board()?.options?.native?
+    this.startable().find(g=>g.id===this.game())?.launch:null);
+  games=computed(()=>this.startable().filter(g=>g.name.toLowerCase().includes(this.search().trim().toLowerCase()))??[]);
   readonly filters=[
     {name:"Все",test:(s:Station)=>true},
     {name:"В игре",test:(s:Station)=>!!s.session},
@@ -73,10 +79,10 @@ export class VrPoeltenComponent implements OnDestroy {
     pt:"Português",tr:"Türkçe",cs:"Čeština",bg:"Български",uk:"Українська",pl:"Polski",
     lv:"Latviešu",sk:"Slovenčina",nl:"Nederlands",hu:"Magyar",he:"עברית"
   };
-  languages=computed(()=>(this.board()?.options?.codes?.[this.action()]??["de","en","ru"])
+  languages=computed(()=>(this.launchInfo()?Object.keys(this.launchInfo()!.languages):this.board()?.options?.codes?.[this.action()]??["de","en","ru"])
     .map(code=>({code,name:this.names[code]??code})));
   language=signal("de");
-  mode=signal<"paid"|"trial"|null>(null);
+  mode=signal<Mode|null>(null);
   individual=signal(false);
   overrides=signal<Record<string,string>>({});
   stationLanguage(name:string){return this.overrides()[name]??this.language();}
@@ -95,10 +101,30 @@ export class VrPoeltenComponent implements OnDestroy {
   sending=signal(false);
   message=signal("");
   gameTitle=computed(()=>this.target()?.game||this.board()?.catalog.find(g=>g.id===this.game())?.name);
-  available=computed(()=>this.stations().filter(this.filters[2].test));
+  available=computed(()=>this.stations().filter(s=>this.filters[2].test(s)&&
+    (!this.launchInfo()||this.launchInfo()!.stations.includes(s.name))));
+  private revision="";
+  chooseGame(id:string){
+    this.game.set(id);
+    const info=this.launchInfo();
+    this.revision=info?.revision??"";
+    this.chosen.set([]);
+    this.mode.set(info?(info.prices.trial?"trial":info.prices.included?"included":"paid"):
+      this.action()==="create"&&this.board()?.options?.mode?"trial":null);
+    this.setDefault(this.languages().find(l=>l.code==="de")?.code??this.languages()[0]?.code??"");
+    this.minutes.set(info&&!info.times.includes(60)?info.times[0]:60);
+  }
+  modeTitle=computed(()=>this.mode()==="paid"?"Платно":this.mode()==="included"?"Включено":"Trial");
+  price=computed(()=>this.launchInfo()?.prices[this.mode()??"trial"]);
+
   valid=computed(()=>{
     const a=this.action(), b=this.board(), t=this.target();
     if(!b?.commands.includes(a)||!this.gameTitle()||this.sending())return false;
+    if(a==="create"&&b.options?.native){
+      const info=this.launchInfo();
+      if(!info||this.revision!==info.revision||!this.price()||!info.times.includes(this.minutes())||
+        this.chosen().length<info.min||this.chosen().length>info.max)return false;
+    }
     if(a==="create" && !!b.options?.mode!==!!this.mode())return false;
     if(this.individual()!==!!b.options?.languages.includes(a))return false;
     if((a==="create"||this.individual()) && [this.language(),...Object.values(this.assignments())].some(code=>!this.languages().some(l=>l.code===code)))return false;
@@ -107,11 +133,9 @@ export class VrPoeltenComponent implements OnDestroy {
     return a==="terminate"||a==="join"||(Number.isInteger(this.minutes()) && this.minutes()>0 && this.minutes()<=180);
   });
   openAction(dialog:HTMLDialogElement,a:Action,item:Match|null=null,game=""){
-    this.target.set(item);this.action.set(a);this.game.set(item?.gameId||game);
-    this.mode.set(a==="create" && this.board()?.options?.mode?"paid":null);
+    this.target.set(item);this.action.set(a);this.chooseGame(item?.gameId||game);
     this.individual.set(!!this.board()?.options?.languages.includes(a));
-    this.setDefault(this.languages().find(l=>l.code==="de")?.code??this.languages()[0]?.code??"");
-    this.chosen.set([]);this.minutes.set(60);this.confirming.set(false);this.message.set("");
+    this.confirming.set(false);this.message.set("");
     dialog.showModal();
   }
   choose(n:string){
@@ -125,13 +149,13 @@ export class VrPoeltenComponent implements OnDestroy {
     if(!this.confirming()){this.confirming.set(true);return;}
     const action=this.action(),target=this.target();
     const cmd={nonce:crypto.randomUUID(),confirmed:true,action,game:this.game(),session:target?.id,
-      mode:this.mode()??undefined,languages:this.individual()?this.assignments():undefined,
+      revision:this.revision||undefined,mode:this.mode()??undefined,languages:this.individual()?this.assignments():undefined,
       members:target?.members,stations:this.chosen(),language:action==="create"?this.language():undefined,
       minutes:action==="create"||action==="changepaidtime"?this.minutes():undefined};
     this.sending.set(true);
     this.requests.add(this.http.post(base+"/command",cmd).pipe(timeout(15000),finalize(()=>{this.sending.set(false);dialog.close();this.load();}))
       .subscribe({next:()=>this.message.set("Запрос передан. Проверьте состояние игры после обновления."),
-        error:e=>this.message.set(e.status===409?"Команда остановлена. Обновите данные и проверьте сессию.":e.status===400||e.status===403?"Команда недоступна.":"Результат неизвестен. Проверьте ARVI перед повтором.")}));
+        error:e=>this.message.set(e.status===422?"ARVI отклонил запуск. Проверьте доступность игры и лицензию.":e.status===409?"Команда остановлена. Обновите данные и проверьте сессию.":e.status===400||e.status===403?"Команда недоступна.":"Результат неизвестен. Проверьте ARVI перед повтором.")}));
   }
   constructor(){
     this.requests.add(this.route.queryParamMap.subscribe(params=>this.selected.set(params.get("session")||"")));

@@ -1,3 +1,4 @@
+import {nativeCreate,launchGame} from "./vr-launch.js";
 import {targetFor,desktopTicket,desktopHost,panelTicket,withDesktopAction} from "./vr-desktop.js";
 import {vrLogin,registerVrLogin} from "./vr-login.js";
 import { profiles, parseCommand, planCommand, dispatch as dispatchVr } from "./vr-commands.js";
@@ -4055,7 +4056,7 @@ const vrSocksAgent=new SocksProxyAgent(env.VR_SANKT_POELTEN_SOCKS_URL);
 const vrScreenCache=new Map();
 const vrBoard=createBoard({deviceUrl:vrPoelten.deviceUrl,agent:vrSocksAgent});
 const vrBoardOwners=new Map();
-const vrProfiles=profiles(process.env.VR_SANKT_POELTEN_COMMANDS);
+const vrProfiles={create:nativeCreate,...profiles(process.env.VR_SANKT_POELTEN_COMMANDS)};
 const arviLogin=vrLogin({db,redis,encrypt:encryptSetting,decrypt:decryptSetting,deviceUrl:vrPoelten.deviceUrl});
 registerVrLogin(app,{auth,isOwner,audit,login:arviLogin});
 async function vrBoardAccess(req,res,next){
@@ -4071,7 +4072,7 @@ async function vrBoardAccess(req,res,next){
     if(personal){
       req.vrBoard={location,sessionId,headers:JSON.parse(personal)};
     }else{
-      const automatic=(req.method==="GET" || req.path==="/vr/sankt-poelten/desktop") && await arviLogin.current().catch(()=>null);
+      const automatic=(req.method==="GET" || req.path==="/vr/sankt-poelten/desktop" || (req.path==="/vr/sankt-poelten/command"&&req.body?.action==="create"&&vrProfiles.create.native)) && await arviLogin.current().catch(()=>null);
       if(!automatic)return res.status(409).json({error:"LOGIN"});
       req.vrBoard={location,...automatic};
     }
@@ -4091,7 +4092,7 @@ app.post("/vr/sankt-poelten/desktop",auth,permit("local_sites:open"),permit("dev
   }catch{return res.status(503).json({error:"OFFLINE"});}
 });
 app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("devices:command"),vrBoardAccess,async(req,res)=>{
-  const {location,headers}=req.vrBoard;
+  const {location,headers,sessionId}=req.vrBoard;
   try{
     const cmd=parseCommand(req.body,vrProfiles);
     if(!await redis.set("vr-once:"+cmd.nonce,"1","EX",3600,"NX"))return res.status(409).json({error:"DUPLICATE"});
@@ -4099,9 +4100,12 @@ app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("dev
     const current=await vrBoard(headers,false,null,true);
     const plan=planCommand(cmd,current,vrProfiles);
     await audit(req,"vr."+cmd.action+".request","location",location.id,null,cmd);
-    await dispatchVr(plan,headers,vrSocksAgent);
+    if(plan.native)await launchGame(plan,headers,vrPoelten.deviceUrl);
+    else await dispatchVr(plan,headers,vrSocksAgent);
     res.status(202).json({accepted:true});
   }catch(error){
+    if(error.message==="REJECTED")return res.status(422).json({error:"ARVI_REJECTED"});
+    if(error.message==="LOGIN" && sessionId.startsWith("vr-login:"))await arviLogin.expire(sessionId).catch(()=>{});
     const code=["INVALID","CHANGED","LOGIN","FORMAT"].includes(error.message)?error.message:"UNKNOWN";
     res.status(code==="INVALID"?400:code==="UNKNOWN"?502:409).json({error:code});
   }
@@ -4123,8 +4127,9 @@ app.get("/vr/sankt-poelten/board",auth,permit("local_sites:open"),boardLimit,vrB
     }
     const board=await owner.pending;
     await cacheVrGames(redis,req.vrBoard.location.id,board.active).catch(()=>{});
-    const commands=!sessionId.startsWith("vr-login:")&&hasPermission(req.user,"devices:command")?Object.keys(vrProfiles):[];
-    const options={mode:commands.includes("create")&&!!vrProfiles.create.fields.mode,
+    const commands=hasPermission(req.user,"devices:command")?Object.keys(vrProfiles)
+      .filter(action=>!sessionId.startsWith("vr-login:")||vrProfiles[action].native):[];
+    const options={native:!!vrProfiles.create.native,mode:commands.includes("create")&&!!vrProfiles.create.fields.mode,
       languages:commands.filter(action=>vrProfiles[action].fields.languages),
       codes:Object.fromEntries(commands.filter(a=>vrProfiles[a].codes).map(a=>[a,Object.keys(vrProfiles[a].codes)]))};
     res.json({...board,desktop:hasPermission(req.user,"devices:command"),commands,options,stations:previews?board.stations:board.stations.map(({frame,...s})=>s)});

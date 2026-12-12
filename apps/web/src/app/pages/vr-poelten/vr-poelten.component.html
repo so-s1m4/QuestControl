@@ -110,7 +110,7 @@
       @if(target();as match){<strong>{{match.game}}</strong><span>{{match.members.join(" · ")}}</span>}
       @if(confirming()){
         @if(action()==="create"){
-          <strong>{{gameTitle()}} @if(mode()){ · {{mode()==='paid'?'Платно':'Trial'}} }</strong>
+          <strong>{{gameTitle()}} @if(mode()){ · {{modeTitle()}} {{price()}} }</strong>
           @if(!individual()){<span>Язык · {{language().toUpperCase()}}</span>}
         }
         @if(individual()){
@@ -122,14 +122,15 @@
         <button (click)="confirming.set(false)" [disabled]="sending()">Назад</button>
       }@else{
         @if(action()==="create"){
-          <label>Игра<select [value]="game()" (change)="game.set($any($event.target).value)">
+          <label>Игра<select [value]="game()" (change)="chooseGame($any($event.target).value)">
             <option value="">Выберите игру</option>
-            @for(g of board()?.catalog;track $index){<option [value]="g.id" [selected]="g.id===game()">{{g.name}}</option>}
+            @for(g of startable();track g.id){<option [value]="g.id" [selected]="g.id===game()">{{g.name}}</option>}
           </select></label>
           @if(mode()){
             <div class="modes" role="group" aria-label="Режим игры">
-              <button [attr.aria-pressed]="mode()==='paid'" (click)="mode.set('paid')">Платно</button>
-              <button [attr.aria-pressed]="mode()==='trial'" (click)="mode.set('trial')">Trial</button>
+              @if(!launchInfo()||launchInfo()?.prices?.paid){<button [attr.aria-pressed]="mode()==='paid'" (click)="mode.set('paid')">Платно</button>}
+              @if(!launchInfo()||launchInfo()?.prices?.trial){<button [attr.aria-pressed]="mode()==='trial'" (click)="mode.set('trial')">Trial</button>}
+              @if(launchInfo()?.prices?.included){<span>Включено</span>}
             </div>
           }
         }
@@ -141,10 +142,16 @@
           </label>
         }
         @if(action()==="create"||action()==="changepaidtime"){
-          <label>Общее время в минутах<input type="number" min="1" max="180" [value]="minutes()" (input)="minutes.set($any($event.target).valueAsNumber)"></label>
+          @if(launchInfo();as info){
+            <label>Время игры<select [value]="minutes()" (change)="minutes.set(+$any($event.target).value)">
+              @for(m of info.times;track m){<option [value]="m" [selected]="minutes()===m">{{m}} мин</option>}
+            </select></label>
+            <strong>{{price()}}</strong>
+          }@else{
+          <label>Общее время в минутах<input type="number" min="1" max="180" [value]="minutes()" (input)="minutes.set($any($event.target).valueAsNumber)"></label>}
         }
         @if(action()==="create"||action()==="join"){
-          <div>Свободные станции</div>
+          <div>Свободные станции @if(launchInfo();as info){ · Игроков от {{info.min}} до {{info.max}} · Выбрано {{chosen().length}}}</div>
           <div class="filters">@for(s of available();track s.name){
             <button [attr.aria-pressed]="chosen().includes(s.name)" (click)="choose(s.name)">{{s.name}}</button>
           }@empty{Нет доступных станций}</div>
@@ -163,7 +170,7 @@
           }
         }
       }
-      <button class="primary" (click)="submit(editor)" [disabled]="!valid()">{{sending()?"Отправляем…":confirming()?"Подтвердить":"Проверить"}}</button>
+      <button class="primary" (click)="submit(editor)" [disabled]="!valid()">{{sending()?"Отправляем…":confirming()?(action()==="create"?(mode()==="paid"?"Запустить платно":"Запустить игру"):"Подтвердить"):"Проверить"}}</button>
     </div>
   </dialog>
   <app-vr-desktop #remote />

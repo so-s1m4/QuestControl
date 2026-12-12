@@ -1,8 +1,9 @@
+import {createQuery} from "./vr-launch.js";
 import http from "node:http";
 import { z } from "zod";
 
 const key=z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,31}$/);
-const lang=z.enum(["de","en","ru","es","fr","it","zh-Hans","ja","zh-Hant","ar","hi","id","pt","tr","cs","bg","uk","pl","lv","sk","nl","hu","he"]);
+const lang=z.enum(["de","en","ru","es","fr","it","zh-Hans","ja","zh-Hant","ar","hi","id","pt","tr","cs","bg","uk","pl","lv","sk","nl","hu","he","el","lt","az","da","fi","ko","nn","ro","sr","sl","sv","th","vi"]);
 const wireValue=z.string().regex(/^[A-Za-z0-9_-]{1,32}$/);
 const profile=z.object({
   codes:z.record(lang,wireValue).optional(),
@@ -40,7 +41,8 @@ const sid=z.string().min(1).max(128);
 
 const station=z.string().regex(/^SP(0[6-9]|1[0-3])$/);
 const input=z.object({
-  mode:z.enum(["paid","trial"]).optional(),
+  mode:z.enum(["paid","trial","included"]).optional(),
+  revision:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   languages:z.record(station,lang).optional(),
   action:z.enum(["create","join","changepaidtime","terminate"]),
   nonce:z.string().uuid(),confirmed:z.literal(true),
@@ -56,6 +58,11 @@ export function parseCommand(body,enabled){
   const config=enabled[action];
   if(Boolean(config.fields.mode)!==Boolean(mode) || Boolean(config.fields.languages)!==Boolean(languages))throw Error("INVALID");
   if(languages && (Object.keys(languages).length!==stations.length || stations.some(n=>!Object.hasOwn(languages,n))))throw Error("INVALID");
+  if(config.native){
+    if(!cmd.data.revision)throw Error("INVALID");
+    return cmd.data;
+  }
+  if(mode==="included")throw Error("INVALID");
   const codes=config.codes??{de:"de",en:"en",ru:"ru"};
   if([cmd.data.language,...Object.values(languages??{})].some(code=>code&&!Object.hasOwn(codes,code)))throw Error("INVALID");
   return cmd.data;
@@ -72,6 +79,7 @@ export function planCommand(cmd,board,enabled){
   let host;
   if(action==="create"){
     if(!language || !minutes || !board.catalog.some(g=>g.id===game) || session)throw Error("INVALID");
+    if(config.native)return createQuery(cmd,board,selected);
     host=selected[0].ip;
   }else{
     const current=board.active.find(s=>s.id===session);
