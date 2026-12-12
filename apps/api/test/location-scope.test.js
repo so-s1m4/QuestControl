@@ -12,7 +12,7 @@ test("dashboard and bookings respect the selected location and intersect it with
   try {
     await pg.exec(`
       CREATE TABLE locations (id uuid PRIMARY KEY,name text,timezone text,external_id text);
-      CREATE TABLE rooms (id integer PRIMARY KEY,location_id uuid,name text,status text);
+      CREATE TABLE rooms (id integer PRIMARY KEY,location_id uuid,name text,status text,kind text DEFAULT 'VR');
       CREATE TABLE bookings (id integer PRIMARY KEY,room_id integer,customer_name text,starts_at timestamptz,players integer,amount_cents integer,external_source text);
       CREATE TABLE devices (id integer PRIMARY KEY,room_id integer,status text,last_seen timestamptz);
       CREATE TABLE work_shifts (id integer PRIMARY KEY,user_id uuid,location_id uuid,starts_at timestamptz,ends_at timestamptz,responsibility text);
@@ -33,6 +33,8 @@ test("dashboard and bookings respect the selected location and intersect it with
     const externalLookups = [];
     const dependencies = {
       z, db: pg, app: { get: (path, ...args) => handlers.set(path, args.at(-1)) }, auth() {}, permit() {},
+      hasPermission: user => user.role === "OWNER",
+      vrPoeltenLocation: async () => ({ id: locationB }),
       isOwner: req => req.user.role === "OWNER",
       dashboardExternalBookings: async locations => { externalLookups.push(locations.map(location => location.id)); return []; },
     };
@@ -56,6 +58,9 @@ test("dashboard and bookings respect the selected location and intersect it with
     assert.deepEqual(forbidden.bookings, []);
     assert.deepEqual(forbidden.myShifts, []);
     assert.deepEqual(externalLookups.pop(), []);
+    const all = (await get("/bookings", "OWNER")).body;
+    assert.equal(all.find(b => b.location_id === locationA).vrBooking, undefined);
+    assert.deepEqual(all.find(b => b.location_id === locationB).vrBooking, {ref:{source:"local",id:2},canStart:true});
     assert.deepEqual((await get("/bookings", "OPERATOR", locationB)).body, []);
     assert.deepEqual((await get("/bookings", "OPERATOR")).body.map(booking => booking.location_id), [locationA]);
     assert.equal((await get("/bookings", "OWNER", "invalid")).statusCode, 400);

@@ -75,6 +75,8 @@ test("the day and month endpoints keep mixed bookings visible and reserve HTTP 5
       return { rows: [] };
     } },
     timeToGrowId: z.string().regex(/^[a-z0-9]{26}$/),
+    hasPermission: (_, permission) => permission === "local_sites:open",
+    vrPoeltenLocation: async () => ({ external_id: clubId }),
     timeToGrowClubAllowed: async () => allowed,
     timeToGrowConfig: async () => ({ jwt: "configured", paths: { bookings: "day", calendar: "month" } }),
     timeToGrowJwt: null, timeToGrowPath: path => path,
@@ -103,6 +105,7 @@ test("the day and month endpoints keep mixed bookings visible and reserve HTTP 5
     assert.equal(body.data.length, 3);
     assert.equal(body.data[0].amountCents, 0);
     assert.equal(body.data[0].canImport, true);
+    assert.deepEqual(body.data[0].vrBooking, {ref:{source:"ttg",id:bookingId,clubId,date},canStart:false});
     assert.match(body.data[0].checkInPath, /^\/reception\/checkin\/v2\./);
     assert.equal(body.data[1].customerName, "Walk-in");
     assert.equal(body.data[1].startsAt, "");
