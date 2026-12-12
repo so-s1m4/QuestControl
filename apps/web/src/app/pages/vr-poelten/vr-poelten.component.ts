@@ -1,3 +1,4 @@
+import {VrDesktopComponent} from "./vr-desktop.component";
 import { Component, OnDestroy, computed, inject, signal, HostListener } from "@angular/core";
 import { HttpClient } from "@angular/common/http";
 import { ActivatedRoute, Router, RouterLink } from "@angular/router";
@@ -7,11 +8,11 @@ type VrStatus={location:{id:string;name:string};device:{online:boolean;latencyMs
 type Station={name:string;online:boolean|null;error:string|null;battery:number|null;session:string|null;frame?:string|null};
 type Match={id:string;gameId:string;manageable:boolean;game:string;members:string[];duration:number|null;remaining:number|null};
 type Action="create"|"join"|"changepaidtime"|"terminate";
-type Board={options?:{mode:boolean;languages:Action[];codes?:Partial<Record<Action,string[]>>};stations:Station[];catalog:{id:string;name:string}[];active:Match[];commands:Action[]};
+type Board={desktop:boolean;options?:{mode:boolean;languages:Action[];codes?:Partial<Record<Action,string[]>>};stations:Station[];catalog:{id:string;name:string}[];active:Match[];commands:Action[]};
 const base="/api/vr/sankt-poelten";
 const problems=(s:Station)=>s.online===false || !!s.error || (s.battery!==null && s.battery<=20);
 @Component({
-  selector:"app-vr-poelten", standalone:true, imports:[RouterLink],
+  selector:"app-vr-poelten", standalone:true, imports:[RouterLink,VrDesktopComponent],
   templateUrl:"./vr-poelten.component.html",styleUrl:"./vr-poelten.component.css"
 })
 export class VrPoeltenComponent implements OnDestroy {
@@ -37,7 +38,7 @@ export class VrPoeltenComponent implements OnDestroy {
   readonly problems=problems;
   private http=inject(HttpClient);
   private requests=new Subscription();
-  private timer=setInterval(()=>this.load(),6000);
+  private timer=setInterval(()=>this.load(),1000);
   private lastCheck=0;
   private checking=false;
   status=signal<VrStatus|null>(null);

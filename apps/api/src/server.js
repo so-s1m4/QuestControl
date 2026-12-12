@@ -1,3 +1,4 @@
+import {targetFor,desktopTicket,desktopHost} from "./vr-desktop.js";
 import {vrLogin,registerVrLogin} from "./vr-login.js";
 import { profiles, parseCommand, planCommand, dispatch as dispatchVr } from "./vr-commands.js";
 import { activeSessions, cacheVrGames } from "./active-sessions.js";
@@ -148,7 +149,7 @@ const krampusRoomPath=/^\/rooms\/[0-9a-f-]{36}\/krampus(?:-radio|-power)?(?:\/|$
 const krampusSharedPath=new RegExp("^/rooms/"+krampusRoomId+"/(?:doorbell-calls|voice-hints)(?:/|$)","i");
 app.use(rateLimit({ windowMs: 60_000, limit: 180, standardHeaders: true, legacyHeaders: false,
   skip:req=>/^\/(?:krampus|krampus-radio|agent-radio)(?:\/|$)/i.test(req.path)||krampusRoomPath.test(req.path)
-    ||krampusSharedPath.test(req.path)||req.path.startsWith("/vr/sankt-poelten/proxy/") }));
+    ||krampusSharedPath.test(req.path)||(req.method==="GET"&&req.path==="/vr/sankt-poelten/board")||req.path.startsWith("/vr/sankt-poelten/proxy/") }));
 
 const server = http.createServer(app);
 const vrVncServer = new WebSocketServer({ noServer:true });
@@ -4070,13 +4071,24 @@ async function vrBoardAccess(req,res,next){
     if(personal){
       req.vrBoard={location,sessionId,headers:JSON.parse(personal)};
     }else{
-      const automatic=req.method==="GET" && await arviLogin.current().catch(()=>null);
+      const automatic=(req.method==="GET" || req.path==="/vr/sankt-poelten/desktop") && await arviLogin.current().catch(()=>null);
       if(!automatic)return res.status(409).json({error:"LOGIN"});
       req.vrBoard={location,...automatic};
     }
     next();
   } catch {res.status(503).json({error:"OFFLINE"});}
 }
+app.post("/vr/sankt-poelten/desktop",auth,permit("local_sites:open"),permit("devices:command"),vrBoardAccess,async(req,res)=>{
+  const {location,headers}=req.vrBoard;
+  try{
+    const board=await vrBoard(headers,false,null,true);
+    const station=req.body?.station;
+    const host=targetFor(board.stations,station);
+    if(!host)return res.status(409).json({error:"STATION_UNAVAILABLE"});
+    await audit(req,"vr.desktop.open","location",location.id,null,{station});
+    res.json({ticket:await desktopTicket(redis,host,req.user.sub,location.id)});
+  }catch{return res.status(503).json({error:"OFFLINE"});}
+});
 app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("devices:command"),vrBoardAccess,async(req,res)=>{
   const {location,headers}=req.vrBoard;
   try{
@@ -4093,7 +4105,9 @@ app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("dev
     res.status(code==="INVALID"?400:code==="UNKNOWN"?502:409).json({error:code});
   }
 });
-app.get("/vr/sankt-poelten/board",auth,permit("local_sites:open"),vrBoardAccess,async(req,res)=>{
+// Operators at the venue share a public IP. Count the one-second polling per account.
+const boardLimit=rateLimit({windowMs:60_000,limit:180,keyGenerator:req=>String(req.user.sub),standardHeaders:true,legacyHeaders:false});
+app.get("/vr/sankt-poelten/board",auth,permit("local_sites:open"),boardLimit,vrBoardAccess,async(req,res)=>{
   const {sessionId,headers}=req.vrBoard;
   try {
     let owner=vrBoardOwners.get(sessionId);
@@ -4112,7 +4126,7 @@ app.get("/vr/sankt-poelten/board",auth,permit("local_sites:open"),vrBoardAccess,
     const options={mode:commands.includes("create")&&!!vrProfiles.create.fields.mode,
       languages:commands.filter(action=>vrProfiles[action].fields.languages),
       codes:Object.fromEntries(commands.filter(a=>vrProfiles[a].codes).map(a=>[a,Object.keys(vrProfiles[a].codes)]))};
-    res.json({...board,commands,options,stations:previews?board.stations:board.stations.map(({frame,...s})=>s)});
+    res.json({...board,desktop:hasPermission(req.user,"devices:command"),commands,options,stations:previews?board.stations:board.stations.map(({frame,...s})=>s)});
   } catch(error) {
     if(error.message==="LOGIN"){
       if(sessionId.startsWith("vr-login:"))await arviLogin.expire(sessionId).catch(()=>{});
@@ -4289,7 +4303,7 @@ app.post("/vr/sankt-poelten/launch",auth,permit("local_sites:open"),async(req,re
   if(location===false) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
   if(!location) return res.status(404).json({error:"VR_LOCATION_NOT_FOUND"});
   const ticket=crypto.randomBytes(32).toString("base64url");
-  await redis.setex(`vr-launch:${ticket}`,60,JSON.stringify({userId:req.user.sub,locationId:location.id}));
+  await redis.setex(`vr-launch:${ticket}`,60,JSON.stringify({userId:req.user.sub,locationId:location.id,desktop:hasPermission(req.user,"devices:command")}));
   await audit(req,"vr.panel.launch","location",location.id,null,{provider:"ARVI"});
   res.json({url:`/api/vr/sankt-poelten/panel/content/79/index?ticket=${ticket}`,expiresIn:60});
 });
@@ -5157,12 +5171,13 @@ server.on("upgrade",async(req,socket,head)=>{
   let parsed;
   try { parsed=new URL(req.url,"http://local"); } catch { return; }
   if(parsed.pathname!=="/vr/sankt-poelten/vnc") return;
-  const sessionId=String(req.headers.cookie||"").split(/;\s*/).find(value=>value.startsWith("quest_vr_poelten="))?.slice("quest_vr_poelten=".length);
-  const host=vrPrivateHost(parsed.searchParams.get("stationHost"));
-  if(!sessionId||!host||!(await redis.get(`vr-session:${sessionId}`))) return socket.destroy();
+  const host=await desktopHost(req,parsed,redis,vrPrivateHost).catch(()=>null);
+  if(!host)return socket.destroy();
   vrVncServer.handleUpgrade(req,socket,head,client=>{
-    const upstream=new WebSocket(`ws://${host}:22035/arvi/vrp2/websockettools/vnc`,{agent:vrSocksAgent});
+    const upstream=new WebSocket(`ws://${host}:22035/arvi/vrp2/websockettools/vnc`,{agent:vrSocksAgent,handshakeTimeout:6000});
     const close=()=>{if(client.readyState<2)client.close();if(upstream.readyState<2)upstream.close();};
+    const deadline=setTimeout(close,60*60_000).unref();
+    client.once("close",()=>clearTimeout(deadline));
     client.on("message",data=>{if(upstream.readyState===WebSocket.OPEN)upstream.send(data);});
     upstream.on("message",data=>{if(client.readyState===WebSocket.OPEN)client.send(data);});
     client.on("close",close); upstream.on("close",close); upstream.on("error",close); client.on("error",close);

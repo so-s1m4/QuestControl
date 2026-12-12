@@ -70,6 +70,9 @@
           }
           <div class="station-strip">
             <b><i [class.green]="s.session" [class.amber]="urgent(s)" [class.warn]="problems(s)" [class.unknown]="s.online===null&&!s.session"></i>{{s.name}}</b>
+            @if(board()?.desktop && s.online===true){
+              <button class="remote" [attr.aria-label]="'Управлять '+s.name" title="Мышь и клавиатура" (click)="remote.open(s.name)">VNC</button>
+            }
             <em [class.low]="s.battery!==null && s.battery<=20">
               <span class="battery"><span [style.width.%]="s.battery??0"></span></span>{{s.battery===null?"—":s.battery+"%"}}
             </em>
@@ -163,6 +166,7 @@
       <button class="primary" (click)="submit(editor)" [disabled]="!valid()">{{sending()?"Отправляем…":confirming()?"Подтвердить":"Проверить"}}</button>
     </div>
   </dialog>
+  <app-vr-desktop #remote />
   <dialog #viewer (close)="zoom.set('')">
     <div class="row"><strong>{{zoom()}}</strong><button (click)="viewer.close()">Закрыть</button></div>
     @if(focused()?.frame){<img [src]="focused()?.frame" alt="Превью станции">}@else{Кадр недоступен}

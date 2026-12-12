@@ -79,3 +79,7 @@ dialog img{width:100%;display:block}
 .assignments{display:grid;gap:8px}
 .fields .assignment{display:flex;align-items:center;justify-content:space-between;font-weight:600;gap:12px}
 .fields .assignment select{width:65%;padding:8px 10px}
+
+.station-strip .remote{pointer-events:auto;position:relative;z-index:2;cursor:pointer;color:inherit;font-size:12px;font-weight:650;line-height:1;border:1px solid var(--qc-line);padding:6px 9px;border-radius:7px;background:var(--qc-control)}
+.has-frame .station-strip .remote{background:#141414cc;border-color:#ffffff55;color:white}
+.station-strip .remote:hover{border-color:currentColor}

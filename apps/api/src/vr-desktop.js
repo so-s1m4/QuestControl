@@ -1,0 +1,31 @@
+import {randomBytes} from "node:crypto";
+
+export function targetFor(stations,name){
+  if(typeof name!=="string"||!/^SP(0[6-9]|1[0-3])$/.test(name))return null;
+  const station=stations.find(s=>s.name===name);
+  if(!station?.ip||station.online!==true||stations.filter(s=>s.ip===station.ip).length!==1)return null;
+  return station.ip;
+}
+
+// One-use browser protocol, not a URL parameter or reusable panel cookie.
+export async function desktopTicket(redis,host,userId,locationId){
+  const token="qc."+randomBytes(32).toString("base64url");
+  await redis.setex("vr-desktop:"+token,20,JSON.stringify({host,userId,locationId}));
+  return token;
+}
+
+export async function desktopHost(req,url,redis,privateHost){
+  if(req.headers.origin!=="https://"+req.headers.host)return null;
+  const token=req.headers["sec-websocket-protocol"]||"";
+  if(token.startsWith("qc.")){
+    if(!/^qc\.[\w-]{43}$/.test(token))return null;
+    const raw=await redis.getdel("vr-desktop:"+token);
+    return raw && privateHost(JSON.parse(raw).host);
+  }
+  const id=String(req.headers.cookie||"").split(/;\s*/).find(v=>v.startsWith("quest_vr_poelten="))?.split("=")[1];
+  const host=privateHost(url.searchParams.get("stationHost"));
+  if(!id||!host)return null;
+  const raw=await redis.get("vr-session:"+id);
+  if(!raw||!JSON.parse(raw).desktop)return null;
+  return (await redis.hvals("vr-catalog:station-ips")).includes(host)?host:null;
+}

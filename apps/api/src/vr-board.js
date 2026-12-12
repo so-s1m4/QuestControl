@@ -57,14 +57,11 @@ export function normalizeBoard(instances, sessions, games, telemetry = []) {
 // Short-lived, demand-driven frames. Never send a caller-provided address to the LAN.
 export function frameReader(agent) {
   const cache=new Map();
-  let active=0;
-  return async ip=>{
-    if (!stationIp(ip)) return null;
-    const cached=cache.get(ip);
-    if(cached && cached.until>Date.now()) return cached.promise;
-    if(active>=2) return null;
-    active++;
-    const promise=new Promise(resolve=>{
+  // One independent capture loop per station, shared across visible boards.
+  // Stop after polling stops. Never queue another capture behind a slow read.
+  function capture(ip,entry){
+    const start=Date.now();
+    new Promise(resolve=>{
       const request=http.get(`http://${ip}:1717/catcher/v1/get-screen?w=384&h=216`,
         {agent,signal:AbortSignal.timeout(1400)},response=>{
           const chunks=[];
@@ -83,11 +80,25 @@ export function frameReader(agent) {
           });
         });
       request.once("error",()=>resolve(null));
-    }).finally(()=>{active--;});
-    const entry={promise,until:Date.now()+5000};
-    cache.set(ip,entry);
-    setTimeout(()=>{if(cache.get(ip)===entry)cache.delete(ip);},5100).unref();
-    return promise;
+    }).then(frame=>{
+      if(frame){entry.frame=frame;entry.at=Date.now();}
+      setTimeout(()=>{
+        if(Date.now()-entry.requested>1800)cache.delete(ip);
+        else capture(ip,entry);
+      },Math.max(50,1000-(Date.now()-start))).unref();
+    });
+  }
+  return ip=>{
+    if(!stationIp(ip))return null;
+    let entry=cache.get(ip);
+    if(!entry){
+      if(cache.size>=8)return null;
+      entry={at:0,frame:null,requested:Date.now()};
+      cache.set(ip,entry);
+      capture(ip,entry);
+    }
+    entry.requested=Date.now();
+    return entry.requested-entry.at<2500?entry.frame:null;
   };
 }
 
