@@ -1,3 +1,4 @@
+import {sheetLaunches,sheetRecord,sendSheetRecord} from "./vr-booking-sheets.js";
 import {bookingRef,bookingHistory,bookedLaunch,verifyBooking,reconcileLaunch} from "./vr-bookings.js";
 import {nativeCreate,launchGame} from "./vr-launch.js";
 import {targetFor,desktopTicket,desktopHost,panelTicket,withDesktopAction} from "./vr-desktop.js";
@@ -2464,7 +2465,7 @@ async function syncStoredSessionToGoogleSheets(sessionId){
   if(!stored?.clubId||!stored?.payload)throw Object.assign(new Error("SHEET_SYNC_DATA_MISSING"),{code:"SHEET_SYNC_DATA_MISSING"});
   await db.query("UPDATE sessions SET sheet_sync_status='PENDING',sheet_sync_error=NULL WHERE id=$1",[sessionId]);
   try{
-    const result=await sendSessionToGoogleSheets(stored.clubId,stored.payload);
+    const result=await sendSheetRecord(stored,sendSessionToGoogleSheets);
     const status=result.configured&&result.ok?"SYNCED":"FAILED";
     await db.query("UPDATE sessions SET sheet_sync_status=$2,sheet_sync_error=$3,sheet_synced_at=CASE WHEN $2='SYNCED' THEN now() ELSE sheet_synced_at END WHERE id=$1",[sessionId,status,result.configured?"INVALID_RESPONSE":"NOT_CONFIGURED"]);
     return {...result,status};
@@ -2710,15 +2711,12 @@ app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(re
       await client.query("INSERT INTO inventory_movements(item_id,delta,quantity_after,reason,created_by) VALUES($1,$2,$3,$4,$5)",[item.id,-deduction.quantity,next,`Сессия ${session.id} · ${externalBooking.product.effective_name}`,req.user.sub]);
       await client.query("INSERT INTO session_inventory_deductions(session_id,item_id,quantity) VALUES($1,$2,$3)",[session.id,item.id,deduction.quantity]);
     }
-    await client.query("COMMIT");
-    await audit(req,"session.record","session",session.id,null,{...session,deductions:input.deductions,workTimeEntryId:workTimeEntry.id});
     const [details,user]=await Promise.all([
-      db.query("SELECT r.name room_name,g.name game_name FROM rooms r JOIN games g ON g.id=$2 WHERE r.id=$1",[imported.booking.room_id,input.gameId]),
-      db.query("SELECT display_name FROM users WHERE id=$1",[req.user.sub]),
+      client.query("SELECT r.kind room_kind,r.name room_name,g.name game_name FROM rooms r JOIN games g ON g.id=$2 WHERE r.id=$1",[imported.booking.room_id,input.gameId]),
+      client.query("SELECT display_name FROM users WHERE id=$1",[req.user.sub]),
     ]);
     const durationMinutes=Math.round((new Date(input.endedAt)-new Date(input.startedAt))/60000);
     const bookingStartTime=String(externalBooking.start.time||"").slice(0,5);
-    void sendTelegramImportantLog("sessionRecorded", "Сессия записана", [["Локация", location.name], ["Игра", externalBooking.product.effective_name], ["Время", bookingStartTime], ["Игроков", input.playerCount], ["Длительность", `${durationMinutes} мин.`]]);
     const pricing=timeToGrowBookingPricing(externalBooking);
     const sheetPayload={
       type:"session.recorded",sessionId:session.id,bookingId:input.bookingId,date:input.date,
@@ -2728,7 +2726,11 @@ app.post("/time-to-grow/sessions/record",auth,permit("sessions:create"),async(re
       paymentStatus:externalBooking.order.payment_status||"",
       phone:externalBooking.owner?.phone||"",administrator:user.rows[0]?.display_name||"",comments:`QuestControl · ${input.bookingId}`,
     };
-    await db.query("UPDATE sessions SET sheet_sync_status='PENDING',sheet_sync_payload=$2 WHERE id=$1",[session.id,JSON.stringify({clubId:input.clubId,payload:sheetPayload})]);
+    const launches=details.rows[0]?.room_kind==="VR"?await sheetLaunches(client,location,input):[];
+    await client.query("UPDATE sessions SET sheet_sync_status='PENDING',sheet_sync_payload=$2 WHERE id=$1",[session.id,JSON.stringify(sheetRecord(input.clubId,sheetPayload,launches))]);
+    await client.query("COMMIT");
+    await audit(req,"session.record","session",session.id,null,{...session,deductions:input.deductions,workTimeEntryId:workTimeEntry.id});
+    void sendTelegramImportantLog("sessionRecorded", "Сессия записана", [["Локация", location.name], ["Игра", externalBooking.product.effective_name], ["Время", bookingStartTime], ["Игроков", input.playerCount], ["Длительность", `${durationMinutes} мин.`]]);
     let sheetSync={configured:false,status:"FAILED"};
     try{
       sheetSync=await syncStoredSessionToGoogleSheets(session.id);
@@ -2759,8 +2761,7 @@ app.post("/sessions/:id/booking-record/rollback",auth,async(req,res)=>{
     // discarded a Sheets failure after deleting the only retryable record.
     if(stored?.clubId&&stored?.payload){
       try{
-        sheetRollback=await sendSessionToGoogleSheets(stored.clubId,{...stored.payload,type:"session.rolled_back",sessionId:session.id,bookingId:stored.payload.bookingId||session.booking_id});
-        if(sheetRollback.removed===false||sheetRollback.deleted===false||sheetRollback.found===false)throw Object.assign(new Error("GOOGLE_SHEETS_ROW_NOT_FOUND"),{code:"GOOGLE_SHEETS_ROW_NOT_FOUND"});
+        sheetRollback=await sendSheetRecord({...stored,payload:{...stored.payload,sessionId:session.id,bookingId:stored.payload.bookingId||session.booking_id}},sendSessionToGoogleSheets,true);
       }catch(error){
         await client.query("ROLLBACK");
         console.error("Google Sheets rollback failed",session.id,error);

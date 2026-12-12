@@ -611,6 +611,9 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
   <app-editor-drawer [opened]="!!recordBooking()" heading="Записать игру" [busy]="recordSaving()"
     [error]="recordError()" (dismissed)="closeSessionRecord()">
     @if (recordBooking(); as booking) {
+      @if (booking.vrBooking) {
+        <p>Каждый подтверждённый запуск из брони попадёт в Google Sheets отдельной строкой. Вся сумма будет в первой строке. Записывайте бронь после последней игры.</p>
+      }
     <p class="record-context">{{booking.customerName}} · @if (allLocations()) { {{booking.locationName}} · }{{booking.date}}</p>
     <div class="record-form">
       <div class="game-picker"><div class="picker-title"><b>Какая игра?</b>@if(selectedGameName()){<span>✓ {{selectedGameName()}}</span>}</div><input type="search" [(ngModel)]="gameSearch" placeholder="Найти игру…"><div class="game-options">@for(game of filteredRecordGames(booking);track game.id){<button type="button" [class.selected]="recordDraft.gameId===game.id" (click)="selectRecordGame(game)">{{game.name}}</button>}@empty{<p>Игра не найдена</p>}</div></div>

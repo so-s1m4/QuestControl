@@ -1,3 +1,4 @@
+import {sheetRecord} from "../src/vr-booking-sheets.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -18,7 +19,7 @@ async function database() {
   await db.exec(`
     CREATE TABLE users(id uuid PRIMARY KEY,display_name text);
     CREATE TABLE locations(id uuid PRIMARY KEY,name text,timezone text,external_id text);
-    CREATE TABLE rooms(id uuid PRIMARY KEY,location_id uuid REFERENCES locations(id),name text);
+    CREATE TABLE rooms(id uuid PRIMARY KEY,location_id uuid REFERENCES locations(id),name text,kind text);
     CREATE TABLE bookings(id uuid PRIMARY KEY,room_id uuid REFERENCES rooms(id),customer_name text,product_name text);
     CREATE TABLE games(id uuid PRIMARY KEY,room_id uuid REFERENCES rooms(id),name text,is_active boolean);
     CREATE TABLE sessions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),booking_id uuid REFERENCES bookings(id),room_id uuid REFERENCES rooms(id),game_id uuid REFERENCES games(id),status text,started_at timestamptz,ended_at timestamptz,remaining_seconds int,manual_player_count int,sheet_sync_status text,sheet_sync_payload jsonb);
@@ -112,7 +113,7 @@ test("the record endpoint uses the signed-in recorder and retains committed time
       app: { post: (...args) => { handler = args.at(-1); } }, auth: () => {}, permit: () => () => {}, z, db: pool,
       locationAllowed: async () => true, fetchTimeToGrowBookings: async () => [external],
       importTimeToGrowBooking: async () => ({ booking: { id: booking, room_id: room } }),
-      recordSessionWorkTime, audit: async () => {}, sendTelegramImportantLog: async () => {},
+      sheetRecord, recordSessionWorkTime, audit: async () => {}, sendTelegramImportantLog: async () => {},
       timeToGrowBookingPricing: () => ({ total: 80, pricePerPerson: 40 }),
       syncStoredSessionToGoogleSheets: async () => ({ configured: true, ok: false, status: "FAILED", error: "offline" }),
     };
