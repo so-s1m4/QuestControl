@@ -43,9 +43,14 @@ export class VrDesktopComponent implements OnDestroy {
   @HostListener("window:message",["$event"])
   panelEvent(event:MessageEvent){
     if(!this.native()||event.origin!==location.origin||event.source!==this.panel.nativeElement.contentWindow||
-       event.data!=="quest-arvi-opened")return;
+       !["quest-vnc-connected","quest-vnc-closed"].includes(event.data))return;
+    if(event.data==="quest-vnc-closed"){
+      this.stop();
+      this.status.set("Соединение VNC закрыто. Откройте станцию заново.");
+      return;
+    }
     clearTimeout(this.waiting);
-    this.status.set("Управление через ARVI");
+    this.status.set("VNC подключён");
     this.panel.nativeElement.focus();
   }
   viewOnly=signal(false);
@@ -78,7 +83,9 @@ export class VrDesktopComponent implements OnDestroy {
         this.native.set(true);
         this.status.set("Открываем VNC через ARVI…");
         this.panel.nativeElement.src="/api/vr/sankt-poelten/panel/content/79/index?ticket="+panel;
-        this.waiting=setTimeout(()=>this.status.set("Рабочий стол не открылся автоматически. Нажмите VNC на карточке "+this.station+"."),10000);
+        this.waiting=setTimeout(()=>{
+          if(generation===this.generation)this.status.set("Нет подтверждения VNC от "+this.station+". Проверьте вход в ARVI и состояние станции.");
+        },20000);
       });
       client.addEventListener("connect",()=>{
         if(this.client!==client)return;

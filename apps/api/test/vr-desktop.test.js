@@ -57,3 +57,22 @@ test("ARVI 4.7 opens the matching online station once even without the compact c
   assert.deepEqual(calls,[{state:"Online",...station}]);
   assert.equal(withDesktopAction("other version"),"other version");
 });
+
+test("ARVI opens the same-origin encrypted viewer without exposing options to HTTP",()=>{
+  const stub='p(li("dist/noVNC/vnc.html",{queryParams:o}))';
+  const open=new Function("window","location","e","o","p",withDesktopAction(stub));
+  const result=[];
+  const loc={hostname:"example.test",port:"",replace:url=>result.push(url)};
+  for(const direct of [true,false]){
+    open({questDesktopViewer:direct},loc,{data:{ip:host}},{test:"a +&?"},url=>result.push(url));
+    const url=new URL(result.at(-1),"https://example.test");
+    assert.equal(url.pathname,"/api/vr/sankt-poelten/proxy/content/79/dist/noVNC/vnc.html");
+    assert.equal(url.search,"");
+    const params=new URLSearchParams(url.hash.slice(1));
+    assert.equal(params.get("path"),"api/vr/sankt-poelten/vnc?stationHost="+host);
+    assert.equal(params.get("test"),"a +&?");
+    assert.equal(params.get("encrypt"),"1");
+    assert.equal(params.get("host"),loc.hostname);
+  }
+  assert.equal(result.length,2);
+});

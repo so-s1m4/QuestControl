@@ -4204,7 +4204,7 @@ async function trackVrSession(req,path,responseValue,responseOk) {
     for(const session of sessions) {
       const externalId=String(session.id??session.sid??"");
       if(externalId) visibleIds.push(externalId);
-      if(session?.is_terminated===undefined||session?.is_terminated===false) continue;
+      if(session?.is_terminated!==true&&session?.is_terminated!==1) continue;
       if(!externalId) continue;
       const reportedDuration=Number(session.duration);
       const durationSeconds=Number.isFinite(reportedDuration)&&reportedDuration>=0?Math.round(reportedDuration):null;
@@ -4218,7 +4218,7 @@ async function trackVrSession(req,path,responseValue,responseOk) {
     }
     for(const session of sessions) {
       const externalId=String(session.id??session.sid??"");
-      if(!externalId||session?.is_terminated===true) continue;
+      if(!externalId||session?.is_terminated===true||session?.is_terminated===1) continue;
       const gameId=String(session.game_sid??session.game?.sid??session.game?.id??"");
       const gameName=String(session.game?.name??session.game_name??await redis.hget("vr-catalog:games",gameId)??"Неизвестная игра");
       const stationNames=[];
@@ -4239,7 +4239,7 @@ async function trackVrSession(req,path,responseValue,responseOk) {
         VALUES($1,$2,$3,$4,now()-($5::int*interval '1 second'),$6,$7)
         ON CONFLICT(location_id,external_session_id) WHERE external_session_id IS NOT NULL
         DO UPDATE SET game_name=EXCLUDED.game_name,stations=EXCLUDED.stations`,
-        [req.vrSession.locationId,externalId,gameName,stationNames,req.vrSession.userId||null,{source:"sessions-monitor",gameId,durationSeconds}]);
+        [req.vrSession.locationId,externalId,gameName,stationNames,durationSeconds,req.vrSession.userId||null,{source:"sessions-monitor",gameId,durationSeconds}]);
     }
     await cacheVrGames(redis,req.vrSession.locationId,active);
     if(active.length)await reconcileLaunch(db,req.vrSession.locationId);
@@ -4301,13 +4301,13 @@ async function vrSessionMonitorOnce() {
       if(path==="webadmin/v1/sessions") sessionsObserved=true;
     }
     if(refreshCatalog) vrSessionMonitorCatalogAt=Date.now();
-    if(sessionsObserved) await redis.set("vr-monitor:last-success",new Date().toISOString());
+    if(sessionsObserved) await redis.multi().set("vr-monitor:last-success",new Date().toISOString()).del("vr-monitor:last-error").exec();
     else await redis.set("vr-monitor:last-error","ARVI sessions response unavailable");
   } catch(error) {
     await redis.set("vr-monitor:last-error",String(error.message||error));
   } finally { vrSessionMonitorBusy=false; }
 }
-setInterval(vrSessionMonitorOnce,10_000).unref();
+setInterval(vrSessionMonitorOnce,3000).unref();
 setTimeout(vrSessionMonitorOnce,2_000).unref();
 app.get("/vr/sankt-poelten/status",auth,permit("local_sites:open"),async(req,res)=>{
   const location=await vrPoeltenLocation(req);
@@ -4504,6 +4504,26 @@ app.all("/vr/sankt-poelten/proxy/*",rateLimit({windowMs:60_000,limit:900,standar
     }
     for(const name of ["content-type","cache-control","last-modified","etag"]) {
       const value=response.headers.get(name); if(value) res.set(name,value);
+    }
+    if(path==="content/79/dist/noVNC/vnc.html"&&response.ok){
+      const observer=`<script>
+        (function(){
+          const root=document.documentElement;
+          let last=false;
+          function update(){
+            const connected=root.classList.contains("noVNC_connected");
+            if(connected===last)return;
+            last=connected;
+            parent.postMessage(connected?"quest-vnc-connected":"quest-vnc-closed",location.origin);
+          }
+          new MutationObserver(update).observe(root,{attributes:true,attributeFilter:["class"]});
+          update();
+        })();
+      </script>`;
+      responseBytes=Buffer.from(responseBytes.toString("utf8").replace(/<\/body>/i,observer+"</body>"));
+      res.removeHeader("etag");
+      res.removeHeader("last-modified");
+      res.set("cache-control","no-store");
     }
     if(path==="content/79/dist/bundle.js") res.set("cache-control","no-store");
     res.status(response.status).send(responseBytes);

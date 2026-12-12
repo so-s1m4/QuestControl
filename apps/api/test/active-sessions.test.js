@@ -64,3 +64,36 @@ test("only permitted live games, correct session history and empty state",async 
   await db.exec("UPDATE sessions SET status='FINISHED'");
   assert.deepEqual(await list("OPERATOR"),[]);
 });
+
+test("ARVI background monitor records elapsed time and publishes games without a board visit",async()=>{
+  const {readFile}=await import("node:fs/promises");
+  const {reconcileLaunch}=await import("../src/vr-bookings.js");
+  const db=new PGlite();
+  try{
+    const id="00000000-0000-4000-8000-000000000001";
+    await db.exec(`CREATE TABLE locations(id uuid PRIMARY KEY); CREATE TABLE users(id uuid PRIMARY KEY);
+      INSERT INTO locations VALUES ('${id}')`);
+    for(const file of ["018-vr-session-logs","086-vr-booking-launches"])
+      await db.exec(await readFile(new URL("../../../infra/postgres/migrations/"+file+".sql",import.meta.url),"utf8"));
+    const source=await readFile(new URL("../src/server.js",import.meta.url),"utf8");
+    let feed;
+    const redis={setex(key,ttl,value){assert.equal(key,"vr-active:"+id);feed=JSON.parse(value)}};
+    const track=new Function("db","redis","cacheVrGames","reconcileLaunch",
+      source.slice(source.indexOf("function vrResponseItems"),source.indexOf("let vrSessionMonitorBusy"))+";return trackVrSession;")(db,redis,cacheVrGames,reconcileLaunch);
+    const refresh=flag=>track({vrSession:{locationId:id,userId:null}},"webadmin/v1/sessions",
+      [{id:"1",game_name:"Sanctum",duration:122,paid_time:600,members:[{name:"SP07"}],is_terminated:flag}],true);
+    for(const flag of [false,0,null]){
+      await refresh(flag);
+      assert.equal(feed.active[0].remaining,478);
+      assert.deepEqual(feed.active[0].members,["SP07"]);
+    }
+    const logs=(await db.query("SELECT status,started_by,extract(epoch from now()-started_at)::int elapsed FROM vr_session_logs")).rows;
+    assert.equal(logs.length,1);
+    assert.equal(logs[0].status,"ACTIVE");
+    assert.equal(logs[0].started_by,null);
+    assert.ok(Math.abs(logs[0].elapsed-122)<5);
+    await refresh(1);
+    assert.deepEqual(feed.active,[]);
+    assert.equal((await db.query("SELECT status FROM vr_session_logs")).rows[0].status,"FINISHED");
+  }finally{await db.close()}
+});

@@ -29,7 +29,7 @@ export class ActiveSessionsComponent implements OnDestroy {
   private data=signal<Game[]>([]);
   private snapshot=0;
   private now=signal(Date.now());
-  private poll=setInterval(()=>this.load(),8000);
+  private poll=setInterval(()=>this.load(),3000);
   private tick=setInterval(()=>{if(this.data().length&&!document.hidden)this.now.set(Date.now());},1000);
   private request?:Subscription;
   private leave?:ReturnType<typeof setTimeout>;

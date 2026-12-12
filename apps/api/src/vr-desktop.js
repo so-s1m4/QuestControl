@@ -42,11 +42,28 @@ export function withDesktopAction(source){
       if(!target || C.isMobile || !Yl(w) || w.ip!==target.ip ||
         (w.name||w.hostname)!==target.name)return;
       delete window.questDesktopTarget;
+      window.questDesktopViewer=true;
       qcOpenDesktop(rH(w));
-      window.parent.postMessage("quest-arvi-opened",location.origin);
     },[C.isMobile,w,qcOpenDesktop]);
     return a.a.createElement(HB.a,`;
-  return source.replace(card,hook);
+  // Keep the vendor viewer options inside ARVI. A fragment stays out of
+  // proxy logs. Replace the panel in-place instead of nesting a LAN iframe.
+  const viewer='p(li("dist/noVNC/vnc.html",{queryParams:o}))';
+  const launch=`(function(){
+    var direct=window.questDesktopViewer===true;
+    var params=new URLSearchParams(o);
+    params.set("host",location.hostname);
+    params.set("port",location.port||"443");
+    params.set("encrypt","1");
+    params.set("autoconnect","1");
+    params.set("resize","scale");
+    params.set("reconnect","0");
+    params.set("path","api/vr/sankt-poelten/vnc?stationHost="+encodeURIComponent(e.data.ip));
+    var url="/api/vr/sankt-poelten/proxy/content/79/dist/noVNC/vnc.html#"+params.toString().replaceAll("+","%20");
+    if(direct)location.replace(url);
+    else p(url);
+  })()`;
+  return source.replace(card,hook).replace(viewer,launch);
 }
 
 export async function panelTicket(redis,host,station,userId,locationId){
