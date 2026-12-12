@@ -85,3 +85,6 @@ dialog img{width:100%;display:block}
 .station-strip .remote:hover{border-color:currentColor}
 
 main.visit,main.visit>section.vr{display:contents!important}
+.controls .end-game{color:#ff817a;border-color:#d45a554d;order:1}
+.station-strip a.remote{text-decoration:none}
+.controls button:hover:not(:disabled){border-color:currentColor;cursor:pointer}

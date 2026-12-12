@@ -1,3 +1,4 @@
+import {sessionControls} from "./vr-session-controls.js";
 import {launchOptions} from "./vr-launch.js";
 import http from "node:http";
 
@@ -53,6 +54,12 @@ export function normalizeBoard(instances, sessions, games, telemetry = []) {
     const host=stationIp(s.host_ip??s.host?.ip??s.ip);
     return {id:String(s.id??s.sid??""),gameId:String(s.game_sid??id(s.game)),host:stations.some(v=>v.ip===host)?host:null,game,members:[...members],duration,remaining:duration!==null && paid!==null ? Math.max(0,paid-duration):null};
   });
+  const rawGames=array(games),rawSessions=array(sessions);
+  for(const match of active){
+    const session=rawSessions.find(s=>String(s.id??s.sid)===match.id);
+    const game=rawGames.find(g=>id(g)===match.gameId);
+    if(session&&game)match.controls=sessionControls(session,{...game,launch:catalog.find(g=>g.id===match.gameId)?.launch},stations);
+  }
   return {stations,active,catalog};
 }
 
@@ -125,7 +132,7 @@ export function createBoard({deviceUrl,agent,readFrame=frameReader(agent),get=fe
       for(const station of board.stations)if(!station.session && station.online)station.online=null;
     }
     if(internal)return {...board,launchGames:array(games)};
-    for(const session of board.active){session.manageable=!!session.host && !!session.id && !!session.gameId;delete session.host;}
+    for(const session of board.active){session.manageable=!!(session.controls||session.host) && !!session.id && !!session.gameId;delete session.host;}
     const queue=board.stations.filter(s=>previews && s.ip && s.online!==false);
     async function worker(){
       while(queue.length){

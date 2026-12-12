@@ -1,3 +1,4 @@
+import {sessionPlan} from "./vr-session-controls.js";
 import {bookingRef} from "./vr-bookings.js";
 import {createQuery} from "./vr-launch.js";
 import http from "node:http";
@@ -46,7 +47,8 @@ const input=z.object({
   mode:z.enum(["paid","trial","included"]).optional(),
   revision:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   languages:z.record(station,lang).optional(),
-  action:z.enum(["create","join","changepaidtime","terminate"]),
+  action:z.enum(["create","join","changepaidtime","terminate","leave","adjust","pause","resume"]),
+  delta:z.number().int().min(-15).max(15).optional(),
   nonce:z.string().uuid(),confirmed:z.literal(true),
   session:sid.optional(),game:sid,language:lang.optional(),
   minutes:z.number().int().min(1).max(180).optional(),
@@ -60,6 +62,12 @@ export function parseCommand(body,enabled){
   const config=enabled[action];
   if(Boolean(config.fields.mode)!==Boolean(mode) || Boolean(config.fields.languages)!==Boolean(languages))throw Error("INVALID");
   if(languages && (Object.keys(languages).length!==stations.length || stations.some(n=>!Object.hasOwn(languages,n))))throw Error("INVALID");
+  if(config.native&&action!=="create"){
+    const c=cmd.data;
+    if(!c.session||c.booking||c.revision||c.minutes||c.language)throw Error("INVALID");
+    return c;
+  }
+  if(cmd.data.delta!==undefined)throw Error("INVALID");
   if(config.native){
     if(!cmd.data.revision)throw Error("INVALID");
     return cmd.data;
@@ -73,6 +81,7 @@ export function planCommand(cmd,board,enabled){
   const {action,stations,game,session,language,minutes}=cmd;
   const config=enabled[action];
   if(!config)throw Error("INVALID");
+  if(config.native&&action!=="create")return sessionPlan(cmd,board);
   const selected=stations.map(name=>board.stations.find(s=>s.name===name));
   const needsStations=action==="create"||action==="join";
   if(needsStations!==Boolean(stations.length)||new Set(stations).size!==stations.length ||
@@ -108,7 +117,7 @@ export function dispatch(plan,headers,agent){
       res.on("end",()=>{
         try{
           const data=JSON.parse(body);
-          if(res.statusCode!==200 || !data || data.error || data.success===false || data.response===false)throw Error("UNKNOWN");
+          if(res.statusCode!==200 || !data || (plan.stage&&data.success!==true) || data.error || data.success===false || data.response===false)throw Error("UNKNOWN");
           resolve();
         }catch{reject(Error("UNKNOWN"));}
       });

@@ -1,6 +1,7 @@
 import {vrBookingPricing} from "./vr-booking-pricing.js";
 import {sheetLaunches,sheetRecord,sendSheetRecord} from "./vr-booking-sheets.js";
 import {bookingRef,bookingHistory,bookedLaunch,verifyBooking,reconcileLaunch} from "./vr-bookings.js";
+import {sessionProfiles} from "./vr-session-controls.js";
 import {nativeCreate,launchGame} from "./vr-launch.js";
 import {targetFor,desktopTicket,desktopHost,panelTicket,withDesktopAction} from "./vr-desktop.js";
 import {vrLogin,registerVrLogin} from "./vr-login.js";
@@ -4067,7 +4068,7 @@ const vrSocksAgent=new SocksProxyAgent(env.VR_SANKT_POELTEN_SOCKS_URL);
 const vrScreenCache=new Map();
 const vrBoard=createBoard({deviceUrl:vrPoelten.deviceUrl,agent:vrSocksAgent});
 const vrBoardOwners=new Map();
-const vrProfiles={create:nativeCreate,...profiles(process.env.VR_SANKT_POELTEN_COMMANDS)};
+const vrProfiles={create:nativeCreate,...sessionProfiles,...profiles(process.env.VR_SANKT_POELTEN_COMMANDS)};
 const arviLogin=vrLogin({db,redis,encrypt:encryptSetting,decrypt:decryptSetting,deviceUrl:vrPoelten.deviceUrl});
 registerVrLogin(app,{auth,isOwner,audit,login:arviLogin});
 async function vrBoardAccess(req,res,next){
@@ -4083,7 +4084,7 @@ async function vrBoardAccess(req,res,next){
     if(personal){
       req.vrBoard={location,sessionId,headers:JSON.parse(personal)};
     }else{
-      const automatic=(req.method==="GET" || req.path==="/vr/sankt-poelten/desktop" || (req.path==="/vr/sankt-poelten/command"&&req.body?.action==="create"&&vrProfiles.create.native)) && await arviLogin.current().catch(()=>null);
+      const automatic=(req.method==="GET" || req.path==="/vr/sankt-poelten/desktop" || (req.path==="/vr/sankt-poelten/command"&&Object.hasOwn(vrProfiles,req.body?.action)&&vrProfiles[req.body.action].native)) && await arviLogin.current().catch(()=>null);
       if(!automatic)return res.status(409).json({error:"LOGIN"});
       req.vrBoard={location,...automatic};
     }

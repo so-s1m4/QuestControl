@@ -43,10 +43,15 @@
           <div class="controls">
             @if(item.manageable){
               @for(a of data.commands;track a){
-                @if(a!=="create"){<button (click)="openAction(editor,a,item)" [disabled]="sending()">{{labels[a]}}</button>}
+                @if(showControl(a,item)){<button [class.end-game]="a==='terminate'" (click)="openAction(editor,a,item)" [disabled]="sending()">{{labels[a]}}</button>}
               }
             }
-            <button (click)="launch()" [disabled]="launching()">Управление в ARVI ↗</button>
+            @if(data.desktop){
+              @for(name of item.members;track name){
+                <button (click)="remote.open(name)">VNC · {{name}}</button>
+              }
+            }
+            <button (click)="launch()" [disabled]="launching()">ARVI ↗</button>
           </div>
       </div>
       }
@@ -71,6 +76,9 @@
           }
           <div class="station-strip">
             <b><i [class.green]="s.session" [class.amber]="urgent(s)" [class.warn]="problems(s)" [class.unknown]="s.online===null&&!s.session"></i>{{s.name}}</b>
+            @if(matchFor(s.name);as match){
+              <a class="remote" routerLink="/vr-sankt-poelten" [queryParams]="{session:match.id}" [attr.aria-label]="'Управление игрой '+s.name">Игра</a>
+            }
             @if(board()?.desktop && s.online===true){
               <button class="remote" [attr.aria-label]="'Управлять '+s.name" title="Мышь и клавиатура" (click)="remote.open(s.name)">VNC</button>
             }
@@ -117,6 +125,17 @@
     <div class="fields">
       @if(visit();as v){<strong>Бронь · {{v.title}}</strong>}
       @if(target();as match){<strong>{{match.game}}</strong><span>{{match.members.join(" · ")}}</span>}
+      @if(action()==="join"){<p>Добавляется один шлем. ARVI может списать плату за игрока.</p>}
+      @if(action()==="leave"){<p>Игра на выбранном шлеме завершится. Остальные продолжат играть.</p>}
+      @if(action()==="adjust"){
+        @if(confirming()){<strong>{{delta()>0?"+":""}}{{delta()}} мин</strong>}
+        @else{
+          <p>На сколько изменить оставшееся время?</p>
+          <div class="filters">@for(n of currentMatch()?.controls?.deltas;track n){
+            <button [attr.aria-pressed]="delta()===n" (click)="delta.set(n)">{{n>0?"+":""}}{{n}} мин</button>
+          }</div>
+        }
+      }
       @if(confirming()){
         @if(action()==="create"){
           <strong>{{gameTitle()}} @if(mode()){ · {{modeTitle()}} {{price()}} }</strong>
@@ -159,8 +178,8 @@
           }@else{
           <label>Общее время в минутах<input type="number" min="1" max="180" [value]="minutes()" (input)="minutes.set($any($event.target).valueAsNumber)"></label>}
         }
-        @if(action()==="create"||action()==="join"){
-          <div>Свободные станции @if(launchInfo();as info){ · Игроков от {{info.min}} до {{info.max}} · Выбрано {{chosen().length}}}</div>
+        @if(action()==="create"||action()==="join"||action()==="leave"){
+          <div>{{action()==="leave"?"Выберите игрока":"Свободные станции"}} @if(launchInfo();as info){ · Игроков от {{info.min}} до {{info.max}} · Выбрано {{chosen().length}}}</div>
           <div class="filters">@for(s of available();track s.name){
             <button [attr.aria-pressed]="chosen().includes(s.name)" (click)="choose(s.name)">{{s.name}}</button>
           }@empty{Нет доступных станций}</div>
