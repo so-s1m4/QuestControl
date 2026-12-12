@@ -87,3 +87,26 @@ for(const sizes of [[4,4],[3,3,2],[5,2,1],[1,1,1,1,1,1,1,1]]){
     }
   });
 }
+
+import {vrBookingPricing} from "../src/vr-booking-pricing.js";
+
+test("booked slot overrides catalog price and late starts, 50% is split only once",()=>{
+  const booking={size:8,start:{time:"10:00"},product:{price:35},order:{total_amount:160}};
+  assert.equal(vrBookingPricing(booking,"","").pricePerPerson,20);
+  booking.order.total_amount=80;
+  booking.discount={type:"percentage",value:50};
+  const pricing=vrBookingPricing(booking,"HALF","");
+  assert.equal(pricing.pricePerPerson,20);
+  assert.equal(pricing.discountAmount,80);
+  const stored=sheetRecord("club",{...payload,...pricing,players:8,price:pricing.pricePerPerson,onlineAmount:pricing.total},[
+    {...launches[0],stations:["1","2","3"]},{...launches[1],stations:["4","5","6"]},
+    {...launches[2],stations:["7","8"]},{...launches[3],stations:["7","8"]}
+  ]);
+  const rows=[stored.payload,...stored.extraRows];
+  for(const k of ["total","onlineAmount","discountAmount"])assert.deepEqual(rows.map(r=>r[k]),[30,30,20,0]);
+  assert.deepEqual(rows.map(r=>r.promoCode),["HALF","HALF","HALF",""]);
+  booking.order.discount_amount=75;
+  assert.equal(vrBookingPricing(booking,"HALF","").discountAmount,75);
+  booking.order={total_amount:0,discount_percent:100,price_per_person:20};
+  assert.equal(vrBookingPricing(booking,"FREE","").discountAmount,160);
+});

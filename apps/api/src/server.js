@@ -1,3 +1,4 @@
+import {vrBookingPricing} from "./vr-booking-pricing.js";
 import {sheetLaunches,sheetRecord,sendSheetRecord} from "./vr-booking-sheets.js";
 import {bookingRef,bookingHistory,bookedLaunch,verifyBooking,reconcileLaunch} from "./vr-bookings.js";
 import {nativeCreate,launchGame} from "./vr-launch.js";
@@ -1542,6 +1543,8 @@ function timeToGrowBookingPricing(booking){
   const players=Math.max(1,Number(booking.size)||0);
   const promoCode=firstText(order.promo_code,order.promocode,order.promotion_code,order.coupon_code,booking.promo_code,booking.promocode,booking.promotion_code,booking.coupon_code,discount.code,promotion.code,coupon.code)||"";
   const discountReason=firstText(order.discount_reason,order.discount_name,order.promotion_name,booking.discount_reason,discount.reason,discount.name,promotion.name,coupon.name)||"";
+  if(classifyTimeToGrowProduct(booking.productName||booking.product?.effective_name||"").zoneName==="VR")
+    return vrBookingPricing(booking,promoCode,discountReason);
   const reportedDiscount=firstNumber(order.discount_amount,order.discount_total,order.discount,order.promo_discount_amount,order.promocode_discount_amount,booking.discount_amount,booking.discount_total,discount.amount,discount.value,0)||0;
   // A time tariff is already baked into the final unit price. Only export a
   // discount when Time to Grow explicitly identifies a promo/manual discount.
