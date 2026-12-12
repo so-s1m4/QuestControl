@@ -33,7 +33,7 @@ test("previews opt in, only two in flight, no IPs in public board",async()=>{
     assert.equal(options.method,undefined);
     return Response.json(data[url.pathname.split("/").pop()]);
   };
-  const load=createBoard({deviceUrl:"https://stub.invalid",get,telemetryEnabled:false,readFrame:async()=>{
+  const load=createBoard({deviceUrl:"https://stub.invalid",get,readFrame:async()=>{
     peak=Math.max(peak,++active);calls++;await new Promise(r=>setImmediate(r));active--;return "frame";
   }});
   const owner={};
@@ -113,4 +113,16 @@ test("configured locale codes are translated for the default and each selected s
   assert.equal(query.get("langs"),"UKR");
   assert.equal(query.get("lang"),"DE");
   assert.throws(()=>parseCommand({...body,language:"fr"},config),/INVALID/);
+});
+test("VRP station and headset report independent health",()=>{
+  const hardware={vr:[{type:"Controller"},{type:"HMD",state:"Error",error_code:215,is_provides_battery_status:false,battery_percentage:0}]};
+  const items=rows.map(({online,...r})=>({...r,state:"Online",hardware}));
+  items[1].hardware={vr:[{type:"HMD",state:"Connected",is_provides_battery_status:true,battery_percentage:55}]};
+  items[2].state="Offline";
+  const {stations}=normalizeBoard(items,[],games);
+  assert.equal(stations[0].online,true);
+  assert.equal(stations[0].error,"SteamVR · 215");
+  assert.equal(stations[0].battery,null);
+  assert.equal(stations[1].battery,55);
+  assert.equal(stations[2].online,false);
 });

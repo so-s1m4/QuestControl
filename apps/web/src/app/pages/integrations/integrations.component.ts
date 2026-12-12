@@ -1,3 +1,4 @@
+import {ArviSettingsComponent} from "./arvi-settings.component";
 import { EditorDrawerComponent } from "../../shared/editor-drawer.component";
 import { Component, inject, signal } from "@angular/core";
 import { FormsModule } from "@angular/forms";
@@ -17,10 +18,11 @@ type WebhookSettings={enabled:boolean;url:string;secret:string;hasSecret?:boolea
 const emptySource=():Source=>({name:"",enabled:true,locationExternalId:"",baseUrl:"https://",bookingsPath:"/api/bookings",authType:"NONE",authName:"Authorization",secret:"",username:"",dateParam:"date",fromParam:"from",toParam:"to",staticQuery:{},arrayPath:"data",mapping:{id:"id",date:"date",startTime:"start.time",endTime:"end.time",customerName:"customer.name",phone:"customer.phone",email:"customer.email",productName:"product.name",players:"players",amount:"amount",currency:"currency",status:"status",paymentStatus:"payment_status"}});
 const defaultImportantEvents=():Record<ImportantLogEvent,boolean>=>({sessionRecorded:true,sessionStarted:false,sessionFinished:true,sessionCancelled:true,bookingConfirmed:true,checkinCompleted:true});
 
-@Component({selector:"app-integrations",standalone:true,imports:[FormsModule,RouterLink,EditorDrawerComponent],template:`
+@Component({selector:"app-integrations",standalone:true,imports:[ArviSettingsComponent,FormsModule,RouterLink,EditorDrawerComponent],template:`
 <main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a routerLink="/sessions">Сессии</a><a routerLink="/work-schedules">Графики работы</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a><a class="active" routerLink="/integrations">Интеграции</a></nav></aside>
 <section><header><div><h2>Интеграции API</h2><p>Источники бронирований и сопоставление разных форматов</p></div><button type="button" aria-haspopup="dialog" (click)="openNew()">Добавить источник</button></header>
 @if(notice()){<p class="notice">{{notice()}}</p>}
+<app-arvi-settings />
 <article class="card"><div class="card-head"><div><small>ДАННЫЕ И ОТЧЁТЫ</small><h3>Google Sheets</h3><p>Экспорт сессий в вашу таблицу настраивается отдельно для каждой локации.</p></div><span>По локациям</span></div><footer><a routerLink="/locations" class="secondary link-button">Настроить Google Sheets</a></footer></article>
 <article class="card"><div class="card-head"><div><small>ВСТРОЕННЫЙ КОННЕКТОР</small><h3>Time to Grow</h3><p>{{ttg().baseUrl}}</p></div><span [class.on]="ttg().hasPassword||ttg().hasJwt">{{ttg().hasPassword||ttg().hasJwt?'Настроено':'Не настроено'}}</span></div>
 <div class="grid"><label>Базовый URL<input [(ngModel)]="ttg().baseUrl"></label><label>Email<input type="email" [(ngModel)]="ttg().email"></label><label>Пароль<input type="password" [(ngModel)]="ttg().password" [placeholder]="ttg().hasPassword?'Сохранён — оставьте пустым':'Введите пароль'"></label><label>JWT cookie<input type="password" [(ngModel)]="ttg().jwt" [placeholder]="ttg().hasJwt?'Сохранён — оставьте пустым':'Необязательно'"></label><label>Клуб по умолчанию<input [(ngModel)]="ttg().defaultClubId"></label><label>ID клуба Wien<input [(ngModel)]="ttg().viennaClubId"></label></div>

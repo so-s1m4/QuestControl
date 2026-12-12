@@ -19,9 +19,10 @@ export function normalizeBoard(instances, sessions, games, telemetry = []) {
   const stations = array(instances).map(row=>{
     const name = (text(row.name)||text(row.hostname)).toUpperCase();
     const info = telemetry.find(t=>t && (t.ip===row.ip && row.ip || t.station_sid!=null && String(t.station_sid)===id(row))) || {};
-    const battery = info.hmd?.battery ?? info.headset?.battery ?? row.hmd?.battery ?? row.headset?.battery ?? row.battery;
-    const online = row.is_online ?? row.online ?? info.online;
-    const error = info.steamvr?.error ?? row.steamvr?.error ?? row.steamvr_error;
+    const hmd=Array.isArray(row.hardware?.vr)?row.hardware.vr.find(v=>v?.type==="HMD"):null;
+    const battery = hmd?.is_provides_battery_status===true ? hmd.battery_percentage : info.hmd?.battery ?? info.headset?.battery ?? row.hmd?.battery ?? row.headset?.battery ?? row.battery;
+    const online = row.is_online ?? row.online ?? info.online ?? ({Online:true,Offline:false})[row.state];
+    const error = hmd?.state==="Error" ? (hmd.error_code || true) : info.steamvr?.error ?? row.steamvr?.error ?? row.steamvr_error;
     return {name,id:id(row),ip:stationIp(row.ip),online:typeof online==="boolean"?online:null,
       battery:Number.isFinite(battery) && battery>=0 && battery<=100 ? Math.round(battery) : null,
       error:error && error!=="0" ? "SteamVR"+(Number.isInteger(error)?" · "+error:"") : null,
@@ -90,7 +91,7 @@ export function frameReader(agent) {
   };
 }
 
-export function createBoard({deviceUrl,agent,readFrame=frameReader(agent),get=fetch,telemetryEnabled=true}) {
+export function createBoard({deviceUrl,agent,readFrame=frameReader(agent),get=fetch}) {
   const catalogs=new WeakMap();
   return async (headers,previews,owner,internal=false)=>{
     async function read(path) {
@@ -105,25 +106,8 @@ export function createBoard({deviceUrl,agent,readFrame=frameReader(agent),get=fe
     const [instances,sessions,games]=await Promise.all([read("instances"),read("sessions"),
       cached && cached.until>Date.now()?cached.value:read("games")]);
     if(owner && cached?.value!==games) catalogs.set(owner,{value:games,until:Date.now()+120000});
-    const rows=array(instances);
-    const host=rows.find(r=>/^SP(0[6-9]|1[0-3])$/i.test(r.name||r.hostname) &&
-      (r.is_online??r.online)!==false && stationIp(r.ip))?.ip;
-    let telemetry=[];
-    if(host && telemetryEnabled) {
-      try {
-        const result=await new Promise((resolve,reject)=>{
-          http.get(`http://${host}:22031/discovery/telemetry`,{agent,signal:AbortSignal.timeout(1300)},res=>{
-            let body="";
-            res.on("error",reject);
-            if(res.statusCode!==200){res.destroy();return reject(Error("OFFLINE"));}
-            res.on("data",chunk=>{body+=chunk;if(body.length>500000)res.destroy(Error("LIMIT"));});
-            res.on("end",()=>resolve(body));
-          }).on("error",reject);
-        });
-        telemetry=array(JSON.parse(result));
-      } catch { /* Missing telemetry is unknown, never a healthy reading. */ }
-    }
-    const board=normalizeBoard(instances,sessions,games,telemetry);
+    // VRP 4.7 supplies headset health in instances. Discovery includes multi-MB logs.
+    const board=normalizeBoard(instances,sessions,games);
     if(board.active.some(s=>!s.members.length)){
       for(const station of board.stations)if(!station.session && station.online)station.online=null;
     }

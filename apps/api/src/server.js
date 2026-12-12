@@ -1,3 +1,4 @@
+import {vrLogin,registerVrLogin} from "./vr-login.js";
 import { profiles, parseCommand, planCommand, dispatch as dispatchVr } from "./vr-commands.js";
 import { activeSessions, cacheVrGames } from "./active-sessions.js";
 import { createBoard } from "./vr-board.js";
@@ -4054,6 +4055,8 @@ const vrScreenCache=new Map();
 const vrBoard=createBoard({deviceUrl:vrPoelten.deviceUrl,agent:vrSocksAgent});
 const vrBoardOwners=new Map();
 const vrProfiles=profiles(process.env.VR_SANKT_POELTEN_COMMANDS);
+const arviLogin=vrLogin({db,redis,encrypt:encryptSetting,decrypt:decryptSetting,deviceUrl:vrPoelten.deviceUrl});
+registerVrLogin(app,{auth,isOwner,audit,login:arviLogin});
 async function vrBoardAccess(req,res,next){
   res.set("cache-control","private, no-store");
   try{
@@ -4062,11 +4065,15 @@ async function vrBoardAccess(req,res,next){
     const sessionId=vrCookie(req);
     const raw=sessionId && await redis.get("vr-session:"+sessionId);
     const session=raw && JSON.parse(raw);
-    if(!session || session.userId!==req.user.sub || session.locationId!==location.id)
-      return res.status(409).json({error:"LOGIN"});
-    const credentials=await redis.get("vr-board-auth:"+sessionId);
-    if(!credentials)return res.status(409).json({error:"LOGIN"});
-    req.vrBoard={location,sessionId,headers:JSON.parse(credentials)};
+    const personal=session && session.userId===req.user.sub && session.locationId===location.id
+      && await redis.get("vr-board-auth:"+sessionId);
+    if(personal){
+      req.vrBoard={location,sessionId,headers:JSON.parse(personal)};
+    }else{
+      const automatic=req.method==="GET" && await arviLogin.current().catch(()=>null);
+      if(!automatic)return res.status(409).json({error:"LOGIN"});
+      req.vrBoard={location,...automatic};
+    }
     next();
   } catch {res.status(503).json({error:"OFFLINE"});}
 }
@@ -4101,12 +4108,16 @@ app.get("/vr/sankt-poelten/board",auth,permit("local_sites:open"),vrBoardAccess,
     }
     const board=await owner.pending;
     await cacheVrGames(redis,req.vrBoard.location.id,board.active).catch(()=>{});
-    const commands=hasPermission(req.user,"devices:command")?Object.keys(vrProfiles):[];
+    const commands=!sessionId.startsWith("vr-login:")&&hasPermission(req.user,"devices:command")?Object.keys(vrProfiles):[];
     const options={mode:commands.includes("create")&&!!vrProfiles.create.fields.mode,
       languages:commands.filter(action=>vrProfiles[action].fields.languages),
       codes:Object.fromEntries(commands.filter(a=>vrProfiles[a].codes).map(a=>[a,Object.keys(vrProfiles[a].codes)]))};
     res.json({...board,commands,options,stations:previews?board.stations:board.stations.map(({frame,...s})=>s)});
   } catch(error) {
+    if(error.message==="LOGIN"){
+      if(sessionId.startsWith("vr-login:"))await arviLogin.expire(sessionId).catch(()=>{});
+      else await redis.del("vr-board-auth:"+sessionId).catch(()=>{});
+    }
     const code=["LOGIN","FORMAT"].includes(error.message)?error.message:"OFFLINE";
     res.status(code==="LOGIN"?409:502).json({error:code});
   }
@@ -4225,13 +4236,19 @@ async function vrSessionMonitorOnce() {
   vrSessionMonitorBusy=true;
   try {
     const [location,rawHeaders]=await Promise.all([vrPoeltenLocationRecord(),redis.get("vr-monitor:headers")]);
-    if(!location||!rawHeaders) return;
-    const headers=JSON.parse(rawHeaders);
+    if(!location)return;
+    const automatic=await arviLogin.current().catch(()=>null);
+    if(!automatic&&!rawHeaders)return;
+    const headers=automatic?.headers??JSON.parse(rawHeaders);
     const refreshCatalog=Date.now()-vrSessionMonitorCatalogAt>5*60_000;
     const paths=refreshCatalog?["webadmin/v1/games","webadmin/v1/instances","webadmin/v1/sessions"]:["webadmin/v1/sessions"];
     let sessionsObserved=false;
     for(const path of paths) {
       const response=await fetch(new URL(path,vrPoelten.deviceUrl.href.replace(/\/?$/,"/")),{headers,signal:AbortSignal.timeout(20_000)});
+      if(automatic && [401,403].includes(response.status)){
+        await arviLogin.expire(automatic.sessionId);
+        break;
+      }
       if(!response.ok||!response.headers.get("content-type")?.includes("application/json")) continue;
       const value=await response.json();
       await trackVrSession({vrSession:{locationId:location.id,userId:null}},path,value,true);
@@ -4250,12 +4267,12 @@ app.get("/vr/sankt-poelten/status",auth,permit("local_sites:open"),async(req,res
   const location=await vrPoeltenLocation(req);
   if(location===false) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
   if(!location) return res.status(404).json({error:"VR_LOCATION_NOT_FOUND"});
-  const [panel,device,monitorState]=await Promise.all([
+  const [panel,device,monitorState,automatic]=await Promise.all([
     vrTcpReachable(vrPoelten.panelUrl),
     vrReachable(vrPoelten.deviceUrl,"/content/79/dist/bundle.js"),
-    redis.mget("vr-monitor:last-success","vr-monitor:last-error","vr-monitor:headers"),
+    redis.mget("vr-monitor:last-success","vr-monitor:last-error","vr-monitor:headers"),arviLogin.status().catch(()=>null),
   ]);
-  res.json({location,panel,device,ready:device.online,monitor:{authorized:Boolean(monitorState[2]),lastSuccess:monitorState[0],lastError:monitorState[1]}});
+  res.json({location,panel,device,ready:device.online,monitor:{authorized:automatic?.connected||Boolean(monitorState[2]),lastSuccess:monitorState[0],lastError:monitorState[1]}});
 });
 app.get("/vr/sankt-poelten/session-logs",auth,permit("local_sites:open"),async(req,res)=>{
   const location=await vrPoeltenLocation(req);
