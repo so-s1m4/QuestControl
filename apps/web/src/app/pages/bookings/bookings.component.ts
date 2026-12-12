@@ -612,7 +612,7 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
     [error]="recordError()" (dismissed)="closeSessionRecord()">
     @if (recordBooking(); as booking) {
       @if (booking.vrBooking) {
-        <p>Каждый подтверждённый запуск из брони попадёт в Google Sheets отдельной строкой. Вся сумма будет в первой строке. Записывайте бронь после последней игры.</p>
+        <p>Каждый подтверждённый запуск из брони попадёт в Google Sheets отдельной строкой. Сумма делится по числу шлемов в группах. Каждый шлем учитывается в оплате один раз. Записывайте бронь после последней игры.</p>
       }
     <p class="record-context">{{booking.customerName}} · @if (allLocations()) { {{booking.locationName}} · }{{booking.date}}</p>
     <div class="record-form">

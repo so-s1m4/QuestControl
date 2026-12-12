@@ -8,7 +8,7 @@ import {PGlite} from "@electric-sql/pglite";
 const payload={type:"session.recorded",sessionId:"session-id",bookingId:"booking-id",date:"2026-12-12",
   game:"Default",players:4,total:100,onlineAmount:100,price:30,discountAmount:20,promoCode:"X",discountReason:"promo"};
 const launches=["Game A","Game B","Game B","Game C"].map((game_name,i)=>({
-  game_name,nonce:"nonce-"+i,minutes:20,start_time:"14:"+15*i,duration_seconds:i?900:null
+  game_name,stations:["SP06","SP07","SP08","SP09"],nonce:"nonce-"+i,minutes:20,start_time:"14:"+15*i,duration_seconds:i?900:null
 }));
 
 test("the Apps Script writes four games with one payment after partial sync, retry and rollback",async()=>{
@@ -66,3 +66,24 @@ test("only accepted games of this booking are included in local time",async()=>{
     assert.equal(rows[0].game_name,"ACCEPTED");
   }finally{await db.close()}
 });
+
+for(const sizes of [[4,4],[3,3,2],[5,2,1],[1,1,1,1,1,1,1,1]]){
+  test("split by players "+sizes.join("/")+" and keep repeat launches free",()=>{
+    let station=6;
+    const groups=sizes.map((n,i)=>({...launches[0],nonce:String(i),
+      stations:Array.from({length:n},()=>"SP"+station++)}));
+    const games=groups.concat(groups.map(g=>({...g,nonce:g.nonce+"-again"})));
+    for(const cents of [10000,9999,1,0]){
+      const stored=sheetRecord("club",{...payload,players:8,total:cents/100,onlineAmount:cents/100},games);
+      const rows=[stored.payload,...stored.extraRows];
+      assert.deepEqual(rows.map(r=>r.players),sizes.concat(sizes));
+      for(const field of ["total","onlineAmount","discountAmount"]){
+        const expected=field==="discountAmount"?2000:cents;
+        const values=rows.map(r=>Math.round(r[field]*100));
+        assert.equal(values.reduce((a,b)=>a+b),expected);
+        sizes.forEach((n,i)=>assert.ok(Math.abs(values[i]-expected*n/8)<1));
+        assert.ok(values.slice(sizes.length).every(n=>n===0));
+      }
+    }
+  });
+}
