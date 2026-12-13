@@ -179,6 +179,7 @@ type ClubHours = Record<string, { start: string | null; end: string | null; exce
                 @let count = day.bookings.length;
                 <button
                   class="calendar-day"
+                  [class.closed-day]="day.hours?.closed"
                   [class.outside]="!day.currentMonth"
                   [class.today]="day.isToday"
                   [class.selected]="day.key === externalDate"
@@ -1598,7 +1599,10 @@ export class BookingsComponent {
       lines.push(name + " · " + label + (row?.exception ? " · Особый график" : ""));
     }
     const label = labels.size > 1 ? "Разные часы" : [...labels][0] || "";
-    return { lines, label, compact: label === "Разные часы" ? "Разные" : label.replaceAll(":00", ""), special };
+    const schedules = this.schedules();
+    const closed = schedules.length > 0 && schedules.length === this.bookingFeeds().length
+      && schedules.every(({ days }) => days?.[date]?.start === null);
+    return { lines, label, closed, compact: label === "Разные часы" ? "Разные" : label.replaceAll(":00", ""), special };
   }
   games = signal<Game[]>([]);
   selectedGames: Record<string, string> = {};

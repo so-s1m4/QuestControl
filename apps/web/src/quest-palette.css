@@ -164,6 +164,18 @@ app-inventory-count-phone, app-inventory-registration-phone {
     :where(app-bookings) .calendar-day.outside:not(:hover) { background-color: var(--qc-surface) !important; }
   }
 
+  app-bookings .calendar-day.closed-day {
+    background-color: color-mix(in srgb, #ef3434 21%, var(--qc-surface)) !important;
+  }
+
+  app-bookings .calendar-day.closed-day:hover {
+    background-color: color-mix(in srgb, #ef3434 29%, var(--qc-surface)) !important;
+  }
+
+  app-bookings .calendar-day.closed-day .club-hours {
+    color: color-mix(in srgb, #ff3434 52%, var(--qc-ink)) !important;
+    font-weight: 750;
+  }
 }
 
 /* The compact VR controls use the same palette without a button surface. */
