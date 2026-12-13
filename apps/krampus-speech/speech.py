@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 from krampus_voice import render_voice
+from sturm_voice import MAX_PCM_BYTES, render_sturm
 import numpy as np
 import sherpa_onnx
 import langid
@@ -130,7 +131,8 @@ class Speech(BaseHTTPRequestHandler):
         try:
             op, lang = self.path.strip("/").split("/")
             size = int(self.headers["Content-Length"])
-            if (lang not in languages and not (lang == "auto" and op in ("hear", "hear-pcm"))) or not 0 < size <= 1500000:
+            limit = MAX_PCM_BYTES if op == "sturm" else 1500000
+            if (lang not in languages and not (lang == "auto" and op in ("hear", "hear-pcm"))) or not 0 < size <= limit:
                 return self.send_error(400)
             data = self.rfile.read(size)
             if op in ("hear", "hear-pcm"):
@@ -144,11 +146,14 @@ class Speech(BaseHTTPRequestHandler):
                 with recognition:
                     body = json.dumps(recognize(pcm, lang)).encode()
                 mime = "application/json"
-            elif op in ("speak", "frost") and size < 2400:
+            elif op == "sturm" or (op in ("speak", "frost") and size < 2400):
                 if not synthesis.acquire(timeout=3):
                     return self.send_error(503, "Voice busy")
                 try:
-                    body = render_voice(data.decode("utf-8"), lang, frost=op == "frost")
+                    if op == "sturm":
+                        body = render_sturm(data)
+                    else:
+                        body = render_voice(data.decode("utf-8"), lang, frost=op == "frost")
                 finally:
                     synthesis.release()
                 mime = "audio/mpeg"

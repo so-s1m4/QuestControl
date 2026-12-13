@@ -1,5 +1,6 @@
 {
   "version": "krampus-leise-1",
+  "sturmVersion": "krampus-sturm-ash-1",
   "samples": {
     "de": "Was hat sich an seinem Sockel verändert?",
     "en": "Look at the stand by the bear. What has changed there?",

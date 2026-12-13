@@ -11,6 +11,7 @@ import {rememberLaunch,rememberAdjustment} from "./vr-timers.js";
 import { activeSessions, cacheVrGames } from "./active-sessions.js";
 import { createBoard,normalizeBoard } from "./vr-board.js";
 import { krampusRoomId, registerKrampusPower } from "./krampus-power.js";
+import { krampusClips, readKrampusClip } from "./krampus-clips.js";
 import { finishKrampusSession } from "./krampus-finish.js";
 import {startKrampusObserver} from "./krampus-progress.js";
 import {registerRadio} from "./krampus-radio.js";
@@ -4008,12 +4009,22 @@ app.post("/rooms/:id/voice-hints", auth, permit("devices:command"), async (req,r
   res.status(201).json(rows[0]);
 });
 
+app.get("/rooms/:id/voice-hints/krampus", auth, permit("rooms:read"), async (req,res) => {
+  if(req.params.id!==krampusRoomId || !(await allowedRoom(req,krampusRoomId))) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
+  res.json(krampusClips);
+});
+
+async function roomVoiceHint({id,hintId}) {
+  if(hintId.startsWith("krampus-")) return readKrampusClip(id,hintId);
+  return (await db.query(
+    "SELECT id,name,content_type,file_name,audio_data,size_bytes FROM voice_hints WHERE id=$1 AND room_id=$2",
+    [hintId,id]
+  )).rows[0];
+}
+
 app.get("/rooms/:id/voice-hints/:hintId/audio", auth, permit("rooms:read"), async (req,res) => {
   if(!(await allowedRoom(req,req.params.id))) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
-  const hint=(await db.query(
-    "SELECT content_type,file_name,audio_data FROM voice_hints WHERE id=$1 AND room_id=$2",
-    [req.params.hintId,req.params.id]
-  )).rows[0];
+  const hint=await roomVoiceHint(req.params);
   if(!hint) return res.status(404).json({error:"VOICE_HINT_NOT_FOUND"});
   res.set({"content-type":hint.content_type,"content-length":String(hint.audio_data.length),"cache-control":"private, max-age=300","content-disposition":`inline; filename*=UTF-8''${encodeURIComponent(hint.file_name)}`});
   res.send(hint.audio_data);
@@ -4021,10 +4032,7 @@ app.get("/rooms/:id/voice-hints/:hintId/audio", auth, permit("rooms:read"), asyn
 
 app.post("/rooms/:id/voice-hints/:hintId/play", auth, permit("devices:command"), async (req,res) => {
   if(!(await allowedRoom(req,req.params.id))) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
-  const hint=(await db.query(
-    "SELECT id,name,content_type,audio_data,size_bytes FROM voice_hints WHERE id=$1 AND room_id=$2",
-    [req.params.hintId,req.params.id]
-  )).rows[0];
+  const hint=await roomVoiceHint(req.params);
   if(!hint) return res.status(404).json({error:"VOICE_HINT_NOT_FOUND"});
   const agent=(await db.query(
     "SELECT agent_id FROM devices WHERE room_id=$1 AND agent_id IS NOT NULL ORDER BY last_seen DESC NULLS LAST,id LIMIT 1",
@@ -4045,7 +4053,17 @@ app.post("/rooms/:id/voice-hints/:hintId/play", auth, permit("devices:command"),
     for(let offset=0;offset<hint.audio_data.length;offset+=64_000) {
       agentNs.to(`agent:${agent.agent_id}`).emit("voice",{operation:"chunk",data:hint.audio_data.subarray(offset,offset+64_000)});
     }
-    agentNs.to(`agent:${agent.agent_id}`).emit("voice",{operation:"stop"});
+    if(hint.id.startsWith("krampus-")) {
+      // The room agent acknowledges stop once the full recording is passed to the player.
+      const replies=await agentNs.to(`agent:${agent.agent_id}`).timeout(10000)
+        .emitWithAck("voice",{operation:"stop"}).catch(()=>[]);
+      if(!replies[0]?.success) {
+        finish();
+        const error=replies[0]?.error||"PLAYBACK_UNCONFIRMED";
+        await audit(req,"voice_hint.play","voice_hint",hint.id,null,{roomId:req.params.id,name:hint.name,result:{success:false,error}});
+        return res.status(502).json({error});
+      }
+    } else agentNs.to(`agent:${agent.agent_id}`).emit("voice",{operation:"stop"});
     finish();
     await audit(req,"voice_hint.play","voice_hint",hint.id,null,{roomId:req.params.id,name:hint.name,sizeBytes:hint.size_bytes,result:{success:true}});
     res.json({success:true});
@@ -4054,6 +4072,7 @@ app.post("/rooms/:id/voice-hints/:hintId/play", auth, permit("devices:command"),
 
 app.delete("/rooms/:id/voice-hints/:hintId", auth, permit("devices:command"), async (req,res) => {
   if(!(await allowedRoom(req,req.params.id))) return res.status(403).json({error:"LOCATION_FORBIDDEN"});
+  if(req.params.hintId.startsWith("krampus-")) return res.status(404).json({error:"VOICE_HINT_NOT_FOUND"});
   const hint=(await db.query(
     "DELETE FROM voice_hints WHERE id=$1 AND room_id=$2 RETURNING id,name,file_name,size_bytes",
     [req.params.hintId,req.params.id]

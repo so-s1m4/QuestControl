@@ -1,5 +1,6 @@
 import { locationLabel } from "../../core/location-label";
 import {RadioComponent} from "./radio.component";
+import { KrampusClipsComponent } from "./krampus-clips.component";
 import { Component, effect, inject, OnDestroy, signal } from "@angular/core";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { RouterLink } from "@angular/router";
@@ -21,6 +22,7 @@ type DoorbellCall = { id:string; camera_id:string; camera_name:string; camera_st
 type Game = { id:string; name:string; room_id:string };
 type GameSession = { id:string; room_id:string; game_id:string|null; status:"RUNNING"|"PAUSED"|"FINISHED"|"CANCELLED"; started_at:string|null; ended_at:string|null; remaining_seconds:number|null };
 type PollResult<T> = { ok:true; value:T } | { ok:false };
+type Pane = "controls"|"team"|"game"|"clips";
 
 const tableLabels:Record<string,string>={table0:"Кристалл",table1:"Книга Теней",table2:"Кубок",table3:"Нож Атам",table4:"Крест (анкх)"};
 const mechanismLabels:Record<string,[string,string,string]>={
@@ -40,7 +42,7 @@ const OVEN = ["OVEN SOLVED","OVEN RESET","OVEN UV ON","OVEN UV OFF","OVEN LIGHT 
 type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|"ovenFog";
 
 @Component({
-  selector:"app-krampus", standalone:true, imports:[RadioComponent,RouterLink,DatePipe,FormsModule],
+  selector:"app-krampus", standalone:true, imports:[RadioComponent,KrampusClipsComponent,RouterLink,DatePipe,FormsModule],
   templateUrl:"./krampus.component.html",
   styleUrl:"./krampus.component.css"
 })
@@ -94,8 +96,9 @@ export class KrampusComponent implements OnDestroy {
     if(bottom===1)return compact?"Опущена":"Крышка в нижнем положении";
     return compact?"Не подтверждено":"Крайнее положение крышки не подтверждено";
   }
-  mobilePane=signal<'controls'|'team'|'game'>('controls');
-  selectPane(screen:HTMLElement,pane:'controls'|'team'|'game'){
+  mobilePane=signal<Pane>('controls');
+  selectPane(screen:HTMLElement,pane:Pane){
+    if(this.mobilePane()!==pane) screen.querySelectorAll<HTMLAudioElement>(".team audio").forEach(audio=>audio.pause());
     this.mobilePane.set(pane);
     screen.scrollTop=0;
     if(window.scrollY)window.scrollTo({top:0,behavior:"instant"});

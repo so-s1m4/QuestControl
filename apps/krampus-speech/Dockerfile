@@ -27,7 +27,8 @@ RUN mkdir /parakeet && cd /parakeet && for f in encoder.int8.onnx decoder.int8.o
     echo '0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5  decoder.int8.onnx' | sha256sum -c - && \
     echo 'cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98  joiner.int8.onnx' | sha256sum -c - && \
     echo 'd58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d  tokens.txt' | sha256sum -c -
-COPY speech.py krampus_voice.py krampus-reference.npz /app/
+RUN pip install --no-cache-dir praat-parselmouth==0.4.7
+COPY speech.py krampus_voice.py sturm_voice.py krampus-reference.npz /app/
 ENV OPENBLAS_NUM_THREADS=1
 USER nobody
 CMD ["python","/app/speech.py"]

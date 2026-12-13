@@ -43,6 +43,8 @@
             (input)="clip.currentTime=$any($event.target).valueAsNumber;syncClip(clip)">
           <span>{{clipTime()}}</span>
         </div>
+      } @else if(reply.answer){
+        <small>{{de()?'Die Sprachausgabe ist gerade nicht verfügbar.':'Сейчас доступен только текст подсказки.'}}</small>
       }
       @if(reply.insight;as i){
         <details><summary>{{de()?'Hinweisstufe':'Конкретность'}} {{i.specificity}} / 5</summary>

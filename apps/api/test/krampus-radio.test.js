@@ -60,7 +60,9 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
   const pass=(req,res,next)=>next();
   const router=express.Router();app.use("/api",router);
   const real=Boolean(process.env.RADIO_TEST_AUDIO);
+  const sturmCalls=[];
   registerRadio({app:router,db:pg,io:sockets,verifyOperator:async token=>({permissions:token==="operator"?["devices:command"]:[]}),auth:pass,permit:()=>pass,allowedRoom:async()=>({id:room,location_id:loc}),
+    synthesizeSturm:async(text,lang)=>{sturmCalls.push({text,lang});return Buffer.from("pcm-fixture");},
     agentDownloadAuth:(req,res,next)=>{req.agentId="test-agent";next();},
     roomAgentRequest:async(r,event,m)=>{
       if(!online)return {success:false,error:"EMPTY_AGENT_RESPONSE"};
@@ -87,6 +89,71 @@ test("one approved recording survives duplicate delivery, expiry, stage and game
     const expected=await readFile(new URL("../../web/src/public/krampus-demo/sockel-leise-de.mp3",import.meta.url));
     assert.deepEqual(Buffer.from(await response.arrayBuffer()),expected);
     assert.deepEqual(deliveries,[]);
+  });
+  await t.test("Sturm is the shared default, with local previews, exact repeats and operator approval",async t=>{
+    const native=globalThis.fetch;
+    let transcript="Was machen wir mit der Maske?",renders=0,broken=false;
+    t.mock.method(globalThis,"fetch",async(url,opts)=>{
+      if(url.endsWith("/hear-pcm/auto"))return Response.json({language:"de",text:transcript,unclear:false});
+      if(url.endsWith("/sturm/de")){
+        assert.deepEqual(opts.body,Buffer.from("pcm-fixture"));
+        renders++;
+        if(broken)return new Response("",{status:422});
+        if(renders===1)return new Response("Voice busy",{status:503});
+        return new Response("ash-fixture",{headers:{"content-type":"audio/mpeg"}});
+      }
+      if(!url.startsWith(origin))throw Error("unexpected external request");
+      return native(url,opts);
+    });
+    await pg.exec("BEGIN");
+    try{
+      await pg.exec(await readFile(new URL("../../../infra/postgres/migrations/088-krampus-sturm.sql",import.meta.url),"utf8"));
+      await pg.exec("UPDATE krampus_radio_book SET language='de'");
+      assert.equal((await call(base+"/book")).voice,"sturm");
+      const sample=async path=>{
+        const response=await fetch(origin+"/api/krampus-radio/demo/voice/"+path);
+        assert.equal(response.status,200);
+        return Buffer.from(await response.arrayBuffer());
+      };
+      for(const lang of ["de","ru","en"]){
+        const current=await sample(lang);
+        assert.ok(current.length>5000);
+        assert.deepEqual(current,await sample(lang+"?voice=sturm"));
+        for(const v of ["winter","frost"])assert.notDeepEqual(current,await sample(lang+"?voice="+v));
+      }
+      assert.equal(sturmCalls.length,0);
+      const demo=previous=>call("/krampus-radio/demo/question",{data:"YQ==",previous});
+      const hint=await demo();
+      assert.equal(hint.audio,"data:audio/mpeg;base64,"+Buffer.from("ash-fixture").toString("base64"));
+      assert.deepEqual(sturmCalls,[{text:hint.answer,lang:"de"}]);
+      assert.equal(renders,2);
+      transcript="Ich habe dich nicht gehört.";
+      const repeat=await demo(hint.context);
+      assert.equal(repeat.intent,"repeat");
+      assert.equal(repeat.audio,hint.audio);
+      await call(base+"/stage",{session,puzzle:"crystal"});
+      const {epoch}=await call(base+"/session/"+session);
+      const input={session,epoch,puzzle:"crystal",question:"Was machen wir mit der Maske?",answer:hint.answer};
+      const draft=await call(base+"/draft",input);
+      assert.equal(draft.status,"draft");
+      const audio=await fetch(origin+"/api"+base+"/"+draft.id+"/audio");
+      assert.equal(await audio.text(),"ash-fixture");
+      assert.equal(sturmCalls.length,1);
+      broken=true;
+      const fresh={...input,answer:"Seht euch das Zeichen auf der Maske an."};
+      await call(base+"/draft",fresh,503);
+      broken=false;
+      assert.equal((await call(base+"/draft",fresh)).status,"draft");
+      assert.equal(sturmCalls.length,3);
+      assert.deepEqual(deliveries,[]);
+      for(const voice of ["frost","winter","sturm"]){
+        const book=await call(base+"/book");
+        const response=await fetch(origin+"/api"+base+"/book",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({...book,voice})});
+        assert.equal(response.status,200,await response.text());
+        assert.equal((await call(base+"/book")).voice,voice);
+        assert.deepEqual(await sample("de"),await sample("de?voice="+voice));
+      }
+    }finally{await pg.exec("ROLLBACK");}
   });
   await t.test("phone demo reads the book without a running game or room commands",async()=>{
     const mock=express();

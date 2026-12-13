@@ -1,0 +1,54 @@
+@if (loading()) {
+  <div role="status">Загружаем записи…</div>
+}
+@if (error() && !clips().length) {
+  <div role="alert">{{ error() }}
+    <button (click)="load()">Повторить</button>
+  </div>
+}
+@for (clip of clips(); track clip.id; let i = $index) {
+  @if (!i || clips()[i - 1].group !== clip.group) {
+    <h4>{{ groups[clip.group] }} @if (!i) { <span lang="de">Deutsch</span> }</h4>
+  }
+  <div class="clip">
+    <div class="line">
+      <button class="listen" [disabled]="!!sending() || blocked" (click)="preview(clip)"
+        [attr.aria-expanded]="previewId() === clip.id"
+        [attr.aria-label]="(previewId() === clip.id ? 'Закрыть прослушивание ' : 'Прослушать у себя ') + clip.name"
+        title="Прослушать у себя">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          @if (previewId() === clip.id) {
+            <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>
+          } @else {
+            <path d="M7 4.8a1 1 0 0 1 1.5-.85l12 7.2a1 1 0 0 1 0 1.7l-12 7.2A1 1 0 0 1 7 19.2Z" fill="currentColor"/>
+          }
+        </svg>
+        <span><strong>{{ clip.name }}</strong> <time>{{ duration(clip.seconds) }}</time>
+          <small>{{ clip.detail }}</small>
+        </span>
+      </button>
+      @if (confirmId() === clip.id) {
+        <button (click)="confirmId.set('')">Отмена</button>
+      } @else {
+        <button [disabled]="!online || blocked || !!sending()" (click)="confirm(clip)"
+          [attr.aria-label]="'В комнату · ' + clip.name">
+          {{ sending() === clip.id ? "Отправка…" : "В комнату" }}
+        </button>
+      }
+    </div>
+    @if (previewId() === clip.id) {
+      @if (previewUrl()) {
+        <audio #player controls autoplay [src]="previewUrl()" (error)="previewFailed()"
+          [attr.aria-label]="'У оператора · ' + clip.name"></audio>
+        <small>Звук только у вас</small>
+      } @else { <small role="status">Загрузка аудио…</small> }
+    }
+    @if (error() && errorId() === clip.id) {
+      <div role="alert">{{ error() }}</div>
+    } @else if (confirmId() === clip.id) {
+      <button class="confirm" (click)="send(clip)">Включить «{{ clip.name }}» в комнате</button>
+    } @else if (sent() === clip.id) {
+      <div class="sent" role="status">✓ Отправлено в комнату</div>
+    }
+  </div>
+}

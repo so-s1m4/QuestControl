@@ -60,7 +60,8 @@ small,
 }
 .connections span:before,
 .online:before,
-.mobile-panes i {
+.mobile-panes i,
+.team-tabs i {
   content: "";
   display: inline-block;
   width: 7px;
@@ -71,7 +72,8 @@ small,
 }
 .connections .online:before,
 .online:before,
-.mobile-panes i {
+.mobile-panes i,
+.team-tabs i {
   background: var(--good);
 }
 button,
@@ -182,6 +184,35 @@ svg {
   padding: 6px 12px;
 }
 .mobile-panes {
+  display: none;
+}
+.team-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--qc-inset);
+  padding: 4px;
+  gap: 4px;
+  border-radius: 14px;
+  margin-bottom: 18px;
+}
+.team-tabs button {
+  padding: 6px;
+  gap: 7px;
+  min-height: 40px;
+}
+.team-tabs button[aria-pressed="false"] {
+  --qc-control: transparent;
+  --qc-line: transparent;
+  color: var(--qc-muted);
+}
+.team-tabs svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.workspace[data-pane="clips"] .team > :is(app-krampus-radio, .voice-hints),
+.workspace:not([data-pane="clips"]) app-krampus-clips {
   display: none;
 }
 .workspace {
@@ -520,9 +551,12 @@ app-krampus-radio:empty + .voice-hints {
     flex-wrap: wrap;
     gap: 6px;
   }
+  .team-tabs {
+    display: none;
+  }
   .mobile-panes {
     display: grid;
-    grid-template-columns: 1.25fr 1fr 0.85fr;
+    grid-template-columns: 1.3fr 1fr 0.8fr 1fr;
     gap: 4px;
     border-top: 1px solid var(--qc-line);
     padding: 6px;
@@ -540,7 +574,7 @@ app-krampus-radio:empty + .voice-hints {
   }
   .workspace:not([data-pane="controls"]) .mechanisms,
   .workspace:not([data-pane="game"]) .game,
-  .workspace:not([data-pane="team"]) .team,
+  .workspace:not([data-pane="team"],[data-pane="clips"]) .team,
   .mechanisms h3,
   .game h3 {
     display: none;

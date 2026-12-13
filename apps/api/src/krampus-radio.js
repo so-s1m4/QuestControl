@@ -6,6 +6,7 @@ import {ankhWasPlaced,tileHint,tileStage} from "./krampus-tile-progress.js";
 import {continuedHint,conversationalReply,dialogueState,gridStep,liveDialogue} from "./krampus-conversation.js";
 import {guideReply,interpretGuide,legacyGuide} from "./krampus-guide.js";
 import voiceProfile from "./krampus-voice.json" with {type:"json"};
+import {sturmPCM} from "./krampus-sturm.js";
 import { access, readFile } from "node:fs/promises";
 import {tableItems,tableReading,tableReadingKey,tableAdvice,tableReport,reportedTableHint} from "./krampus-table.js";
 import {sensorValue,matchingRule,hintReading,sensorEvidence,ropeDisagreement} from "./krampus-sensor-hints.js";
@@ -332,7 +333,11 @@ function ordinaryHelp(text,book=[]){
   return /^(?:(?:нам |мне )?нужна помощь|помогите(?: нам| мне)?|(?:wir brauchen |ich brauche )?hilfe)[.!? ]*$/iu.test(text.trim())
     || /^(?:помогите (?:нам |мне )?с |(?:нам |мне )?нужна помощь с |(?:wir brauchen |ich brauche )?hilfe (?:bei|mit) )/iu.test(text.trim());
 }
-const audioKey=(text,language,voice,recording)=>digest(JSON.stringify([text,language,voice,recording?"espeak-winter-1":voiceProfile.version,recording||null]));
+const radioVoice=z.enum(["sturm","winter","frost"]);
+const audioKey=(text,language,voice,recording)=>{
+  const revision=voice==="sturm"?voiceProfile.sturmVersion:voiceProfile.version;
+  return digest(JSON.stringify([text,language,voice,recording?"espeak-winter-1":revision,recording||null]));
+};
 const phraseFile=key=>new URL("./krampus-phrases/"+key+".mp3",import.meta.url);
 const root="/rooms/:id/krampus-radio";
 const live=`FROM krampus_radio_draft d JOIN sessions s ON s.id=d.session_id AND s.room_id=d.room_id
@@ -341,7 +346,7 @@ const live=`FROM krampus_radio_draft d JOIN sessions s ON s.id=d.session_id AND 
  JOIN krampus_radio_state t ON t.session_id=s.id AND t.epoch=d.epoch AND ((d.question_key IS NULL AND t.puzzle=d.puzzle) OR d.question_key::text=(t.question->>'key'))
  JOIN krampus_radio_book b ON b.game_id=s.game_id AND b.revision=d.revision
  WHERE d.id=$1 AND s.status='RUNNING' AND d.expires>now()`;
-export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,io,verifyOperator,radioSecret=crypto.randomBytes(32)}){
+export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,io,verifyOperator,radioSecret=crypto.randomBytes(32),synthesizeSturm=sturmPCM}){
   const sign=value=>crypto.createHmac("sha256",radioSecret).update(value).digest("hex");
   async function demoHistory(book,id){
     if(!id||!z.string().uuid().safeParse(id).success)return {turns:[]};
@@ -397,7 +402,8 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     return row;
   }
   async function speech(op,lang,data){
-    const timeout=(op==="speak"||op==="frost")?55000:25000;
+    const synthesis=["speak","frost","sturm"].includes(op);
+    const timeout=synthesis?55000:25000;
     const signal=AbortSignal.timeout(timeout);
     const url=(process.env.KRAMPUS_SPEECH_URL||"http://krampus-speech:8082")+"/"+op+"/"+lang;
     // The single synthesizer returns Voice busy after 3s when the other channel
@@ -405,27 +411,48 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     for(let attempt=0;attempt<7;attempt++){
       const response=await fetch(url,{method:"POST",body:data,signal});
       if(response.ok)return response;
-      if(response.status!==503||!["speak","frost"].includes(op)||!(await response.text()).includes("Voice busy"))break;
+      if(response.status!==503||!synthesis||!(await response.text()).includes("Voice busy"))break;
     }
     fail("Не удалось обработать звук",503);
   }
-  async function generatedClip(answer,language,voice){
+  const pendingClips=new Map();
+  function generatedClip(answer,language,voice){
     const key=audioKey(answer,language,voice,null);
+    // Both channels can request the same new hint before the cache write completes.
+    if(!pendingClips.has(key)){
+      pendingClips.set(key,loadClip(key,answer,language,voice).finally(()=>pendingClips.delete(key)));
+    }
+    return pendingClips.get(key);
+  }
+  async function loadClip(key,answer,language,voice){
     const cached=await one("SELECT audio FROM krampus_radio_audio WHERE key=$1",[key]);
     if(cached)return Buffer.from(cached.audio);
     let bytes;
     try{bytes=await readFile(phraseFile(key));}
     catch(error){
       if(error.code!=="ENOENT")throw error;
-      bytes=Buffer.from(await (await speech(voice==="frost"?"frost":"speak",language,answer)).arrayBuffer());
+      if(voice==="sturm"){
+        try {
+          const pcm=await synthesizeSturm(answer,language);
+          const result=await speech("sturm",language,pcm);
+          bytes=Buffer.from(await result.arrayBuffer());
+          if(!bytes.length||!result.headers.get("content-type")?.startsWith("audio/mpeg"))throw new Error("Missing audio");
+        } catch {
+          fail("Не удалось озвучить подсказку голосом Крампуса. Попробуйте ещё раз или выберите другой голос в настройках.",503);
+        }
+      }else bytes=Buffer.from(await (await speech(voice==="frost"?"frost":"speak",language,answer)).arrayBuffer());
     }
     const inserted=await one("INSERT INTO krampus_radio_audio VALUES($1,$2,'audio/mpeg') ON CONFLICT DO NOTHING RETURNING key",[key,bytes]);
     if(inserted)return bytes;
     return Buffer.from((await one("SELECT audio FROM krampus_radio_audio WHERE key=$1",[key])).audio);
   }
+  const demoBookFrom=`FROM krampus_radio_book b JOIN games g ON g.id=b.game_id
+    JOIN rooms r ON r.id=g.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled
+    WHERE lower(r.name)='krampus house' ORDER BY g.id LIMIT 1`;
   app.get("/krampus-radio/demo/voice/:lang",wrap(async(req,res)=>{
     const lang=z.enum(["de","en","ru"]).parse(req.params.lang);
-    const voice=z.enum(["winter","frost"]).default("winter").parse(req.query.voice);
+    const voice=radioVoice.optional().parse(req.query.voice)??(await one("SELECT b.voice "+demoBookFrom))?.voice??"sturm";
+    res.set("Cache-Control","no-store");
     res.type("audio/mpeg").send(await readFile(phraseFile(audioKey(voiceProfile.samples[lang],lang,voice,null))));
   }));
   route("get","/book","rooms:read",async(req,res,room)=>{
@@ -435,7 +462,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
   });
   route("put","/book","rooms:manage",async(req,res,room)=>{
     const b=z.object({game_id:id,language:z.enum(["ru","de"]),ttl:z.number().int().min(15).max(600),
-      voice:z.enum(["winter","frost"]),writer:z.enum(["luna","qwen","book"]).default("luna"),microphone:z.enum(["phone","operator"]).default("phone"),conversation_enabled:z.boolean().optional(),output_device:z.string().max(120).default(""),cards,enabled:z.boolean(),revision:z.number().int()}).parse(req.body);
+      voice:radioVoice,writer:z.enum(["luna","qwen","book"]).default("luna"),microphone:z.enum(["phone","operator"]).default("phone"),conversation_enabled:z.boolean().optional(),output_device:z.string().max(120).default(""),cards,enabled:z.boolean(),revision:z.number().int()}).parse(req.body);
     const saved=await one(`WITH changed AS (UPDATE krampus_radio_book b SET language=$3,ttl=$4,cards=$5,revision=revision+1,voice=$9,microphone=$10,output_device=$11,writer=$12,conversation_enabled=coalesce($13,b.conversation_enabled)
       FROM games g WHERE b.game_id=$1 AND g.id=b.game_id AND g.room_id=$2 AND b.revision=$7 RETURNING b.game_id)
       UPDATE krampus_radio_location SET enabled=$6 WHERE location_id=$8 AND EXISTS(SELECT 1 FROM changed) RETURNING enabled`,
@@ -584,9 +611,7 @@ export function registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,
     await predecessor;
     try{
       if(res.destroyed)return;
-      const book=await one(`SELECT b.cards,b.voice,b.revision,b.writer,b.game_id FROM krampus_radio_book b JOIN games g ON g.id=b.game_id
-        JOIN rooms r ON r.id=g.room_id JOIN krampus_radio_location l ON l.location_id=r.location_id AND l.enabled
-        WHERE lower(r.name)='krampus house' ORDER BY g.id LIMIT 1`);
+      const book=await one("SELECT b.cards,b.voice,b.revision,b.writer,b.game_id "+demoBookFrom);
       if(!book)fail("DEMO_UNAVAILABLE",503);
       const heard=await (await speech("hear-pcm","auto",Buffer.from(data,"base64"))).json();
       const history=await demoHistory(book,previous);
