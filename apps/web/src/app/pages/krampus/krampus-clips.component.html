@@ -8,7 +8,19 @@
 }
 @for (clip of clips(); track clip.id; let i = $index) {
   @if (!i || clips()[i - 1].group !== clip.group) {
-    <h4>{{ groups[clip.group] }} @if (!i) { <span lang="de">Deutsch</span> }</h4>
+    <div class="group-heading">
+      <h4>{{ groups[clip.group] }}</h4>
+      @if (!i && hasEnglish()) {
+        <div class="languages" role="group" aria-label="Язык озвучки">
+          <button lang="de" [attr.aria-pressed]="language() === 'de'" [disabled]="!!sending()"
+            (click)="selectLanguage('de')">Deutsch</button>
+          <button lang="en" [attr.aria-pressed]="language() === 'en'" [disabled]="!!sending()"
+            (click)="selectLanguage('en')">English</button>
+        </div>
+      } @else if (!i) {
+        <small lang="de">Deutsch</small>
+      }
+    </div>
   }
   <div class="clip">
     <div class="line">
@@ -46,7 +58,9 @@
     @if (error() && errorId() === clip.id) {
       <div role="alert">{{ error() }}</div>
     } @else if (confirmId() === clip.id) {
-      <button class="confirm" (click)="send(clip)">Включить «{{ clip.name }}» в комнате</button>
+      <button class="confirm" (click)="send(clip)">
+        Включить «{{ clip.name }}» в комнате · {{ language() === "en" ? "EN" : "DE" }}
+      </button>
     } @else if (sent() === clip.id) {
       <div class="sent" role="status">✓ Отправлено в комнату</div>
     }

@@ -1,8 +1,9 @@
-import { Component, ElementRef, Input, OnChanges, OnDestroy, SimpleChanges, ViewChild, inject, signal } from "@angular/core";
+import { Component, ElementRef, Input, OnChanges, OnDestroy, SimpleChanges, ViewChild, computed, inject, signal } from "@angular/core";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { Subscription } from "rxjs";
 
 type Clip = { id:string; name:string; detail:string; seconds:number; group:"start"|"time"|"end" };
+type Cue = Clip & { english?:Pick<Clip, "id"|"seconds"> };
 
 @Component({
   selector: "app-krampus-clips",
@@ -25,7 +26,11 @@ export class KrampusClipsComponent implements OnChanges, OnDestroy {
   private get base() { return `/api/rooms/${this.room}/voice-hints`; }
 
   readonly groups = { start:"Перед игрой", time:"Осталось", end:"Финал" };
-  clips = signal<Clip[]>([]);
+  private catalog = signal<Cue[]>([]);
+  readonly language = signal<"de"|"en">("de");
+  readonly hasEnglish = computed(() => this.catalog().length > 0 && this.catalog().every(c => c.english?.id));
+  readonly clips = computed(() => this.language() === "de" ? this.catalog()
+    : this.catalog().map(c => ({ ...c, ...c.english })));
   loading = signal(false);
   previewId = signal("");
   previewUrl = signal("");
@@ -34,6 +39,15 @@ export class KrampusClipsComponent implements OnChanges, OnDestroy {
   sent = signal("");
   error = signal("");
   errorId = signal("");
+
+  selectLanguage(language:"de"|"en") {
+    if (this.sending() || language === this.language() || (language === "en" && !this.hasEnglish())) return;
+    this.stopPreview();
+    this.confirmId.set("");
+    this.sent.set("");
+    this.error.set("");
+    this.language.set(language);
+  }
 
   ngOnChanges(changes:SimpleChanges) {
     if (changes["session"] || changes["room"]) {
@@ -50,9 +64,10 @@ export class KrampusClipsComponent implements OnChanges, OnDestroy {
   load() {
     this.error.set("");
     this.loading.set(true);
-    this.catalogRequest = this.http.get<Clip[]>(this.base + "/krampus").subscribe({
+    this.catalogRequest = this.http.get<Cue[]>(this.base + "/krampus").subscribe({
       next:clips => {
-        this.clips.set(clips);
+        this.catalog.set(clips);
+        if (!this.hasEnglish()) this.language.set("de");
         this.loading.set(false);
         if (!clips.length) this.error.set("Записи пока недоступны.");
       },

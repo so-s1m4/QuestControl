@@ -22,9 +22,26 @@ test("the German cues include separate Krampus rules and the narrator-to-Krampus
   assert.equal(hashes["krampus-legend"], "9a18f5ee4bca8bbcdfd0140fcff12716c818c9fb5f44d2cab59fe4b9aed1258b");
 });
 
+test("each English cue resolves to its own MP3 without changing the German default", async () => {
+  const hashes = new Set();
+  for (const { id, english } of krampusClips) {
+    assert.equal(english.id, id+"-en");
+    const de = await readKrampusClip(krampusRoomId, id);
+    const en = await readKrampusClip(krampusRoomId, english.id);
+    assert.equal(en.id, english.id);
+    assert.equal(en.content_type, "audio/mpeg");
+    assert.equal(en.size_bytes, en.audio_data.length);
+    assert.ok(en.size_bytes > 0 && en.size_bytes < 6_000_000);
+    assert.equal(en.file_name, de.file_name.replace(".mp3", "-en.mp3"));
+    assert.equal(await readKrampusClip("another-room", english.id), null);
+    for (const file of [de, en]) hashes.add(createHash("sha256").update(file.audio_data).digest("hex"));
+  }
+  assert.equal(hashes.size, 14);
+});
+
 test("only catalog entries for Krampus House can resolve to built-in files", async () => {
   assert.equal(await readKrampusClip("other-room", "krampus-legend"), null);
-  for (const id of ["krampus-rules.mp3", "krampus-../legend", "krampus-20", "legend", ""]) {
+  for (const id of ["krampus-rules.mp3", "krampus-../legend", "krampus-20", "legend", "", "krampus-legend-en-en", "krampus-legend-ru"]) {
     assert.equal(await readKrampusClip(krampusRoomId, id), null);
   }
 });
