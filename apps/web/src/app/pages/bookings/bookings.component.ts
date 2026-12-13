@@ -214,16 +214,18 @@ type ClubHours = Record<string, { start: string | null; end: string | null; exce
                         @let label = calendarBookingLabel(booking);
                         @let time = calendarBookingTime(booking.startsAt);
                         @let location = allLocations() ? booking.locationName : "";
+                        @let guests = booking.players && booking.players > 0 ? "Игроков: " + booking.players : "";
                         <span class="calendar-entry"
-                          [attr.title]="calendarBookingTitle(time, label, location, booking.incomplete)">
+                          [attr.title]="calendarBookingTitle(time, label, location, guests)">
                           <span class="entry-time">{{ time || '—' }}</span>
-                          @if (label) { <span class="entry-name">{{ label }}</span> }
+                          @if (label || !time) { <span class="entry-name">{{ label || "Без времени" }}</span> }
                           @if (location) { <span class="entry-location">{{ location }}</span> }
-                          @if (booking.incomplete) {
-                            <svg class="entry-incomplete" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                              stroke-width="1.25" stroke-linecap="round" aria-hidden="true">
-                              <circle cx="8" cy="8" r="6" /><path d="M8 5v3.5m0 2.25h.01" />
-                            </svg>
+                          @if (guests && !location) {
+                            <span class="entry-guests" [attr.aria-label]="guests">
+                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                                <circle cx="8" cy="5" r="2.6"/><path d="M3 14v-1a5 4 0 0 1 10 0v1"/>
+                              </svg>{{ booking.players }}
+                            </span>
                           }
                         </span>
                       }
@@ -811,25 +813,25 @@ type ClubHours = Record<string, { start: string | null; end: string | null; exce
       .calendar-entry {
         display: flex;
         align-items: center;
-        gap: 5px;
+        gap: 6px;
         min-width: 0;
-        min-height: 17px;
+        height: 17px;
         overflow: hidden;
-        padding: 0 5px;
-        border-inline-start: 2px solid var(--qc-selected-line);
-        border-radius: 3px;
-        background: color-mix(in srgb, var(--qc-control) 58%, transparent);
-        color: var(--qc-muted);
+        color: var(--qc-ink);
         font-size: 11px;
+        font-weight: 500;
         line-height: 1.15;
         white-space: nowrap;
+        font-variant-numeric: tabular-nums;
       }
       .entry-time {
-        flex: 0 0 34px;
-        color: var(--qc-ink);
-        font-size: 12px;
-        font-weight: 800;
-        font-variant-numeric: tabular-nums;
+        flex: none;
+        width: 42px;
+        line-height: 17px;
+        text-align: center;
+        border-radius: 5px;
+        background: var(--qc-control);
+        font-weight: 700;
       }
       .entry-name, .entry-location {
         min-width: 0;
@@ -837,14 +839,13 @@ type ClubHours = Record<string, { start: string | null; end: string | null; exce
         text-overflow: ellipsis;
       }
       .entry-name { flex: 1; }
-      .entry-location { max-width: 48%; font-size: 10px; }
-      .entry-time + .entry-location { max-width: none; }
-      .entry-incomplete {
-        flex: none;
-        width: 12px;
-        height: 12px;
-        margin-inline-start: auto;
-        color: var(--booking-warning-ink);
+      .entry-location, .entry-guests { color: var(--qc-muted); }
+      .entry-name + .entry-location { max-width: 45%; }
+      .entry-guests { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+      .entry-guests svg { width: 12px; height: 12px; }
+      @container (width < 125px) {
+        .entry-name + .entry-guests, .entry-name:has(+ .entry-location) { display: none; }
+        .entry-name + .entry-location { max-width: none; }
       }
       .calendar-loading {
         position: absolute;
@@ -1766,15 +1767,15 @@ export class BookingsComponent {
         : "броней";
   }
   calendarBookingLabel(booking: ExternalBooking) {
-    const labels = [booking.customerName, booking.selectedGameName, booking.productName, booking.clubId ? booking.zoneName : ""];
+    const labels = [booking.selectedGameName, booking.productName, booking.customerName, booking.clubId ? booking.zoneName : ""];
     return labels.map(label => label?.trim()).find(label => label && label !== "Бронь" && label !== "—") ?? "";
   }
   calendarBookingTime(startsAt: string) {
     const time = /^\d{1,2}:\d{2}/.exec(startsAt?.trim() ?? "")?.[0];
     return time?.padStart(5, "0") ?? "";
   }
-  calendarBookingTitle(time: string, label: string, location: string, incomplete?: boolean) {
-    return [time || "Время не указано", label, location, incomplete ? "Неполные данные" : ""].filter(Boolean).join(" · ");
+  calendarBookingTitle(time: string, label: string, location: string, guests: string) {
+    return [time || "Без времени", label, location, guests].filter(Boolean).join(" · ");
   }
   calendarDays() {
     const month = this.calendarMonth(),
