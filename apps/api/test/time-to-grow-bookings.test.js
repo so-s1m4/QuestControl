@@ -4,7 +4,7 @@ import test from "node:test";
 import { z } from "zod";
 import { createCheckinToken } from "../src/checkin-links.js";
 import { checkinVisitFromBooking } from "../src/checkin-reservations.js";
-import { normalizeTimeToGrowBookings } from "../src/time-to-grow-bookings.js";
+import { calendarZones, normalizeTimeToGrowBookings } from "../src/time-to-grow-bookings.js";
 
 const clubId = "01js42s5vwvwrx3fme9zvgdj1v";
 const bookingId = "01js4ahx79xbw5gd05jy1mmsdw";
@@ -135,4 +135,18 @@ test("the day and month endpoints keep mixed bookings visible and reserve HTTP 5
   const error = await request({ date });
   assert.equal(error.statusCode, 502);
   assert.equal(error.body.error, "TIME_TO_GROW_INVALID_RESPONSE");
+});
+
+test("calendar zones survive distinct visit IDs and skip ambiguous or missing bookings", () => {
+  const rows = names => normalizeTimeToGrowBookings({data:names.map((name,i) => ({
+    id: String(i), start:{date:"2026-12-13",time:"12:00"},size:4,product_name:name
+  }))});
+  const classify = zoneName => ({zoneName});
+  const visits = rows([null, null]);
+  visits[0].id = "visit";
+  assert.equal(calendarZones(visits, rows(["VR","Krampus"]), classify).size, 0);
+  assert.equal(calendarZones(visits, rows(["VR"]), classify).size, 0);
+  assert.deepEqual([...calendarZones(visits, rows(["VR","VR"]), classify).values()], ["VR","VR"]);
+  assert.equal(calendarZones([visits[0]], rows(["QuestBoxes"]), classify).get(visits[0]), "QuestBoxes");
+  assert.equal(visits[0].productName, null);
 });

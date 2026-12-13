@@ -50,7 +50,7 @@ import { CheckinOutbox, matchesSubmittedParticipant } from "./checkin-outbox.js"
 import { registerCheckinUpdates } from "./checkin-updates.js";
 import { findPaginatedCheckinRecord, checkinVisitFromBooking, resolveCheckinBooking } from "./checkin-reservations.js";
 import { fetchClubHours } from "./time-to-grow-hours.js";
-import { normalizeTimeToGrowBookings, TIME_TO_GROW_MAX_GUESTS as CHECKIN_MAX_TOTAL_GUESTS } from "./time-to-grow-bookings.js";
+import { calendarZones, normalizeTimeToGrowBookings, TIME_TO_GROW_MAX_GUESTS as CHECKIN_MAX_TOTAL_GUESTS } from "./time-to-grow-bookings.js";
 import {
   createCheckinToken,
   createExtraGuestAuthorization,
@@ -1467,18 +1467,18 @@ async function timeToGrowAppLogin(force = false) {
   return timeToGrowAccessToken;
 }
 
-async function timeToGrowFetch(path) {
+async function timeToGrowFetch(path, timeoutMs = 10_000) {
   const config=await timeToGrowConfig();
   let jwt = await timeToGrowLogin();
   let response = await fetch(`${config.baseUrl}${path}`, {
     headers: { accept: "application/json", cookie: `jwt=${jwt}` },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (response.status === 401 && config.email && config.password) {
     jwt = await timeToGrowLogin(true);
     response = await fetch(`${config.baseUrl}${path}`, {
       headers: { accept: "application/json", cookie: `jwt=${jwt}` },
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   }
   return response;
@@ -2075,6 +2075,21 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
       booking => !parsed.data.bookingId || booking.externalId === parsed.data.bookingId,
     );
     const externalIds = [...new Set(bookings.map(booking => booking.externalId).filter(Boolean))];
+    let zones = new Map();
+    if (!parsed.data.date && bookings.some(row => !row.productName)) {
+      try {
+        const path = timeToGrowPath(config.paths.bookings, clubId);
+        const details = await timeToGrowFetch(`${path}?${query}`, 3500);
+        if (details.ok) {
+          const body = await details.json();
+          if (!(body.pagination?.last_page > 1)) {
+            zones = calendarZones(bookings, normalizeTimeToGrowBookings(body), classifyTimeToGrowProduct);
+          }
+        }
+      } catch {
+        // A missing label must never prevent the calendar from loading.
+      }
+    }
     // Calendar rows can omit details. Only persist usable snapshots from the daily feed.
     if (parsed.data.date && !parsed.data.bookingId) {
       await Promise.all(bookings.filter(booking => booking.canCheckIn).map(booking =>
@@ -2162,7 +2177,7 @@ app.get("/time-to-grow/bookings", auth, permit("bookings:read"), async (req, res
         return {
           vrBooking:vr&&vr.external_id===clubId&&classification?.zoneName==="VR"&&booking.externalId&&booking.start.date?
             {ref:{source:"ttg",id:booking.externalId,clubId,date:booking.start.date},canStart:hasPermission(req.user,"devices:command")}:undefined,
-          zoneName: classification?.zoneName || "—",
+          zoneName: classification?.zoneName || zones.get(booking) || "—",
           suggestedGameName: classification?.gameName || null,
           requiresGameSelection: classification?.requiresGameSelection || false,
           gameId: importedById.get(booking.id)?.game_id || null,

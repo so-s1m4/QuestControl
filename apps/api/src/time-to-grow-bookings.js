@@ -121,3 +121,29 @@ export function normalizeTimeToGrowBookings(payload) {
   }
   return payload.data.map(normalizeBooking);
 }
+
+// Visits and bookings have different IDs. Only borrow the zone for complete,
+// unambiguous groups. Never transfer customer, payment or check-in data.
+export function calendarZones(visits, details, classify) {
+  function group(rows) {
+    const groups = new Map();
+    for (const row of rows) {
+      if (!row.start.date || !row.start.time || !row.size) continue;
+      const key = [row.start.date, row.start.time, row.size].join("|");
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    return groups;
+  }
+  const zones = new Map();
+  const bySlot = group(details);
+  for (const [slot, rows] of group(visits)) {
+    const matches = bySlot.get(slot);
+    if (matches?.length !== rows.length) continue;
+    const types = new Set(matches.map(row => row.productName && classify(row.productName).zoneName));
+    if (types.size !== 1) continue;
+    const [zone] = types;
+    if (zone) for (const row of rows) zones.set(row, zone);
+  }
+  return zones;
+}

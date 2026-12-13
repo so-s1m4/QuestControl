@@ -1767,8 +1767,13 @@ export class BookingsComponent {
         : "броней";
   }
   calendarBookingLabel(booking: ExternalBooking) {
-    const labels = [booking.selectedGameName, booking.productName, booking.customerName, booking.clubId ? booking.zoneName : ""];
-    return labels.map(label => label?.trim()).find(label => label && label !== "Бронь" && label !== "—") ?? "";
+    const zone = booking.clubId ? booking.zoneName?.trim() : "";
+    const product = booking.selectedGameName || booking.productName || "";
+    const name = zone && zone !== "—" ? zone : product.trim();
+    if (/krampus/i.test(name)) return "Krampus";
+    if (/quest[ -]?box|color cube|call of cube|treasure island|star wars/i.test(name)) return "QuestBox";
+    if (/^vr$|\bVR\b|^(friends?|couple|family|general)( day)? pass$/i.test(name)) return "VR";
+    return name && name !== "Бронь" && name !== "—" ? name : "";
   }
   calendarBookingTime(startsAt: string) {
     const time = /^\d{1,2}:\d{2}/.exec(startsAt?.trim() ?? "")?.[0];
