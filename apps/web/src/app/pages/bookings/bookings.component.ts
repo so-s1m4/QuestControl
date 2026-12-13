@@ -179,12 +179,12 @@ type ClubHours = Record<string, { start: string | null; end: string | null; exce
                 @let count = day.bookings.length;
                 <button
                   class="calendar-day"
-                  [class.closed-day]="day.hours?.closed"
+                  [class.closed-day]="day.hours.closed"
                   [class.outside]="!day.currentMonth"
                   [class.today]="day.isToday"
                   [class.selected]="day.key === externalDate"
                   [attr.aria-current]="day.isToday ? 'date' : null"
-                  [attr.aria-label]="(day.date | date: 'dd.MM.yyyy') + ', ' + count + ' ' + bookingWord(count) + ', ' + (day.hours?.lines?.join(', ') || '')"
+                  [attr.aria-label]="(day.date | date: 'dd.MM.yyyy') + ', ' + count + ' ' + bookingWord(count) + ', ' + (day.hours.lines.join(', ') || '')"
                   (click)="selectCalendarDay(day.key)"
                 >
                   <span class="day-summary">
@@ -1672,7 +1672,7 @@ export class BookingsComponent {
       this.schedules.set([]);
       if (!month || !clubs.length) return;
       const sub = forkJoin(clubs.map(feed =>
-        this.http.get<{ data: ClubHours }>("/api/time-to-grow/work-hours", { params: { clubId: feed.id, month } }).pipe(
+        this.http.get<{ data: ClubHours }>("/api/time-to-grow/work-hours", { params: { clubId: feed.id, month, grid: "1" } }).pipe(
           map(({ data }) => ({ name: feed.locationName, days: data })),
           catchError(() => of({ name: feed.locationName, days: null })),
         )
@@ -1790,7 +1790,7 @@ export class BookingsComponent {
         date,
         key,
         currentMonth: date.getMonth() === month.getMonth(),
-        hours: date.getMonth() === month.getMonth() ? this.hoursFor(key) : null,
+        hours: this.hoursFor(key),
         isToday: key === today,
         bookings: this.calendarBookings()[key] || [],
       };

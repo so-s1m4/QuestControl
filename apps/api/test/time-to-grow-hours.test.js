@@ -24,3 +24,20 @@ test("uses club dates including leap day and keeps exceptions separate from miss
 test("upstream failure never becomes a closed day", async () => {
   await assert.rejects(fetchClubHours(async () => new Response(null,{status:503}), "demo", "2026-12"));
 });
+
+test("calendar includes closed dates across March and April", async () => {
+  const dates = ["2027-03-31", "2027-04-01", "2027-04-02", "2027-04-03", "2027-04-04"];
+  const days = await fetchClubHours(async path => {
+    assert.ok(path.endsWith("start=2027-03-01&end=2027-04-11"));
+    return Response.json(dates.map(date => ({ date, status: "non-working", exception: {} })));
+  }, "demo", "2027-03", true);
+  assert.deepEqual(Object.keys(days), dates);
+  assert.ok(dates.every(date => days[date].start === null));
+});
+
+test("calendar includes previous December and next February in January", async () => {
+  await fetchClubHours(async path => {
+    assert.ok(path.endsWith("start=2026-12-28&end=2027-02-07"));
+    return Response.json([]);
+  }, "demo", "2027-01", true);
+});

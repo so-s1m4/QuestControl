@@ -2024,12 +2024,12 @@ app.get("/time-to-grow/clubs", auth, permit("bookings:read"), async (_, res) => 
 });
 
 app.get("/time-to-grow/work-hours", auth, permit("bookings:read"), async (req, res) => {
-  const parsed = z.object({ clubId: timeToGrowId, month: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/) }).safeParse(req.query);
+  const parsed = z.object({ grid: z.literal("1").optional(), clubId: timeToGrowId, month: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/) }).safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ error: "INVALID_SCHEDULE_QUERY" });
   const { clubId, month } = parsed.data;
   if (!await timeToGrowClubAllowed(req.user, clubId)) return res.sendStatus(403);
   try {
-    res.json({ data: await fetchClubHours(timeToGrowFetch, clubId, month) });
+    res.json({ data: await fetchClubHours(timeToGrowFetch, clubId, month, parsed.data.grid === "1") });
   } catch {
     res.status(502).json({ error: "TIME_TO_GROW_HOURS_UNAVAILABLE" });
   }

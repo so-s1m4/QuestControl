@@ -161,7 +161,7 @@ app-inventory-count-phone, app-inventory-registration-phone {
   @media (max-width: 760px) {
     :where(app-bookings) .calendar-day { border-width: 0 !important; }
     :where(app-bookings) .calendar-day:has(.count-total) { background-color: var(--qc-control) !important; }
-    :where(app-bookings) .calendar-day.outside:not(:hover) { background-color: var(--qc-surface) !important; }
+    :where(app-bookings) .calendar-day.outside:not(:hover, .closed-day) { background-color: var(--qc-surface) !important; }
   }
 
   app-bookings .calendar-day.closed-day {
