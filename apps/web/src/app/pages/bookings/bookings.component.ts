@@ -104,6 +104,8 @@ type BookingPeriod = { date: string } | { from: string; to: string };
 type ExternalCatalog = { timeToGrow: { id: string }[]; sources: BookingSource[]; error: string };
 type SessionInventoryItem={id:string;name:string;category:string;unit:string;quantity:number;game_id:string|null;recommended:boolean};
 
+type ClubHours = Record<string, { start: string | null; end: string | null; exception: boolean }>;
+
 @Component({
   selector: "app-bookings",
   standalone: true,
@@ -181,11 +183,18 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
                   [class.today]="day.isToday"
                   [class.selected]="day.key === externalDate"
                   [attr.aria-current]="day.isToday ? 'date' : null"
-                  [attr.aria-label]="(day.date | date: 'dd.MM.yyyy') + ', ' + count + ' ' + bookingWord(count)"
+                  [attr.aria-label]="(day.date | date: 'dd.MM.yyyy') + ', ' + count + ' ' + bookingWord(count) + ', ' + (day.hours?.lines?.join(', ') || '')"
                   (click)="selectCalendarDay(day.key)"
                 >
                   <span class="day-summary">
                     <span class="day-number">{{ day.date.getDate() }}</span>
+                    @if (day.hours; as hours) {
+                      @if (hours.label) {
+                        <span class="club-hours" [class.special]="hours.special" [title]="hours.lines.join(' · ')">
+                          <span>{{ hours.label }}</span><span>{{ hours.compact }}</span>
+                        </span>
+                      }
+                    }
                     @if (count) {
                       <span class="day-indicators" aria-hidden="true">
                         <span class="day-count count-total">{{ count }}</span>
@@ -258,6 +267,9 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
             <div>
               <span class="day-kicker">Расписание на день</span>
               <h3>{{ selectedDateTitle() }}</h3>
+              @for (line of hoursFor(externalDate).lines; track $index) {
+                <div class="club-hours-detail">{{ line }}</div>
+              }
             </div>
             <span class="day-total">
               {{ externalBookings().length }} {{ bookingWord(externalBookings().length) }}
@@ -757,6 +769,18 @@ type SessionInventoryItem={id:string;name:string;category:string;unit:string;qua
         align-items: center;
         justify-content: space-between;
         min-height: 23px;
+      }
+      .club-hours-detail { margin-top: 4px; font-size: 13px; color: var(--qc-muted); }
+      .club-hours { margin-inline: auto; font-size: 11px; font-weight: 500; color: var(--qc-muted); font-variant-numeric: tabular-nums; }
+      .club-hours.special { color: var(--qc-ink); font-weight: 750; }
+      .club-hours span:last-child { display: none; }
+      @media (max-width: 1150px) {
+        .club-hours span:first-child { display: none; }
+        .club-hours span:last-child { display: inline; }
+        .club-hours { font-size: 10px; }
+      }
+      @media (max-width: 760px) {
+        .club-hours { font-size: clamp(9px, 2.45vw, 11px); line-height: 1.25; text-align: center; }
       }
       .day-number {
         display: grid;
@@ -1555,7 +1579,27 @@ export class BookingsComponent {
   magnetEditorOpen=signal(false);gameSearch="";
   recordDraft={gameId:"",startedAt:"",endedAt:"",playerCount:0,pricePerPerson:0,discountAmount:0,discountReason:"",promoCode:""};
   confirmingId = signal<string | null>(null);
-  externalDate = this.vrTarget&&/^\d{4}-\d{2}-\d{2}$/.test(this.vrLink.get("vrDate")||"")?this.vrLink.get("vrDate")!:this.localDate(new Date());
+  private readonly chosenDate = signal(this.vrTarget&&/^\d{4}-\d{2}-\d{2}$/.test(this.vrLink.get("vrDate")||"")?this.vrLink.get("vrDate")!:this.localDate(new Date()));
+  get externalDate() { return this.chosenDate(); }
+  set externalDate(value: string) { this.chosenDate.set(value); }
+  private readonly hoursMonth = computed(() => this.showCalendar()
+    ? this.localDate(this.calendarMonth()).slice(0, 7) : this.chosenDate().slice(0, 7));
+  private readonly schedules = signal<{ name: string; days: ClubHours | null }[]>([]);
+
+  hoursFor(date: string) {
+    const lines: string[] = [];
+    const labels = new Set<string>();
+    let special = false;
+    for (const { name, days } of this.schedules()) {
+      const row = days?.[date];
+      const label = !row ? "Нет данных" : row.start ? row.start + "–" + row.end : "Закрыто";
+      special ||= !!row?.exception;
+      labels.add(label);
+      lines.push(name + " · " + label + (row?.exception ? " · Особый график" : ""));
+    }
+    const label = labels.size > 1 ? "Разные часы" : [...labels][0] || "";
+    return { lines, label, compact: label === "Разные часы" ? "Разные" : label.replaceAll(":00", ""), special };
+  }
   games = signal<Game[]>([]);
   selectedGames: Record<string, string> = {};
   viewMode = signal<"calendar" | "list">(
@@ -1617,6 +1661,19 @@ export class BookingsComponent {
         this.loadExternal(feeds);
         this.loadCalendar(feeds);
       });
+    });
+    effect(cleanup => {
+      const month = this.hoursMonth();
+      const clubs = this.bookingFeeds().filter(feed => feed.kind === "timeToGrow");
+      this.schedules.set([]);
+      if (!month || !clubs.length) return;
+      const sub = forkJoin(clubs.map(feed =>
+        this.http.get<{ data: ClubHours }>("/api/time-to-grow/work-hours", { params: { clubId: feed.id, month } }).pipe(
+          map(({ data }) => ({ name: feed.locationName, days: data })),
+          catchError(() => of({ name: feed.locationName, days: null })),
+        )
+      )).subscribe(result => this.schedules.set(result));
+      cleanup(() => sub.unsubscribe());
     });
     inject(DestroyRef).onDestroy(() => {
       this.closeCheckInPresentation();
@@ -1729,6 +1786,7 @@ export class BookingsComponent {
         date,
         key,
         currentMonth: date.getMonth() === month.getMonth(),
+        hours: date.getMonth() === month.getMonth() ? this.hoursFor(key) : null,
         isToday: key === today,
         bookings: this.calendarBookings()[key] || [],
       };

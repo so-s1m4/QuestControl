@@ -49,6 +49,7 @@ import { recordSessionWorkTime } from "./session-work-time.js";
 import { CheckinOutbox, matchesSubmittedParticipant } from "./checkin-outbox.js";
 import { registerCheckinUpdates } from "./checkin-updates.js";
 import { findPaginatedCheckinRecord, checkinVisitFromBooking, resolveCheckinBooking } from "./checkin-reservations.js";
+import { fetchClubHours } from "./time-to-grow-hours.js";
 import { normalizeTimeToGrowBookings, TIME_TO_GROW_MAX_GUESTS as CHECKIN_MAX_TOTAL_GUESTS } from "./time-to-grow-bookings.js";
 import {
   createCheckinToken,
@@ -2019,6 +2020,18 @@ app.get("/time-to-grow/clubs", auth, permit("bookings:read"), async (_, res) => 
     if (error?.code === "TIME_TO_GROW_NOT_CONFIGURED") return res.status(503).json({ error: error.code });
     const code = error?.name === "TimeoutError" ? "TIME_TO_GROW_TIMEOUT" : (error?.code || "TIME_TO_GROW_INVALID_RESPONSE");
     res.status(502).json({ error: code, upstreamStatus: error?.upstreamStatus });
+  }
+});
+
+app.get("/time-to-grow/work-hours", auth, permit("bookings:read"), async (req, res) => {
+  const parsed = z.object({ clubId: timeToGrowId, month: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/) }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "INVALID_SCHEDULE_QUERY" });
+  const { clubId, month } = parsed.data;
+  if (!await timeToGrowClubAllowed(req.user, clubId)) return res.sendStatus(403);
+  try {
+    res.json({ data: await fetchClubHours(timeToGrowFetch, clubId, month) });
+  } catch {
+    res.status(502).json({ error: "TIME_TO_GROW_HOURS_UNAVAILABLE" });
   }
 });
 
