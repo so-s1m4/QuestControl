@@ -1,19 +1,49 @@
-<div class="handset" [attr.lang]="de()?'de':'ru'">
-  <div class="top">
-    <h1>{{de()?'Krampus Funk':'Рация Крампуса'}}</h1>
-    <div class="connection"><i [class.connected]="online()" [class.air]="speaking()"></i>{{demo?(de()?'Demo':'Демо'):online()?(listening()?(de()?'Spielleitung online':'Оператор на связи'):(de()?'Verbunden':'На связи')):(de()?'Offline':'Нет связи')}}</div>
-  </div>
+<div class="handset" [class.answered]="result()" [attr.lang]="de()?'de':'ru'">
+  <header>
+    <h1>Krampus</h1>
+    @if(demo){
+      <details class="settings" #settings (keydown.escape)="settings.open=false">
+        <summary class="connection"><i></i>{{de()?'Demo':'Демо'}} <svg width="12" height="8" aria-hidden="true"><path d="M1 1l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></summary>
+        <div class="demo-options">
+        <select [attr.aria-label]="de()?'Spielzeit':'Время игры'" [disabled]="busy()||speaking()" (change)="demoMinutes=+$any($event.target).value">
+          <option value="0">{{de()?'Spielzeit ab Start':'От начала игры'}}</option>
+          @for(m of [45,15,8,2];track m){<option [value]="m">{{de()?'Noch':'Осталось'}} {{m}} {{de()?'Min.':'мин'}}</option>}
+        </select>
+        <button [disabled]="busy()||speaking()" (click)="resetDemo();settings.open=false">{{de()?'Neu starten':'Новая игра'}}</button>
+      </div>
+      </details>
+    }@else{
+      <div class="connection" role="status"><i [class.connected]="online()"></i>{{online()?(listening()?(de()?'Spielleitung online':'Оператор на связи'):(de()?'Verbunden':'На связи')):(de()?'Offline':'Нет связи')}}</div>
+    }
+      @if(fullscreenAvailable){<button class="expand" (click)="toggleFullscreen()" [attr.aria-label]="de()?'Vollbild umschalten':'Переключить полный экран'">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>}
+  </header>
+  <div class="scene" aria-hidden="true"></div>
   @if(result();as reply){
     <section class="demo-result" aria-live="polite">
-      <h2>{{de()?'Das hat Krampus gehört':'Что услышал Крампус'}} @if(reply.language){ · {{reply.language==='en'?'English':reply.language==='de'?'Deutsch':'Русский'}}}</h2>
+      <h2>{{de()?'Ihr':'Вы'}} @if(reply.language){ · {{reply.language==='en'?'English':reply.language==='de'?'Deutsch':'Русский'}}}</h2>
       <p [attr.lang]="reply.language">{{reply.text || (de()?'Keine Sprache erkannt.':'Речь не распознана.')}}</p>
-      <h2>{{de()?'Vorschlag von Krampus':'Что предлагает Крампус'}}</h2>
+      <h2>{{de()?'Krampus':'Крампус'}}</h2>
       @if(reply.intent==='repeat'){<small>{{de()?'Wiederholung':'Повтор записи'}}</small>}
       @if(reply.intent==='simplify'){<small>{{de()?'Einfacher und genauer':'Проще и конкретнее'}}</small>}
       @if(reply.intent==='stronger'){<small>{{de()?'Genauerer Hinweis':'Более конкретная подсказка'}}</small>}
       <p [attr.lang]="reply.answerLanguage||reply.language">{{reply.answer || demoFallback(reply.kind,reply.language)}}</p>
-      @if(reply.audio){<audio #clip controls preload="metadata" [src]="reply.audio" [attr.aria-label]="de()?'Stimme von Krampus anhören':'Послушать голос Крампуса'"></audio>
-        <div class="demo-options"><button [disabled]="speaking()||busy()" (click)="clip.currentTime=0;clip.play()">{{de()?'Noch einmal hören':'Прослушать ещё раз'}}</button></div>}
+      @if(reply.audio){
+        <audio #clip preload="metadata" [src]="reply.audio" (loadedmetadata)="syncClip(clip)" (timeupdate)="syncClip(clip)"
+          (play)="syncClip(clip)" (pause)="syncClip(clip)" (ended)="syncClip(clip)" (error)="audioError()"></audio>
+        <div class="player">
+          <button type="button" (click)="toggleClip(clip)" [disabled]="speaking()||busy()"
+            [attr.aria-label]="playing()?'Pause':(de()?'Abspielen':'Воспроизвести')">
+            <svg viewBox="0 0 24 24" width="23" height="23" fill="currentColor" aria-hidden="true">
+              @if(playing()){<path d="M5 4h5v16H5zm9 0h5v16h-5z"/>}@else{<path d="M5 4Q5 2 7 3L21 11Q23 12 21 13L7 21Q5 22 5 20Z"/>}
+            </svg>
+          </button>
+          <input type="range" min="0" [max]="lengthSeconds()" step="0.01" [value]="position()" [disabled]="!lengthSeconds()"
+            [style.--progress]="(100*position()/(lengthSeconds()||1))+'%'" [attr.aria-label]="de()?'Wiedergabeposition':'Позиция воспроизведения'"
+            (input)="clip.currentTime=$any($event.target).valueAsNumber;syncClip(clip)">
+          <span>{{clipTime()}}</span>
+        </div>
+      }
       @if(reply.insight;as i){
         <details><summary>{{de()?'Hinweisstufe':'Конкретность'}} {{i.specificity}} / 5</summary>
           {{de()?'Grundlage':'Источник'}} · {{demoSource(i.source)}}<br>
@@ -24,14 +54,6 @@
     </section>
   }
   <div class="controls">
-    @if(demo){
-      <div class="demo-options">
-        <select aria-label="Demo timer" [disabled]="busy()||speaking()" (change)="demoMinutes=+$any($event.target).value">
-          <option value="0">{{de()?'Spielzeit ab Start':'От начала игры'}}</option>
-          @for(m of [45,15,8,2];track m){<option [value]="m">{{de()?'Noch':'Осталось'}} {{m}} {{de()?'Min.':'мин'}}</option>}
-        </select>
-        <button [disabled]="busy()||speaking()" (click)="resetDemo()">{{de()?'Neu starten':'Новая игра'}}</button>
-      </div>}
     @if(!mic()){
       <button class="ptt" [disabled]="(!online()&&!demo)||busy()" (click)="enable()" [attr.aria-label]="de()?'Mikrofon aktivieren':'Включить микрофон'"><ng-container *ngTemplateOutlet="micIcon"/></button>
     }@else{
@@ -40,15 +62,26 @@
         (pointerdown)="press($event)" (pointerup)="release()" (pointercancel)="release()" (lostpointercapture)="release()"
         (keydown.space)="key($event)" (keyup.space)="release()" (keydown.enter)="key($event)" (keyup.enter)="release()"
         (contextmenu)="$event.preventDefault()"><ng-container *ngTemplateOutlet="micIcon"/></button>}
-    <div class="caption" aria-live="polite">
-      <strong>{{speaking()?(de()?'Du sprichst …':'Говорите…'):busy()&&mic()?(demo?(de()?'Krampus hört zu …':'Крампус разбирает вопрос…'):(de()?'Wird gesendet …':'Отправка…')):mic()?(de()?'Zum Sprechen halten':'Удерживай, чтобы говорить'):(de()?'Mikrofon aktivieren':'Включить микрофон')}}</strong>
-      <span>{{message() || (speaking()?(de()?'Zum Beenden loslassen.':'Отпусти, когда закончишь.'):demo?(de()?'Sprich deine Frage. Nach dem Loslassen erscheint der Hinweis hier.':'Задай вопрос и отпусти кнопку. Подсказка появится здесь.'):(de()?'Die Antwort hört ihr im Raum.':'Ответ прозвучит в комнате.'))}}</span>
+    <div class="caption" role="status" aria-atomic="true">
+      @if(sent()&&!message()){
+        <strong class="sent">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7 12 3 3 7-7"/></svg>
+          {{de()?'Frage gesendet':'Вопрос отправлен'}}
+        </strong>
+        <span>{{de()?'Für eine neue Frage gedrückt halten':'Удерживай для нового вопроса'}}</span>
+      }@else if(busy()&&mic()){
+        <strong>{{demo?(de()?'Krampus hört zu …':'Крампус разбирает вопрос…'):(de()?'Wird gesendet …':'Отправляем…')}}</strong>
+      }@else{
+        <strong>{{speaking()?(de()?'Du sprichst …':'Говорите…'):mic()?(de()?'Zum Sprechen halten':'Удерживай, чтобы говорить'):(de()?'Mikrofon aktivieren':'Включить микрофон')}}</strong>
+        @if(message()||speaking()||!result()){
+          <span>{{message() || (speaking()?(de()?'Zum Beenden loslassen.':'Отпусти, когда закончишь.'):demo?(de()?'Sprich deine Frage. Nach dem Loslassen erscheint der Hinweis hier.':'Задай вопрос и отпусти кнопку. Подсказка появится здесь.'):(de()?'Die Antwort hört ihr im Raum.':'Ответ прозвучит в комнате.'))}}</span>
+        }
+      }
       @if(demo && !result() && !speaking() && !busy()){
         <a class="voice-sample" href="/api/krampus-radio/demo/voice/de" target="_blank" rel="noopener">{{de()?'Deutsche Stimmprobe anhören':'Послушать пример на немецком'}}</a>
       }
     </div>
   </div>
-  @if(fullscreenAvailable){<button class="expand" (click)="toggleFullscreen()" [attr.aria-label]="de()?'Vollbild umschalten':'Переключить полный экран'">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>}
+
 </div>
-<ng-template #micIcon><svg class="mic" aria-hidden="true" viewBox="0 0 48 48" fill="none"><rect x="17" y="4" width="14" height="26" rx="7" fill="currentColor"/><path d="M10 22a14 14 0 0 0 28 0M24 36v8m-8 0h16" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg></ng-template>
+<ng-template #micIcon><svg class="mic" aria-hidden="true" viewBox="0 0 48 48" fill="none"><rect x="17" y="4" width="14" height="26" rx="7" stroke="currentColor" stroke-width="3"/><path d="M10 22a14 14 0 0 0 28 0M24 36v8m-8 0h16" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></ng-template>

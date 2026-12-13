@@ -14,7 +14,25 @@ export class RadioPhoneComponent implements OnDestroy {
     if(!this.de())return source;
     return source==="история"?"Gesprächsverlauf":source==="начало игры"?"Spielstart":"Team";
   }
-  resetDemo(){this.lastDemo=null;this.result.set(null);this.message.set("");}
+  sent=signal(false);
+  playing=signal(false);
+  position=signal(0);
+  lengthSeconds=signal(0);
+  syncClip(clip?:HTMLAudioElement){
+    this.playing.set(!!clip&&!clip.paused&&!clip.ended);
+    this.position.set(clip?.currentTime||0);
+    this.lengthSeconds.set(clip&&Number.isFinite(clip.duration)?clip.duration:0);
+  }
+  clipTime(){
+    const seconds=Math.ceil(Math.max(0,this.lengthSeconds()-this.position()));
+    return Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");
+  }
+  audioError(){this.message.set(this.de()?"Audio nicht verfügbar.":"Запись недоступна.");}
+  toggleClip(clip:HTMLAudioElement){
+    if(clip.paused)void clip.play().catch(()=>this.audioError());
+    else clip.pause();
+  }
+  resetDemo(){this.sent.set(false);this.clip?.nativeElement.pause();this.syncClip();this.lastDemo=null;this.result.set(null);this.message.set("");}
   @ViewChild("clip") clip?:ElementRef<HTMLAudioElement>;
   result=signal<{intent?:string;answerLanguage?:string;insight?:{previousHint?:string;specificity:number;source:string;minutesAtStep:number;remaining:number};audio?:string|null;language?:string|null;text:string;kind:string;answer:string|null}|null>(null);
   demoFallback(kind:string,language?:string|null){
@@ -45,9 +63,9 @@ export class RadioPhoneComponent implements OnDestroy {
     const socket=this.socket=io("/krampus-intercom",{transports:["websocket"],auth:{channel}});
     socket.on("ready",state=>{this.de.set(state.language==="de");this.online.set(true);this.message.set("");});
     socket.on("presence",state=>this.listening.set(state.operators>0));
-    socket.on("closed",()=>{this.ended=true;this.release();this.disposeMic();this.message.set(this.de()?'Spiel beendet.':'Игра завершена.');});
-    socket.on("disconnect",()=>{this.online.set(false);this.listening.set(false);this.release();});
-    socket.on("connect_error",error=>{this.online.set(false);if(error.message==="RADIO_CLOSED"){this.ended=true;this.disposeMic();this.message.set(this.de()?'Spiel beendet.':'Игра завершена.');return;}this.message.set(this.de()?'Verbindung wird geprüft …':'Проверяем связь с игровой сессией…');if(!this.closed&&!this.ended&&!socket.active)this.timerReconnect();});
+    socket.on("closed",()=>{this.sent.set(false);this.ended=true;this.release();this.disposeMic();this.message.set(this.de()?'Spiel beendet.':'Игра завершена.');});
+    socket.on("disconnect",()=>{this.sent.set(false);this.online.set(false);this.listening.set(false);this.release();});
+    socket.on("connect_error",error=>{this.sent.set(false);this.online.set(false);if(error.message==="RADIO_CLOSED"){this.ended=true;this.disposeMic();this.message.set(this.de()?'Spiel beendet.':'Игра завершена.');return;}this.message.set(this.de()?'Verbindung wird geprüft …':'Проверяем связь с игровой сессией…');if(!this.closed&&!this.ended&&!socket.active)this.timerReconnect();});
   }
   private retry?:ReturnType<typeof setTimeout>;
   private timerReconnect(){clearTimeout(this.retry);this.retry=setTimeout(()=>{if(!this.closed&&!this.ended)this.socket?.connect();},4000);}
@@ -83,8 +101,10 @@ export class RadioPhoneComponent implements OnDestroy {
   private start(){
     const socket=this.socket,stream=this.stream;
     if(!stream||this.speaking()||this.busy()||this.ended)return;
+    this.sent.set(false);
     this.pressedAt=performance.now();
     if(this.demo){
+      this.clip?.nativeElement.pause();
       this.demoFrames=[];this.message.set("");
       void this.audio?.resume().catch(()=>{});
       stream.getAudioTracks()[0].enabled=true;this.speaking.set(true);
@@ -111,11 +131,14 @@ export class RadioPhoneComponent implements OnDestroy {
           let data="";for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode(...bytes.slice(i,i+8192));
           const response=await fetch("/api/krampus-radio/question",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ticket,cancel:this.duration<250,data:this.duration<250?"":btoa(data)}),signal:AbortSignal.timeout(120000)});
           if(!response.ok)throw Error();
-          if((await response.json()).ignored){
+          const receipt=await response.json();
+          if(this.closed||this.ended||!this.online())return;
+          if(receipt.ok!==true)throw Error();
+          if(receipt.ignored||this.duration<250){
             if(this.duration>=250)this.message.set(this.de()?"Bitte noch einmal sprechen.":"Повторите вопрос.");
             return;
           }
-          this.message.set(this.de()?'Gesendet. Bereit für den nächsten Funkspruch.':'Передано. Можно говорить снова.');
+          this.sent.set(true);
         }catch{if(!this.ended)this.message.set(this.de()?'Übertragung fehlgeschlagen. Bitte erneut versuchen.':'Не удалось передать вопрос. Попробуйте ещё раз.');}
         finally{this.pendingFrames=[];this.authorized=false;this.busy.set(false);}
       };
@@ -142,7 +165,9 @@ export class RadioPhoneComponent implements OnDestroy {
       this.lastDemo=reply.context??null;
       const player=this.clip?.nativeElement;
       const sameClip=reply.audio&&reply.audio===this.result()?.audio;
+      if(!sameClip)this.syncClip();
       this.result.set(reply);
+      this.sent.set(reply.kind==="hint"&&!!reply.answer);
       if(reply.intent==="repeat"&&player&&sameClip){
         player.currentTime=0;
         void player.play().catch(()=>this.message.set(this.de()?"Zum Anhören auf Play tippen.":"Нажмите на воспроизведение."));
