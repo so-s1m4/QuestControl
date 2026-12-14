@@ -137,34 +137,58 @@ app-inventory-count-phone, app-inventory-registration-phone {
     color: var(--qc-ink) !important;
   }
 
+  app-bookings .calendar-grid {
+    --day-empty: #e8e8e4;
+    --day-outside: #dededa;
+    --day-booked: var(--qc-surface);
+  }
+
+  html.dark-theme app-bookings .calendar-grid {
+    --day-empty: var(--qc-canvas);
+    --day-outside: #090909;
+    --day-booked: #343432;
+  }
+
   :where(app-bookings) .calendar-day {
+    --day-fill: var(--day-empty);
     border-width: 0 1px 1px 0 !important;
-    background-color: var(--qc-surface) !important;
+    background-color: var(--day-fill) !important;
     border-color: var(--qc-line) !important;
-    color: var(--qc-ink) !important;
+    color: var(--qc-muted) !important;
     box-shadow: none !important;
   }
 
   :where(app-bookings) .calendar-day:nth-child(7n) { border-right-width: 0 !important; }
+  :where(app-bookings) .calendar-day.outside { --day-fill: var(--day-outside); }
 
-  :where(app-bookings) .calendar-day.outside {
-    background-color: var(--qc-inset) !important;
-    color: var(--qc-muted) !important;
+  app-bookings .calendar-day:has(.day-indicators) {
+    --day-fill: var(--day-booked);
+    color: var(--qc-ink) !important;
+    box-shadow: inset 0 3px 0 var(--qc-selected-line) !important;
   }
 
-  :where(app-bookings) .calendar-day:hover { background-color: var(--qc-control) !important; }
+  app-bookings .calendar-day :is(.day-count, .entry-time) {
+    background-color: var(--qc-ink) !important;
+    color: var(--qc-surface) !important;
+  }
 
-  :where(app-bookings) .calendar-day.selected:not(.today) {
-    box-shadow: inset 0 0 0 1px var(--qc-selected-line) !important;
+  app-bookings .calendar-day:hover {
+    background-color: color-mix(in srgb, var(--qc-ink) 6%, var(--day-fill)) !important;
+  }
+
+  app-bookings .calendar-day.selected:not(.today) {
+    box-shadow: inset 0 0 0 2px var(--qc-selected-line) !important;
   }
 
   @media (max-width: 760px) {
     :where(app-bookings) .calendar-day { border-width: 0 !important; }
-    :where(app-bookings) .calendar-day:has(.count-total) { background-color: var(--qc-control) !important; }
-    :where(app-bookings) .calendar-day.outside:not(:hover, .closed-day) { background-color: var(--qc-surface) !important; }
+    app-bookings .calendar-day:has(.day-indicators) {
+      box-shadow: inset 0 0 0 1px var(--qc-selected-line) !important;
+    }
   }
 
   app-bookings .calendar-day.closed-day {
+    color: var(--qc-ink) !important;
     background-color: color-mix(in srgb, #ef3434 21%, var(--qc-surface)) !important;
   }
 
