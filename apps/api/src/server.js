@@ -1,3 +1,4 @@
+import {registerSessionRecords,changeStock,syncSessionReport} from "./session-records.js";
 import {registerOperations,sampleStations} from "./vr-operations.js";
 import {vrBookingPricing} from "./vr-booking-pricing.js";
 import {sheetLaunches,sheetRecord,sendSheetRecord} from "./vr-booking-sheets.js";
@@ -2333,6 +2334,8 @@ app.post("/time-to-grow/import", auth, permit("bookings:read"), async (req,res) 
 
 const listActiveSessions=activeSessions({db,redis,isOwner,hasPermission,vrPoeltenLocation,krampusRoomId});
 app.get("/active-sessions",auth,(req,res,next)=>listActiveSessions(req,res).catch(next));
+registerSessionRecords(app,{db,auth,permit,locationAllowed,fetchTimeToGrowBookings,importTimeToGrowBooking,
+  audit,sendTelegramImportantLog,syncStoredSessionToGoogleSheets});
 app.get("/sessions", auth, permit("sessions:read"), async (req, res) => {
   if (!["OWNER","ADMIN","OPERATOR"].includes(req.user?.role)) return res.status(403).json({ error:"SESSIONS_HISTORY_FORBIDDEN" });
   const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -2355,14 +2358,15 @@ app.get("/sessions", auth, permit("sessions:read"), async (req, res) => {
   let dateClause = "TRUE";
   if (input.from) {
     values.push(input.from);
-    dateClause = `s.started_at >= $${values.length}::date`;
+    dateClause = `s.started_at >= ($${values.length}::date::timestamp AT TIME ZONE coalesce(l.timezone,'Europe/Vienna'))`;
   }
   if (input.to) {
     values.push(input.to);
-    dateClause += ` AND s.started_at < ($${values.length}::date + interval '1 day')`;
+    dateClause += ` AND s.started_at < ($${values.length}::date + interval '1 day') AT TIME ZONE coalesce(l.timezone,'Europe/Vienna')`;
   }
   const { rows } = await db.query(`
-    SELECT s.*,r.name room_name,r.location_id,l.name location_name,g.name game_name,
+    SELECT s.*,r.name room_name,r.location_id,l.name location_name,coalesce(s.state->'record'->>'game',g.name) game_name,
+           to_char(s.started_at AT TIME ZONE coalesce(l.timezone,'Europe/Vienna'),'YYYY-MM-DD"T"HH24:MI') local_start,
            COALESCE(s.manual_player_count,count(sp.person_id)::int) player_count,
            count(sp.person_id) FILTER (WHERE p.identity_type='EMAIL_HMAC')::int identified_player_count,
            count(sp.person_id) FILTER (WHERE p.identity_type='BOOKING_RANDOM')::int anonymous_player_count,
@@ -2376,7 +2380,7 @@ app.get("/sessions", auth, permit("sessions:read"), async (req, res) => {
     LEFT JOIN session_participants sp ON sp.session_id=s.id
     LEFT JOIN people p ON p.id=sp.person_id
     WHERE ${scopeClause} AND ${locationClause} AND ${dateClause}
-    GROUP BY s.id,r.id,r.name,r.location_id,l.name,g.name
+    GROUP BY s.id,r.id,r.name,r.location_id,l.name,l.timezone,g.name
     ORDER BY COALESCE(s.started_at,now()) DESC LIMIT 250
   `,values);
   res.json(rows);
@@ -2476,14 +2480,16 @@ app.get("/time-to-grow/session-record-options",auth,permit("sessions:create"),as
   res.json(rows);
 });
 
-async function googleSheetsConfig(clubId){
-  const row=(await db.query("SELECT encrypted_value FROM app_settings WHERE key=$1",[`google_sheets:${clubId}`])).rows[0];
+async function googleSheetsConfig(clubId,database=db){
+  const row=(await database.query("SELECT encrypted_value FROM app_settings WHERE key=$1",[`google_sheets:${clubId}`])).rows[0];
   try{return decryptSetting(row?.encrypted_value);}catch(error){console.error("Unable to decrypt Google Sheets settings",error);return null;}
 }
-async function sendSessionToGoogleSheets(clubId,payload){
-  const config=await googleSheetsConfig(clubId);
+async function sendSessionToGoogleSheets(clubId,payload,database=db){
+  const config=await googleSheetsConfig(clubId,database);
   if(!config?.url||!config?.secret)return {configured:false};
-  const response=await fetch(config.url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({...payload,secret:config.secret}),redirect:"follow",signal:AbortSignal.timeout(30000)});
+  const safePayload=Object.fromEntries(Object.entries(payload).map(([field,value])=>
+    [field,typeof value==="string" && /^\s*=/.test(value) ? "'"+value : value]));
+  const response=await fetch(config.url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({...safePayload,secret:config.secret}),redirect:"follow",signal:AbortSignal.timeout(30000)});
   const result=await response.json().catch(()=>null);
   if(!response.ok||!result?.ok)throw new Error(`GOOGLE_SHEETS_SYNC_FAILED:${response.status}:${result?.error||"INVALID_RESPONSE"}`);
   if(payload.type==="session.recorded"&&(
@@ -2495,20 +2501,7 @@ async function sendSessionToGoogleSheets(clubId,payload){
   return {configured:true,...result};
 }
 async function syncStoredSessionToGoogleSheets(sessionId,skip=0){
-  const session=(await db.query("SELECT sheet_sync_payload FROM sessions WHERE id=$1",[sessionId])).rows[0];
-  const stored=session?.sheet_sync_payload;
-  if(!stored?.clubId||!stored?.payload)throw Object.assign(new Error("SHEET_SYNC_DATA_MISSING"),{code:"SHEET_SYNC_DATA_MISSING"});
-  await db.query("UPDATE sessions SET sheet_sync_status='PENDING',sheet_sync_error=NULL WHERE id=$1",[sessionId]);
-  try{
-    const pending=[stored.payload,...(stored.extraRows||[])].slice(skip);
-    const result=await sendSheetRecord({clubId:stored.clubId,payload:pending[0],extraRows:pending.slice(1)},sendSessionToGoogleSheets);
-    const status=result.configured&&result.ok?"SYNCED":"FAILED";
-    await db.query("UPDATE sessions SET sheet_sync_status=$2,sheet_sync_error=$3,sheet_synced_at=CASE WHEN $2='SYNCED' THEN now() ELSE sheet_synced_at END WHERE id=$1",[sessionId,status,result.configured?"INVALID_RESPONSE":"NOT_CONFIGURED"]);
-    return {...result,status};
-  }catch(error){
-    await db.query("UPDATE sessions SET sheet_sync_status='FAILED',sheet_sync_error=$2 WHERE id=$1",[sessionId,String(error.message||error).slice(0,500)]);
-    throw error;
-  }
+  return syncSessionReport(db,sessionId,sendSessionToGoogleSheets,skip);
 }
 
 app.get("/settings/google-sheets",auth,async(req,res)=>{
@@ -2721,10 +2714,12 @@ app.get("/time-to-grow/sessions/record-preview",auth,permit("sessions:create"),a
   const launches=await sheetLaunches(db,location,input);
   const count=Number(req.query.players);
   const total=Number(req.query.total);
-  const preview=sheetRecord(input.clubId,{players:Number.isInteger(count)?count:0,total:Number.isFinite(total)&&total>=0&&total<1000000?total:0},launches);
+  const discount=Number(req.query.discountAmount);
+  const preview=sheetRecord(input.clubId,{discountAmount:Number.isFinite(discount)&&discount>0&&discount<1000000?discount:0,players:Number.isInteger(count)?count:0,total:Number.isFinite(total)&&total>=0&&total<1000000?total:0},launches);
   const rows=[preview.payload,...(preview.extraRows||[])];
   res.set("Cache-Control","no-store").json(launches.map((game,i)=>({
-    amount:rows[i].total,minutes:rows[i].durationMinutes,stations:game.stations,
+    date:new Intl.DateTimeFormat("sv-SE",{timeZone:location.timezone||"Europe/Vienna"}).format(game.started_at),
+    amount:rows[i].total,discountAmount:rows[i].discountAmount,minutes:rows[i].durationMinutes,stations:game.stations,
     nonce:game.nonce,name:game.game_name,players:game.stations.length,time:game.start_time,
     start:game.started_at,end:game.ended_at??new Date(new Date(game.started_at).getTime()+(game.duration_seconds??game.minutes*60)*1000)
   })));
@@ -2828,16 +2823,16 @@ app.post("/sessions/:id/booking-record/rollback",auth,async(req,res)=>{
   try{
     await client.query("BEGIN");
     const session=(await client.query(`SELECT s.*,r.location_id FROM sessions s JOIN rooms r ON r.id=s.room_id WHERE s.id=$1 FOR UPDATE`,[req.params.id])).rows[0];
-    if(!session)return res.status(404).json({error:"SESSION_NOT_FOUND"});
-    if(!session.booking_id)return res.status(409).json({error:"BOOKING_SESSION_REQUIRED"});
+    if(!session){await client.query("ROLLBACK");return res.status(404).json({error:"SESSION_NOT_FOUND"});}
+    if(!session.booking_id){await client.query("ROLLBACK");return res.status(409).json({error:"BOOKING_SESSION_REQUIRED"});}
     if(!(await locationAllowed(req,session.location_id))){await client.query("ROLLBACK");return res.status(403).json({error:"LOCATION_FORBIDDEN"});}
-    stored=session.sheet_sync_payload;
+    stored=session.sheet_sync_payload?.previous || session.sheet_sync_payload;
     let sheetRollback={skipped:true};
     // Roll back Sheets before removing the local session. The previous flow
     // discarded a Sheets failure after deleting the only retryable record.
     if(stored?.clubId&&stored?.payload){
       try{
-        sheetRollback=await sendSheetRecord({...stored,payload:{...stored.payload,sessionId:session.id,bookingId:stored.payload.bookingId||session.booking_id}},sendSessionToGoogleSheets,true);
+        sheetRollback=await sendSheetRecord({...stored,payload:{...stored.payload,sessionId:session.id,bookingId:stored.payload.bookingId||session.booking_id}},(club,row)=>sendSessionToGoogleSheets(club,row,client),true);
       }catch(error){
         await client.query("ROLLBACK");
         console.error("Google Sheets rollback failed",session.id,error);
@@ -2946,6 +2941,18 @@ app.delete("/sessions/:id", auth, permit("sessions:manage"), async (req,res) => 
       await client.query("ROLLBACK");
       return res.status(404).json({ error:"SESSION_NOT_FOUND" });
     }
+    if (!before.booking_id && before.sheet_sync_payload) {
+      const stored=before.sheet_sync_payload.previous || before.sheet_sync_payload;
+      try { await sendSheetRecord(stored,(club,row)=>sendSessionToGoogleSheets(club,row,client),true); }
+      catch(error) {
+        if(before.sheet_sync_status!=="FAILED" || !error.message?.endsWith(":SESSION_ROW_NOT_FOUND")){
+          await client.query("ROLLBACK");
+          return res.status(502).json({error:"GOOGLE_SHEETS_ROLLBACK_FAILED"});
+        }
+      }
+    }
+    const {location_id}=(await client.query("SELECT location_id FROM rooms WHERE id=$1",[before.room_id])).rows[0];
+    await changeStock(client,before.id,location_id,req.user.sub,[]);
     await client.query("DELETE FROM sessions WHERE id=$1",[req.params.id]);
     await client.query("COMMIT");
     await audit(req,"session.delete","session",req.params.id,before,null);
@@ -2982,26 +2989,32 @@ app.get("/statistics/players", auth, permit("sessions:read"), async (req, res) =
   }
   const scoped = { clause:`${scopeClause} AND ${locationClause}`, values };
   const base = `
-    FROM session_participants sp
-    JOIN people p ON p.id=sp.person_id
-    JOIN sessions s ON s.id=sp.session_id
+    FROM sessions s
+    CROSS JOIN LATERAL generate_series(1,coalesce(s.manual_player_count,
+      (SELECT count(*)::int FROM session_participants WHERE session_id=s.id))) AS slot(n)
+    LEFT JOIN LATERAL (
+      SELECT sp.person_id,sp.category_at_play,sp.age_band_at_play,p.identity_type,
+        row_number() OVER (ORDER BY p.identity_type='EMAIL_HMAC' DESC,sp.person_id) n
+      FROM session_participants sp JOIN people p ON p.id=sp.person_id WHERE sp.session_id=s.id
+    ) sp ON sp.n=slot.n
     JOIN rooms r ON r.id=s.room_id
     JOIN locations l ON l.id=r.location_id
     LEFT JOIN games g ON g.id=s.game_id
     LEFT JOIN bookings b ON b.id=s.booking_id
-    WHERE s.started_at >= $1::date
-      AND s.started_at < ($2::date + interval '1 day')
+    WHERE s.started_at >= ($1::date::timestamp AT TIME ZONE coalesce(l.timezone,'Europe/Vienna'))
+      AND s.started_at < ($2::date + interval '1 day') AT TIME ZONE coalesce(l.timezone,'Europe/Vienna')
+      AND s.status<>'CANCELLED'
       AND ${scoped.clause}
   `;
   const [summary,crossLocation,categories,ageBands,zones,games,products,locations] = await Promise.all([
-    db.query(`SELECT count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE p.identity_type='EMAIL_HMAC')::int identified_unique_players,count(*) FILTER (WHERE p.identity_type='BOOKING_RANDOM')::int anonymous_player_plays,count(DISTINCT s.id)::int sessions ${base}`,scoped.values),
-    db.query(`SELECT count(*)::int cross_location_players FROM (SELECT sp.person_id ${base} AND p.identity_type='EMAIL_HMAC' GROUP BY sp.person_id HAVING count(DISTINCT r.location_id)>1) visitors`,scoped.values),
-    db.query(`SELECT COALESCE(sp.category_at_play,'UNKNOWN') category,count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE p.identity_type='EMAIL_HMAC')::int identified_unique_players ${base} GROUP BY 1 ORDER BY player_plays DESC`,scoped.values),
-    db.query(`SELECT COALESCE(sp.age_band_at_play,'UNKNOWN') age_band,count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE p.identity_type='EMAIL_HMAC')::int identified_unique_players ${base} GROUP BY 1 ORDER BY player_plays DESC`,scoped.values),
-    db.query(`SELECT r.id room_id,r.name zone,count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE p.identity_type='EMAIL_HMAC')::int identified_unique_players,count(DISTINCT s.id)::int sessions ${base} GROUP BY r.id,r.name ORDER BY player_plays DESC`,scoped.values),
-    db.query(`SELECT g.id game_id,COALESCE(g.name,'Не выбрана') game,count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE p.identity_type='EMAIL_HMAC')::int identified_unique_players,count(DISTINCT s.id)::int sessions ${base} GROUP BY g.id,g.name ORDER BY player_plays DESC`,scoped.values),
+    db.query(`SELECT count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE sp.identity_type='EMAIL_HMAC')::int identified_unique_players,count(*) FILTER (WHERE sp.identity_type IS DISTINCT FROM 'EMAIL_HMAC')::int anonymous_player_plays,count(DISTINCT s.id)::int sessions ${base}`,scoped.values),
+    db.query(`SELECT count(*)::int cross_location_players FROM (SELECT sp.person_id ${base} AND sp.identity_type='EMAIL_HMAC' GROUP BY sp.person_id HAVING count(DISTINCT r.location_id)>1) visitors`,scoped.values),
+    db.query(`SELECT COALESCE(sp.category_at_play,'UNKNOWN') category,count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE sp.identity_type='EMAIL_HMAC')::int identified_unique_players ${base} GROUP BY 1 ORDER BY player_plays DESC`,scoped.values),
+    db.query(`SELECT COALESCE(sp.age_band_at_play,'UNKNOWN') age_band,count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE sp.identity_type='EMAIL_HMAC')::int identified_unique_players ${base} GROUP BY 1 ORDER BY player_plays DESC`,scoped.values),
+    db.query(`SELECT r.id room_id,r.name zone,count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE sp.identity_type='EMAIL_HMAC')::int identified_unique_players,count(DISTINCT s.id)::int sessions ${base} GROUP BY r.id,r.name ORDER BY player_plays DESC`,scoped.values),
+    db.query(`SELECT g.id game_id,COALESCE(s.state->'record'->>'game',g.name,'Не выбрана') game,count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE sp.identity_type='EMAIL_HMAC')::int identified_unique_players,count(DISTINCT s.id)::int sessions ${base} GROUP BY 1,2 ORDER BY player_plays DESC`,scoped.values),
     db.query(`SELECT COALESCE(b.product_name,'Без продукта') product,count(*)::int player_plays,count(DISTINCT s.id)::int sessions ${base} GROUP BY b.product_name ORDER BY player_plays DESC`,scoped.values),
-    db.query(`SELECT l.id location_id,l.name location,count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE p.identity_type='EMAIL_HMAC')::int identified_unique_players,count(DISTINCT s.id)::int sessions ${base} GROUP BY l.id,l.name ORDER BY player_plays DESC`,scoped.values),
+    db.query(`SELECT l.id location_id,l.name location,count(*)::int player_plays,count(DISTINCT sp.person_id) FILTER (WHERE sp.identity_type='EMAIL_HMAC')::int identified_unique_players,count(DISTINCT s.id)::int sessions ${base} GROUP BY l.id,l.name ORDER BY player_plays DESC`,scoped.values),
   ]);
   res.json({
     period: input,

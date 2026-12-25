@@ -1,0 +1,45 @@
+.record, .fields, .times, .actions, .counter { display: grid; min-width: 0; gap: 16px; }
+.record { grid-template-columns:minmax(0,1fr); font-variant-numeric: tabular-nums; color: var(--nav-ink); }
+.context { display:flex; justify-content:space-between; gap:12px; color:var(--nav-muted); font:600 13px/1.5 Manrope,sans-serif; }
+.context span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.context span:last-child { flex-shrink:0; max-width:60%; }
+.pair, .triple { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.triple { grid-template-columns:1.25fr 1fr 1fr; }
+.pair.games { grid-template-columns:minmax(0,2fr) minmax(0,3fr); }
+.times { padding-block:16px 3px; border-top:1px solid var(--nav-line); gap:12px; }
+.counter { gap:7px; }
+.record label,.record label span { min-width:0; overflow-wrap:anywhere; }
+.record button { min-height:44px; color:var(--nav-ink); background:var(--nav-hover); border:1px solid var(--nav-line); border-radius:10px; padding:7px; font-size:13px; font-weight:700; }
+.stepper { display:grid; grid-template-columns:44px minmax(0,1fr) 44px; gap:4px; }
+.stepper button { padding:0; font-size:19px; }
+.stepper input { text-align:center; appearance:textfield; padding-inline:2px!important; }
+.stepper input::-webkit-inner-spin-button { appearance:none; }
+.sections { border-block:1px solid var(--nav-line); }
+details { min-width:0; }
+details + details:not(.line) { border-top:1px solid var(--nav-line); }
+summary { display:flex; align-items:center; min-height:54px; gap:12px; cursor:pointer; font-size:14px; font-weight:750; list-style:none; }
+summary::-webkit-details-marker { display:none; }
+summary span { flex:1; text-align:right; color:var(--nav-muted); font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+summary::after { content:""; width:7px; height:7px; border:solid currentColor; border-width:0 1.7px 1.7px 0; transform:rotate(45deg); margin:-4px 5px 0 0; }
+details[open] > summary::after { transform:rotate(225deg); margin-top:4px; }
+.fields { gap:12px; padding:0 0 16px; }
+.line { padding:0 12px; background:var(--nav-hover); border-radius:12px; }
+.line summary { min-height:46px; }
+.line summary span { text-align:left; color:var(--nav-ink); }
+.record .stock { grid-template-columns:minmax(0,1fr) 80px; align-items:center; }
+small { display:block; font-size:12px; line-height:1.5; color:var(--nav-muted); font-weight:500; }
+.actions { gap:10px; }
+.actions label { display:flex; align-items:center; gap:10px; min-height:32px; cursor:pointer; }
+@media(max-width:520px) {
+  .dates,.pair.games { grid-template-columns:minmax(0,1fr); gap:8px; }
+  .record .dates label,.record .games label { grid-template-columns: minmax(80px,1fr) minmax(0,2.4fr); align-items:center; }
+  .pair,.triple,summary { gap:8px; }
+  .record {gap:12px;}
+  .times {padding-block:12px 0;}
+  summary {min-height:50px;}
+  .stepper { grid-template-columns:40px minmax(0,1fr) 40px; }
+  .record input:is([type=time],[type=datetime-local]) { padding-inline:6px!important; }
+}
+@media(max-width:360px) {
+  .record .dates label,.record .games label { grid-template-columns:minmax(0,1fr); }
+}

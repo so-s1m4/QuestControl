@@ -12,7 +12,7 @@ export function timeToGrowCacheInterceptor(
   request: HttpRequest<unknown>,
   next: HttpHandlerFn,
 ): Observable<HttpEvent<unknown>> {
-  if (request.url.startsWith("/api/time-to-grow/") && request.method !== "GET") {
+  if ((request.url.startsWith("/api/time-to-grow/") || request.url.startsWith("/api/session-records")) && request.method !== "GET") {
     responseCache.clear();
     return next(request);
   }

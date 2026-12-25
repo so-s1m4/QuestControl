@@ -1,0 +1,146 @@
+<app-editor-drawer [opened]="true" [heading]="sessionId() ? 'Изменить сессию' : 'Записать игру'"
+    [busy]="busy()" [error]="error()" (dismissed)="dismissed.emit()">
+  @if (loading()) {
+    <p role="status">Загружаем данные…</p>
+  } @else if (options) {
+    <div class="record" [attr.inert]="busy() ? '' : null">
+      <div class="context">
+        <span>{{booking()?.customerName || detail.customer || (sessionId() ? 'Завершённая сессия' : 'Без брони')}}</span>
+        @if (options.sites.length===1) {<span>{{locationLabel(site.name)}}</span>}
+      </div>
+      @if (options.sites.length>1) {
+        <label>Локация<select [ngModel]="site.id" (ngModelChange)="chooseSite($event)">
+          @for(s of options.sites;track s.id){<option [value]="s.id">{{locationLabel(s.name)}}</option>}
+        </select></label>
+      }
+      <div class="pair games">
+        <label>Комната<select [ngModel]="roomId" (ngModelChange)="chooseRoom($event)">
+          <option value="" disabled>Выбрать</option>
+          @for(room of rooms;track room.id){<option [value]="room.id">{{room.name}}</option>}
+        </select></label>
+        <label>Игра<select [ngModel]="gameId" (ngModelChange)="chooseGame($event)" [disabled]="!roomId">
+          <option value="" disabled>Выбрать игру</option>
+          @for(game of games;track game.id){<option [value]="game.id">{{game.name}}</option>}
+          <option value="custom">Своё название</option>
+        </select></label>
+      </div>
+      @if(gameId==='custom'){
+        <label>Название игры<input [(ngModel)]="detail.game" (ngModelChange)="lines.length && (lines[0].game=$event)" maxlength="200" placeholder="Например, Krampus"></label>
+      }
+      <div class="times">
+        <div class="pair dates">
+          <label>Начало<input type="datetime-local" [ngModel]="start" (ngModelChange)="setStart($event)"></label>
+          <label>Окончание<input type="datetime-local" [(ngModel)]="finish"></label>
+        </div>
+        <div class="pair">
+          <label>Длительность, мин<input type="number" min="1" inputmode="numeric" [ngModel]="duration" (ngModelChange)="setDuration($event)"></label>
+          <div class="counter"><label for="attendance">Игроки</label>
+            <div class="stepper">
+              <button type="button" aria-label="На одного меньше" (click)="setPlayers(players-1)" [disabled]="players<=0">−</button>
+              <input id="attendance" type="number" min="0" max="1000" inputmode="numeric" [ngModel]="players" (ngModelChange)="setPlayers($event)">
+              <button type="button" aria-label="На одного больше" (click)="setPlayers(players+1)" [disabled]="players>=1000">+</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sections">
+        <details>
+          <summary>Оплата <span>{{method?.name || detail.paymentStatus}}</span><b>{{total | number:'1.2-2'}} €</b></summary>
+          <div class="fields">
+            <label>Способ оплаты<select [ngModel]="detail.paymentStatus" (ngModelChange)="setMethod($event)">
+              @if(!method){<option [value]="detail.paymentStatus">{{detail.paymentStatus || 'Не указан'}}</option>}
+              @for(m of methods;track m.id){<option [value]="m.id">{{m.name}}</option>}
+            </select></label>
+            @if(!lines.length){
+              <ng-container *ngTemplateOutlet="payment;context:{$implicit:detail,people:players}"></ng-container>
+            } @else {
+              <small>Итог складывается из сумм по играм. Их можно изменить ниже.</small>
+            }
+          </div>
+        </details>
+
+        <details [open]="lines.length>0">
+          <summary>Игры в отчёте <span>{{lines.length || 1}}</span></summary>
+          <div class="fields">
+            @for(row of lines;track row;let i=$index){
+              <details class="line" [open]="!row.game">
+                <summary>{{row.startTime}}<span>{{row.game || 'Новая игра'}}</span><b>{{row.total | number:'1.2-2'}} €</b></summary>
+                <div class="fields">
+                  <label>Название игры<input [(ngModel)]="row.game" maxlength="200"></label>
+                  <div class="triple">
+                    <label>Начало<input type="time" [(ngModel)]="row.startTime"></label>
+                    <label>Минут<input type="number" inputmode="numeric" [(ngModel)]="row.durationMinutes" min="1"></label>
+                    <label>Игроков<input type="number" inputmode="numeric" [(ngModel)]="row.players" min="0"></label>
+                  </div>
+                  <ng-container *ngTemplateOutlet="payment;context:{$implicit:row,people:row.players}"></ng-container>
+                  <button type="button" (click)="removeLine(i)">Убрать из отчёта</button>
+                </div>
+              </details>
+            } @empty {
+              <small>В отчёт попадут игра, время и сумма из этой записи.</small>
+            }
+            <button type="button" (click)="addLine()">+ Добавить ещё игру</button>
+          </div>
+        </details>
+
+        @if(items.length){
+          <details>
+            <summary>Магниты <span>{{magnets ? 'Списать '+magnets+' шт.' : 'Без списания'}}</span></summary>
+            <div class="fields">
+              <div class="pair">
+                <button type="button" (click)="stockEdited=true;suggestMagnets()">По числу игроков</button>
+                <button type="button" (click)="stockEdited=true;deductions={}">Сбросить</button>
+              </div>
+              @for(item of items;track item.id){
+                <label class="stock"><span>{{item.name}}<small>Доступно {{+item.quantity+item.deducted}}</small></span>
+                  <input type="number" inputmode="numeric" [ngModel]="deductions[item.id]||0"
+                    (ngModelChange)="stockEdited=true;deductions[item.id]=$event||0" min="0" [max]="+item.quantity+item.deducted">
+                </label>
+              }
+            </div>
+          </details>
+        }
+        <details>
+          <summary>Гость и детали <span>{{detail.customer || detail.administrator}}</span></summary>
+          <div class="fields">
+            <div class="pair">
+              <label>Имя гостя<input [(ngModel)]="detail.customer" maxlength="200"></label>
+              <label>Телефон<input type="tel" [(ngModel)]="detail.phone" maxlength="200"></label>
+            </div>
+            <label>Администратор в отчёте<input [(ngModel)]="detail.administrator" maxlength="200"></label>
+            <label>Комментарий<textarea [(ngModel)]="detail.comments" rows="2" maxlength="2000"></textarea></label>
+          </div>
+        </details>
+      </div>
+      <div class="actions">
+        @if(!options.session?.work_time){
+          <label><input type="checkbox" [(ngModel)]="workTime"> Учесть моё рабочее время</label>
+          @if(workTime){<small>Добавим по 30 минут до и после игры.</small>}
+        } @else if(options.session?.work_time) {
+          <small>Автоматические часы сдвинутся вместе с игрой. Ручные правки смены сохранятся.</small>
+        }
+        @if(options.session?.sheet_sync_payload){
+          <small>При изменении отчёта запись в Google Sheets обновится.</small>
+        } @else if(site.sheets) {
+          <label><input type="checkbox" [(ngModel)]="sync"> Отправить в Google Sheets</label>
+        }
+      </div>
+    </div>
+  }
+  <button type="button" drawerActions drawerPrimary [disabled]="!options || busy()" (click)="save()">
+    {{busy() ? 'Сохраняем…' : sessionId() ? 'Сохранить изменения' : 'Записать игру'}}
+  </button>
+</app-editor-drawer>
+
+<ng-template #payment let-row let-people="people">
+  <div class="pair">
+    <label>Цена за игрока, €<input type="number" min="0" step="0.01" inputmode="decimal" [(ngModel)]="row.price"></label>
+    <label>Скидка, €<input type="number" min="0" step="0.01" inputmode="decimal" [(ngModel)]="row.discountAmount"></label>
+    <label>Причина скидки<input [(ngModel)]="row.discountReason" maxlength="200"></label>
+    <label>Промокод<input [(ngModel)]="row.promoCode" maxlength="200"></label>
+    <label>Итого, €<input type="number" min="0" step="0.01" inputmode="decimal" [ngModel]="row.total" (ngModelChange)="setTotal(row,$event)"></label>
+    <label>В кассу, €<input type="number" min="0" step="0.01" inputmode="decimal" [(ngModel)]="row.onlineAmount"></label>
+  </div>
+  <button type="button" (click)="calculate(row,people)">Рассчитать по цене и скидке</button>
+</ng-template>

@@ -1,3 +1,4 @@
+import { SessionRecordEditorComponent, RecordResult } from "../../shared/session-record-editor.component";
 import { LocationScopeService } from "../../core/location-scope.service";
 import { Subscription } from "rxjs";
 import { EditorDrawerComponent } from "../../shared/editor-drawer.component";
@@ -11,7 +12,7 @@ import { forkJoin } from "rxjs";
 type Room={id:string;name:string;location_id:string;location_name:string};
 type Game={id:string;name:string;room_id:string;room_name:string};
 type Session={
-  id:string;booking_id:string|null;status:string;started_at:string|null;ended_at:string|null;
+  id:string;local_start:string|null;booking_id:string|null;status:string;started_at:string|null;ended_at:string|null;
   room_id:string;room_name:string;game_id:string|null;game_name:string|null;location_name:string;player_count:number;
   identified_player_count:number;anonymous_player_count:number;elapsed_seconds:number|null;
   sheet_sync_status:"PENDING"|"SYNCED"|"FAILED"|null;sheet_sync_error:string|null;sheet_sync_payload:unknown;
@@ -31,7 +32,7 @@ type Statistics={
 @Component({
   selector:"app-sessions",
   standalone:true,
-  imports:[RouterLink,FormsModule,DatePipe,EditorDrawerComponent],
+  imports:[RouterLink,FormsModule,DatePipe,EditorDrawerComponent,SessionRecordEditorComponent],
   template:`
   <main><aside><h1>Q <span>QUESTCONTROL</span></h1><nav><a routerLink="/">Обзор</a><a routerLink="/bookings">Бронирования</a><a class="active" routerLink="/sessions">Сессии</a><a routerLink="/locations">Локации</a><a routerLink="/rooms">Комнаты</a><a routerLink="/inventory">Инвентарь</a><a routerLink="/users">Пользователи</a></nav></aside>
   <section>
@@ -48,13 +49,17 @@ type Statistics={
       <div class="session-tools">
         <button type="button" aria-haspopup="dialog" (click)="showStatistics.set(true)">Статистика</button>
         @if (canManageSessions()) {
-          <button type="button" aria-haspopup="dialog" aria-label="Добавить сессию" title="Добавить сессию" (click)="newSession()">
+          <button type="button" aria-haspopup="dialog" aria-label="Запустить сессию" title="Запустить сессию" (click)="newSession()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 4v16l13-8Z"/></svg>
+          </button>
+          <button type="button" aria-haspopup="dialog" aria-label="Записать игру" title="Записать прошедшую игру" (click)="record.set({id:null})">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-            <span>Добавить сессию</span>
+            <span>Записать игру</span>
           </button>
         }
       </div>
     </header>
+    @if (notice()) { <p role="status">{{ notice() }}</p> }
     @if (error()) { <p class="error" role="alert">{{error()}}</p> }
 
     <div [attr.aria-busy]="loading()">
@@ -64,7 +69,7 @@ type Statistics={
           <ul class="session-list">
             @for (item of day.items; track item.id) {
               <li class="session-row">
-                <time class="session-time" [attr.datetime]="item.started_at">{{item.started_at ? (item.started_at | date:'HH:mm') : '—'}}</time>
+                <time class="session-time" [attr.datetime]="item.started_at">{{item.local_start?.slice(11) || '—'}}</time>
                 <div class="session-place">
                   <strong>{{item.game_name || item.room_name || 'Сессия'}}</strong>
                   @if (!scope.locationId() || item.game_name) {
@@ -79,7 +84,7 @@ type Statistics={
                   <span><span class="session-sr-only">Игроков </span>{{item.player_count}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="8" r="3" /><path d="M4 20v-2a6 6 0 0 1 12 0v2M17 5a3 3 0 0 1 0 6m1 3a5 5 0 0 1 2 4v2" /></svg></span>
                   @if (item.elapsed_seconds !== null) { <span>{{duration(item.elapsed_seconds)}}</span> }
                 </div>
-                <span class="session-status" [class.running]="item.status==='RUNNING'">{{status(item.status)}}</span>
+                <span class="session-status" [class.running]="item.status==='RUNNING'">{{item.sheet_sync_status==='FAILED' ? 'Не отправлено' : status(item.status)}}</span>
                 @if (canManageSessions()) {
                   <button type="button" class="icon-control session-actions-trigger" [attr.popovertarget]="'session-actions-'+item.id"
                     aria-label="Действия сессии" title="Действия сессии">
@@ -98,7 +103,9 @@ type Statistics={
                           {{rollingBackId()===item.id ? 'Откатываем…' : 'Откатить запись'}}
                         </button>
                       }
-                      <button type="button" class="session-delete" (click)="actions.hidePopover(); deleteSession(item)">Удалить сессию</button>
+                      @if (!item.booking_id || !item.sheet_sync_payload) {
+                        <button type="button" class="session-delete" (click)="actions.hidePopover(); deleteSession(item)">Удалить сессию</button>
+                      }
                     }
                   </div>
                 }
@@ -141,14 +148,18 @@ type Statistics={
     }
   </app-editor-drawer>
   @if (canManageSessions()) {
+    @if(record(); as target) {
+      <app-session-record-editor [sessionId]="target.id" [locationId]="scope.locationId()"
+        (dismissed)="record.set(null)" (saved)="recordSaved($event)" />
+    }
     <app-editor-drawer [opened]="showForm()" [busy]="savingSession()" [error]="sessionError()"
-      [heading]="editingId() ? 'Изменить сессию' : 'Добавить сессию'" (dismissed)="closeForm()">
+      [heading]="editingId() ? 'Изменить сессию' : 'Запустить сессию'" (dismissed)="closeForm()">
       <form class="drawer-form" id="session-editor-form" #sessionForm="ngForm" (ngSubmit)="sessionForm.valid && saveSession()">
       <label>Комната<select name="room" [(ngModel)]="draft.roomId" required>@for(room of scopedRooms();track room.id){<option [value]="room.id">{{room.location_name}} · {{room.name}}</option>}</select></label>
       <label>Игра<select name="game" [(ngModel)]="draft.gameId"><option value="">Не выбрана</option>@for(game of gamesForRoom(draft.roomId);track game.id){<option [value]="game.id">{{game.name}}</option>}</select></label>
       <label>Начало<input name="startedAt" type="datetime-local" [(ngModel)]="draft.startedAt" required></label>
       <label>Окончание<input name="endedAt" type="datetime-local" [(ngModel)]="draft.endedAt"></label>
-      <label>Статус<select name="status" [(ngModel)]="draft.status"><option value="RUNNING">Идёт</option><option value="PAUSED">Пауза</option><option value="FINISHED">Завершена</option><option value="CANCELLED">Отменена</option></select></label>
+      <label>Статус<select name="status" [(ngModel)]="draft.status"><option value="RUNNING">Идёт</option><option value="PAUSED">Пауза</option>@if(editingId()){<option value="FINISHED">Завершена</option>}<option value="CANCELLED">Отменена</option></select></label>
       </form>
       <button drawerActions drawerPrimary type="submit" form="session-editor-form" [disabled]="savingSession() || sessionForm.invalid">
         {{ savingSession() ? "Сохраняем…" : editingId() ? "Сохранить" : "Создать сессию" }}
@@ -180,6 +191,7 @@ type Statistics={
       padding: 8px 10px;
     }
     .session-tools { grid-area: actions; display: flex; justify-content: flex-end; gap: 8px; }
+    .session-tools button svg { width:18px; height:18px; }
     .session-tools button {
       display: flex;
       align-items: center;
@@ -322,8 +334,14 @@ type Statistics={
         padding: 6px 9px;
       }
       .session-status { justify-self: end; }
-      .session-tools [aria-label="Добавить сессию"] { min-width: 44px; }
-      .session-tools [aria-label="Добавить сессию"] span { display: none; }
+      .session-tools [aria-label="Записать игру"] { min-width: 44px; }
+      .session-tools [aria-label="Записать игру"] svg { display: none; }
+    }
+    @media (max-width: 430px) {
+      .session-tools [aria-label="Записать игру"] svg { display: block; }
+      .session-tools button { padding-inline: 8px; }
+      .session-tools { gap: 5px; }
+      .session-tools [aria-label="Записать игру"] span { display: none; }
     }
   `]
 })
@@ -338,7 +356,7 @@ export class SessionsComponent{
   readonly sessionDays = computed(() => {
     const days = new Map<string, Session[]>();
     for (const item of this.sessions()) {
-      const date = item.started_at ? this.localDateTime(new Date(item.started_at)).slice(0, 10) : "";
+      const date = item.local_start?.slice(0,10) || "";
       const items = days.get(date);
       if (items) items.push(item);
       else days.set(date, [item]);
@@ -355,6 +373,14 @@ export class SessionsComponent{
       { title: "По билетам", rows: data.byProduct.map(row => ({ id: row.product, label: row.product, plays: row.player_plays, sessions: row.sessions })) },
     ];
   });
+  readonly record=signal<{id:string|null}|null>(null);
+  readonly notice=signal("");
+  recordSaved(result:RecordResult){
+    this.record.set(null);
+    if(result.date<this.from || result.date>this.to) this.from=this.to=result.date;
+    this.load();
+    this.notice.set(result.sheetStatus==="FAILED" ? "Сессия сохранена. Не удалось обновить Google Sheets. Повторите отправку в меню сессии." : "");
+  }
   showForm=signal(false);editingId=signal<string|null>(null);
   readonly savingSession = signal(false);
   readonly sessionError = signal("");
@@ -368,11 +394,12 @@ export class SessionsComponent{
     effect(onCleanup=>{
       if(!this.scope.ready())return;
       const locationId=this.scope.locationId();
-      untracked(()=>{this.sessions.set([]);this.load(locationId);});
+      untracked(()=>{this.record.set(null);this.sessions.set([]);this.load(locationId);});
       onCleanup(()=>this.listing?.unsubscribe());
     });
   }
   load(locationId=this.scope.locationId()){
+    this.notice.set("");
     this.listing?.unsubscribe();
     this.loading.set(true);
     this.loadingStatistics.set(true);
@@ -406,6 +433,7 @@ export class SessionsComponent{
     this.showForm.set(true);
   }
   editSession(item: Session) {
+    if(item.status==="FINISHED"){this.record.set({id:item.id});return;}
     this.editingId.set(item.id);
     this.draft = {roomId:item.room_id,gameId:item.game_id||"",startedAt:this.localDateTime(item.started_at?new Date(item.started_at):new Date()),endedAt:item.ended_at?this.localDateTime(new Date(item.ended_at)):"",status:item.status};
     this.sessionError.set("");
@@ -434,9 +462,9 @@ export class SessionsComponent{
       error: () => { this.savingSession.set(false); this.sessionError.set("Не удалось сохранить сессию."); },
     });
   }
-  deleteSession(item:Session){if(!confirm(`Удалить сессию ${item.room_name}? Это действие нельзя отменить.`))return;this.http.delete(`/api/sessions/${item.id}`).subscribe({next:()=>this.load(),error:()=>this.error.set("Не удалось удалить сессию.")});}
+  deleteSession(item:Session){if(!confirm(`Удалить сессию ${item.room_name} вместе со связанными часами${item.sheet_sync_payload?" и записью в таблице":""}? Списанные магниты вернутся на склад.`))return;this.http.delete(`/api/sessions/${item.id}`).subscribe({next:()=>this.load(),error:()=>this.error.set("Не удалось удалить сессию.")});}
   retrySheetSync(item:Session){this.syncingId.set(item.id);this.error.set("");this.http.post(`/api/sessions/${item.id}/google-sheets/retry`,{}).subscribe({next:()=>{this.syncingId.set(null);this.load()},error:({error})=>{this.syncingId.set(null);this.error.set(error?.error==="SHEET_SYNC_DATA_MISSING"?"Для этой старой сессии недостаточно данных для повторной отправки.":"Google Таблица не приняла запись. Проверьте настройки локации.")}})}
-  rollbackBookingRecord(item:Session){if(!confirm("Откатить запись? Сессия исчезнет, а списанные магниты вернутся на склад."))return;this.rollingBackId.set(item.id);this.error.set("");this.http.post(`/api/sessions/${item.id}/booking-record/rollback`,{}).subscribe({next:()=>{this.rollingBackId.set(null);this.load()},error:({error})=>{this.rollingBackId.set(null);this.error.set(error?.error==="GOOGLE_SHEETS_ROW_NOT_FOUND"?"Запись в таблице не найдена — сессия и магниты не были изменены.":"Не удалось удалить запись из Google Таблицы. Сессия и магниты не были изменены.")}})}
-  private iso(date:Date){return date.toISOString().slice(0,10);}
+  rollbackBookingRecord(item:Session){if(!confirm("Откатить запись? Удалятся сессия, связанные часы и строки отчёта. Магниты вернутся на склад."))return;this.rollingBackId.set(item.id);this.error.set("");this.http.post(`/api/sessions/${item.id}/booking-record/rollback`,{}).subscribe({next:()=>{this.rollingBackId.set(null);this.load()},error:({error})=>{this.rollingBackId.set(null);this.error.set(error?.error==="GOOGLE_SHEETS_ROW_NOT_FOUND"?"Запись в таблице не найдена — сессия и магниты не были изменены.":"Не удалось удалить запись из Google Таблицы. Сессия и магниты не были изменены.")}})}
+  private iso(date:Date){return new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Vienna"}).format(date);}
   private localDateTime(date:Date){const shifted=new Date(date.getTime()-date.getTimezoneOffset()*60_000);return shifted.toISOString().slice(0,16);}
 }
