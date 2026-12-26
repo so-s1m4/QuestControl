@@ -44,22 +44,23 @@
         </div>
       </div>
 
-      <div class="sections">
-        <details>
-          <summary>Оплата <span>{{method?.name || detail.paymentStatus}}</span><b>{{total | number:'1.2-2'}} €</b></summary>
-          <div class="fields">
-            <label>Способ оплаты<select [ngModel]="detail.paymentStatus" (ngModelChange)="setMethod($event)">
-              @if(!method){<option [value]="detail.paymentStatus">{{detail.paymentStatus || 'Не указан'}}</option>}
-              @for(m of methods;track m.id){<option [value]="m.id">{{m.name}}</option>}
-            </select></label>
-            @if(!lines.length){
-              <ng-container *ngTemplateOutlet="payment;context:{$implicit:detail,people:players}"></ng-container>
-            } @else {
-              <small>Итог складывается из сумм по играм. Их можно изменить ниже.</small>
-            }
+      <section class="payment" aria-label="Оплата">
+        <h3>Оплата <strong>{{total | number:'1.2-2'}} €</strong></h3>
+        <label>Способ оплаты<select [ngModel]="detail.paymentStatus" (ngModelChange)="setMethod($event)">
+          @if(!method){<option [value]="detail.paymentStatus">{{detail.paymentStatus || 'Не указан'}}</option>}
+          @for(m of methods;track m.id){<option [value]="m.id">{{m.name}}</option>}
+        </select></label>
+        @for(row of lines;track row;let i=$index){
+          <div class="charge">
+            <h4>{{i+1}}. {{row.game || 'Новая игра'}} · {{row.startTime}} · {{row.players}} чел.</h4>
+            <ng-container *ngTemplateOutlet="payment;context:{$implicit:row,people:row.players}"></ng-container>
           </div>
-        </details>
+        } @empty {
+          <ng-container *ngTemplateOutlet="payment;context:{$implicit:detail,people:players}"></ng-container>
+        }
+      </section>
 
+      <div class="sections">
         <details [open]="lines.length>0">
           <summary>Игры в отчёте <span>{{lines.length || 1}}</span></summary>
           <div class="fields">
@@ -73,7 +74,6 @@
                     <label>Минут<input type="number" inputmode="numeric" [(ngModel)]="row.durationMinutes" min="1"></label>
                     <label>Игроков<input type="number" inputmode="numeric" [(ngModel)]="row.players" min="0"></label>
                   </div>
-                  <ng-container *ngTemplateOutlet="payment;context:{$implicit:row,people:row.players}"></ng-container>
                   <button type="button" (click)="removeLine(i)">Убрать из отчёта</button>
                 </div>
               </details>
@@ -135,12 +135,14 @@
 
 <ng-template #payment let-row let-people="people">
   <div class="pair">
-    <label>Цена за игрока, €<input type="number" min="0" step="0.01" inputmode="decimal" [(ngModel)]="row.price"></label>
-    <label>Скидка, €<input type="number" min="0" step="0.01" inputmode="decimal" [(ngModel)]="row.discountAmount"></label>
+    <label>Цена за игрока, €<input type="number" min="0" step="0.01" inputmode="decimal" [ngModel]="row.price" (ngModelChange)="row.price=$event;calculate(row,people)"></label>
+    <label>Скидка, €<input type="number" min="0" step="0.01" inputmode="decimal" [ngModel]="row.discountAmount" (ngModelChange)="setDiscount(row,$event)"></label>
     <label>Причина скидки<input [(ngModel)]="row.discountReason" maxlength="200"></label>
     <label>Промокод<input [(ngModel)]="row.promoCode" maxlength="200"></label>
     <label>Итого, €<input type="number" min="0" step="0.01" inputmode="decimal" [ngModel]="row.total" (ngModelChange)="setTotal(row,$event)"></label>
     <label>В кассу, €<input type="number" min="0" step="0.01" inputmode="decimal" [(ngModel)]="row.onlineAmount"></label>
   </div>
-  <button type="button" (click)="calculate(row,people)">Рассчитать по цене и скидке</button>
+  @if(row.total!==calculatedTotal(row,people)){
+    <button type="button" (click)="calculate(row,people)">По цене за игрока · {{calculatedTotal(row,people) | number:'1.2-2'}} €</button>
+  }
 </ng-template>

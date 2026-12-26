@@ -8,7 +8,7 @@ import { EditorDrawerComponent } from "./editor-drawer.component";
 import { locationLabel } from "../core/location-label";
 
 type Prices = {
-  price:number; total:number; onlineAmount:number; discountAmount:number; discountReason:string; promoCode:string;
+  price:number; total:number; onlineAmount:number; discountAmount:number|null; discountReason:string; promoCode:string;
 };
 type Line = Prices & {game:string;startTime:string;players:number;durationMinutes:number};
 type Details = Prices & {game:string;paymentStatus:string;phone:string;customer:string;administrator:string;comments:string;lines:Line[]};
@@ -173,9 +173,10 @@ export class SessionRecordEditorComponent {
       this.finish=plusMinutes(this.start,Math.max(duration,1));
       if(!this.players)this.players=Math.max(...launches.map(l=>l.players));
       if(launches.length>1){
-        let left=this.detail.discountAmount;
+        const bookingDiscount=this.detail.discountAmount??0;
+        let left=bookingDiscount;
         this.lines=launches.map((l,i)=>{
-          const discount=l.discountAmount ?? (i===launches.length-1 ? left : Math.min(left,cents(total ? this.detail.discountAmount*l.amount/total : 0)));
+          const discount=l.discountAmount ?? (i===launches.length-1 ? left : Math.min(left,cents(total ? bookingDiscount*l.amount/total : 0)));
           left=cents(left-discount);
           return {game:l.name,startTime:l.time,players:l.players,durationMinutes:Math.max(1,l.minutes),
             total:l.amount,onlineAmount:l.amount,price:l.amount?this.detail.price:0,discountAmount:discount,
@@ -216,10 +217,26 @@ export class SessionRecordEditorComponent {
     this.detail.paymentStatus=value;
   }
   setTotal(row:Prices,value:number){
+    this.grossBeforeDiscount.delete(row);
     if(row.onlineAmount===row.total && this.detail.paymentStatus!=="not_paid")row.onlineAmount=value;
     row.total=value;
   }
-  calculate(row:Prices,players:number){this.setTotal(row,cents(Math.max(0,row.price*players-row.discountAmount)));}
+  calculatedTotal(row:Prices,players:number){
+    return cents(Math.max(0,cents(row.price)*players-(row.discountAmount??0)));
+  }
+  calculate(row:Prices,players:number){
+    this.setTotal(row,this.calculatedTotal(row,players));
+    this.grossBeforeDiscount.set(row,cents(row.price)*players);
+  }
+  // Imported and split VR amounts may differ from price × attendance.
+  // Preserve the exact gross even while clearing or retyping a large discount.
+  private grossBeforeDiscount=new WeakMap<Prices,number>();
+  setDiscount(row:Prices,value:number|null){
+    const gross=this.grossBeforeDiscount.get(row) ?? cents(row.total+(row.discountAmount??0));
+    row.discountAmount=value;
+    this.setTotal(row,cents(Math.max(0,gross-(value??0))));
+    this.grossBeforeDiscount.set(row,gross);
+  }
   addLine(){
     if(!this.start || !this.finish || !(this.duration>0)){
       this.error.set("Сначала укажите начало и окончание игры.");return;
@@ -234,6 +251,7 @@ export class SessionRecordEditorComponent {
     if(this.lines.length===1){
       const row=this.lines.pop()!;
       const {price,total,onlineAmount,discountAmount,discountReason,promoCode}=row;
+      this.grossBeforeDiscount.delete(this.detail);
       Object.assign(this.detail,{price,total,onlineAmount,discountAmount,discountReason,promoCode,game:row.game});
       this.gameId=this.games.find(g=>g.name===row.game)?.id||"custom";
       this.start=this.start?.slice(0,11)+row.startTime;
@@ -251,14 +269,20 @@ export class SessionRecordEditorComponent {
     if(this.lines.some(l=>!l.game.trim()||!l.startTime||badCount(l.players)||!Number.isInteger(l.durationMinutes)||l.durationMinutes<=0||l.durationMinutes>1440))
       return fail("Проверьте название, время и игроков каждой игры.");
     const prices=this.lines.length?this.lines:[this.detail];
-    if(prices.some(p=>[p.price,p.discountAmount,p.total,p.onlineAmount].some(n=>invalid(n))))return fail("Проверьте суммы в оплате.");
+    for(const row of prices){
+      row.discountAmount??=0;
+      if([row.price,row.discountAmount,row.total,row.onlineAmount].some(n=>invalid(n)))return fail("Проверьте суммы в оплате.");
+    }
     if(this.items.some(i=>badCount(this.deductions[i.id]??0)||this.deductions[i.id]>Number(i.quantity)+i.deducted))
       return fail("Проверьте остатки магнитов.");
     const booking=this.booking(), id=this.sessionId();
     const body={
       ...this.detail,lines:this.lines,roomId:this.roomId,gameId:this.gameId==="custom"?null:this.gameId,
       players:this.players,startedAt:this.start,endedAt:this.finish,workTime:this.workTime,sync:this.sync,
-      ...(this.lines.length?{total:this.total,onlineAmount:this.sum("onlineAmount"),discountAmount:this.sum("discountAmount")}:{}),
+      ...(this.lines.length?{
+        price:this.lines[0].price,promoCode:this.lines[0].promoCode,discountReason:this.lines[0].discountReason,
+        total:this.total,onlineAmount:this.sum("onlineAmount"),discountAmount:this.sum("discountAmount"),
+      }:{}),
       revision:this.options.session?.revision,
       source:booking && !id ? {clubId:booking.clubId,bookingId:booking.id,date:booking.date,launchIds:this.launchIds}:undefined,
       deductions:Object.entries(this.deductions).filter(([,n])=>n>0).map(([itemId,quantity])=>({itemId,quantity})),

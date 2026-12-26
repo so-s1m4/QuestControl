@@ -117,6 +117,28 @@ test("record a past visit, edit all fields, reject stale writes and roll back in
   await call("/session-records",{...record,deductions:[...record.deductions,...record.deductions]},400);
 });
 
+test("booking prices and promo details survive recording, reopening and clearing a discount",async t=>{
+  const {db,call}=await setup(t);
+  await db.query("INSERT INTO bookings(id,external_id,amount_cents) VALUES($1,'abc',7500)",[uuid(9)]);
+  const source={clubId:club,date:"2026-12-01",bookingId:"abc",launchIds:[]};
+  const pricing={price:25.5,discountAmount:12.5,discountReason:"Birthday",promoCode:"P25",total:89.5,onlineAmount:22};
+  const draft={...record,...pricing,sync:true};
+  const {id}=await call("/session-records",{...draft,source},201);
+  const read=async()=> (await call("/session-records/options?sessionId="+id)).session;
+  const check=(session,expected)=>{
+    assert.equal(session.amount_cents,7500);
+    for(const [key,value] of Object.entries(expected)){
+      assert.equal(session.record[key],value,key);
+      assert.equal(session.sheet_sync_payload.payload[key],value,key);
+    }
+  };
+  const initial=await read();
+  check(initial,pricing);
+  const cleared={...pricing,discountAmount:0,discountReason:"",promoCode:"",total:102};
+  await call("/session-records/"+id,{...draft,...cleared,revision:initial.revision});
+  check(await read(),cleared);
+});
+
 test("booking edits keep a single visit, stable Sheets IDs, linked hours and protected manual shifts",async t=>{
   const {db,call}=await setup(t);
   await db.query("INSERT INTO bookings(id,external_id) VALUES($1,'abc')",[uuid(9)]);

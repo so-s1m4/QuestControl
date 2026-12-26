@@ -14,6 +14,11 @@
 .stepper button { padding:0; font-size:19px; }
 .stepper input { text-align:center; appearance:textfield; padding-inline:2px!important; }
 .stepper input::-webkit-inner-spin-button { appearance:none; }
+.payment,.charge { display:grid; min-width:0; gap:12px; border-top:1px solid var(--nav-line); padding-top:14px; }
+.payment h3,.payment h4 { margin:0; font-size:14px; overflow-wrap:anywhere; }
+.payment h3 { display:flex; justify-content:space-between; align-items:baseline; }
+.payment strong { font-size:18px; }
+.payment .pair label { align-content:end; }
 .sections { border-block:1px solid var(--nav-line); }
 details { min-width:0; }
 details + details:not(.line) { border-top:1px solid var(--nav-line); }
