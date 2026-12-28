@@ -1,0 +1,15 @@
+:host { display:block; min-width:0; border:1px solid var(--qc-line); border-radius:16px; overflow:hidden; background:var(--qc-surface) }
+.screen { aspect-ratio:16/9; max-height:var(--feed-height,72dvh); position:relative; background:#101214; color:white; width:100%; overflow:hidden }
+video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain }
+video:fullscreen { max-height:none }
+.live { position:absolute; top:12px; left:12px; display:flex; gap:6px; align-items:center; padding:5px 9px; border-radius:7px; background:#0a1014bd; font-size:11px; font-weight:700; pointer-events:none }
+.live::before { content:""; width:7px; height:7px; border-radius:100%; background:#4de2a5 }
+.message { position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:12px; padding:10px; text-align:center; font-size:13px; background:#141719 }
+i { width:24px; height:24px; border:2px solid #ffffff38; border-top-color:white; border-radius:50%; animation:spin .85s linear infinite }
+@keyframes spin { to { transform:rotate(360deg) } }
+footer { display:flex; align-items:center; gap:6px; padding:9px 10px 9px 15px }
+.name { flex:1; font-weight:750; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+button { border:1px solid; padding:9px }
+footer button { display:grid; place-items:center; flex:none; min-width:38px; min-height:38px }
+svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linejoin:round; stroke-linecap:round }
+@media(max-width:760px){footer button { min-width:42px; min-height:42px }}

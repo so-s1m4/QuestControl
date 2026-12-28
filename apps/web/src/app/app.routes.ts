@@ -10,7 +10,7 @@ import { LocationsComponent } from "./pages/locations/locations.component";
 import { SessionsComponent } from "./pages/sessions/sessions.component";
 import { VrPoeltenComponent } from "./pages/vr-poelten/vr-poelten.component";
 import { VrSessionLogsComponent } from "./pages/vr-session-logs/vr-session-logs.component";
-import { adminGuard, workTimeGuard } from "./core/admin.guard";
+import { adminGuard, ownerGuard, workTimeGuard } from "./core/admin.guard";
 import { ReceptionCheckinComponent } from "./pages/reception-checkin/reception-checkin.component";
 import { InventoryComponent } from "./pages/inventory/inventory.component";
 import { WorkSchedulesComponent } from "./pages/work-schedules/work-schedules.component";
@@ -49,6 +49,9 @@ export const routes: Routes = [
   { path: "inventory/phone", loadComponent: () => import("./pages/inventory/inventory-count-phone.component").then(module => module.InventoryCountPhoneComponent) },
   { path: "inventory", component: InventoryComponent, canActivate: [authGuard] },
   { path: "telegram", component: TelegramComponent, canActivate: [authGuard] },
+  { path: "cameras", canActivate: [authGuard], children: [
+    { path: "", canActivate: [ownerGuard], loadComponent: () => import("./pages/cameras/cameras.component").then(m => m.CamerasComponent) },
+  ] },
   { path: "integrations", component: IntegrationsComponent, canActivate: [authGuard, adminGuard] },
   {
     path: "vr-sankt-poelten/logs",

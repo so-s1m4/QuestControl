@@ -1,0 +1,76 @@
+<main><section>
+  <header>
+    <div>
+      <h2>Камеры</h2>
+      @if (scope.ready() && list().length) {
+        <p>{{site()}} · Доступно {{online().length}} из {{list().length}}</p>
+      }
+    </div>
+    <div class="actions">
+      <button (click)="refresh()" [disabled]="loading()" aria-label="Обновить список" title="Обновить список">
+        <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>
+      </button>
+      @if (online().length && scope.ready()) {
+        <button (click)="playing()?stop():playing.set(true)">
+          <svg viewBox="0 0 24 24">@if(playing()){<rect x="5" y="5" width="14" height="14" rx="2"/>}@else{<path d="M6 4v16l13-8z"/>}</svg>
+          {{playing()?'Остановить':'Смотреть'}}
+        </button>
+      }
+    </div>
+  </header>
+  @if (problem()) { <p class="problem" role="alert">{{problem()}}</p> }
+  @if (!scope.ready() || (loading() && !cameras().length)) {
+    <div class="empty" role="status">Загружаем камеры…</div>
+  } @else if (list().length) {
+    <div class="workspace">
+      <div #monitor class="monitor">
+        @if (online().length) {
+          <div class="feed-controls">
+            <div class="actions">
+              <button [attr.aria-pressed]="!grid()" (click)="layout(false)" title="Одна камера" aria-label="Одна камера">
+                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/></svg>1
+              </button>
+              <button [attr.aria-pressed]="grid()" (click)="layout(true)" title="Сетка" aria-label="Сетка">
+                <svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>4
+              </button>
+            </div>
+            @if (pages()>1) {
+              <div class="actions">
+                <button aria-label="Назад" (click)="step(-1)"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+                <span aria-live="polite">{{page()+1}} / {{pages()}}</span>
+                <button aria-label="Далее" (click)="step(1)"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+              </div>
+            }
+          </div>
+          @if (playing()) {
+            <div class="feeds" [class.grid]="grid() && visible().length>1">
+              @for (c of visible(); track c.id) {
+                <app-camera-tile [camera]="c" [grid]="grid()" [audible]="sound()===c.id"
+                  (toggleSound)="sound.set(sound()===c.id?'':c.id)" (expand)="focus(c.id)"/>
+              }
+            </div>
+          } @else {
+            <div class="empty">Просмотр остановлен<button (click)="playing.set(true)">Возобновить</button></div>
+          }
+        } @else { <div class="empty">Все камеры сейчас недоступны.</div> }
+      </div>
+      <div class="directory">
+        <h3>Все камеры <span>{{list().length}}</span></h3>
+        @for (c of list(); track c.id) {
+          <button (click)="focus(c.id, monitor)" [disabled]="!c.available" [attr.aria-pressed]="playing() && visibleIds().has(c.id)">
+            <i [class.online]="c.available"></i>
+            <span>{{c.name}}</span>
+            @if(!c.available){<small>Офлайн</small>}
+            @else if(playing() && visibleIds().has(c.id)){
+              <svg viewBox="0 0 24 24" aria-label="На экране"><rect x="2" y="4" width="20" height="14" rx="3"/><path d="M9 21h6m-3 0v-3"/></svg>
+            }
+          </button>
+        }
+      </div>
+    </div>
+  } @else if (!problem()) {
+    <div class="empty">В этой локации нет подключённых камер.
+      @if (scope.locationId() && cameras().length) { <button (click)="scope.select('')">Все локации</button> }
+    </div>
+  }
+</section></main>

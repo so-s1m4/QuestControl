@@ -32,6 +32,7 @@ export class AppComponent {
   readonly moreOpen = signal(false);
   readonly mobileProfileOpen = signal(false);
   readonly darkMode = signal(localStorage.getItem("questcontrol.theme") === "dark");
+  readonly isOwner = signal(false);
   readonly isAdmin = signal(false);
   readonly canUseWorkTime = signal(false);
   readonly canUseInventory = signal(false);
@@ -182,6 +183,7 @@ export class AppComponent {
       const claims = token ? JSON.parse(atob(token.split(".")[1].replace(/-/g,"+").replace(/_/g,"/"))) : {};
       const role = claims.role ?? null;
       const admin = role === "OWNER" || role === "ADMIN";
+      this.isOwner.set(role === "OWNER");
       this.isAdmin.set(admin);
       this.canUseWorkTime.set(admin || role === "OPERATOR");
       this.canUseInventory.set(admin || role === "TECHNICIAN" || role === "OPERATOR");
@@ -190,6 +192,7 @@ export class AppComponent {
       this.locationScope.sync(useScope ? String(claims.sub || role || "session") : "", this.currentUrl());
       document.body.classList.toggle("management-user", admin);
     } catch {
+      this.isOwner.set(false);
       this.isAdmin.set(false);
       this.canUseWorkTime.set(false);
       this.canUseInventory.set(false);

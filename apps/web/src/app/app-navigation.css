@@ -281,6 +281,14 @@
 }
 
 
+@media (min-width: 761px) and (max-height: 620px) {
+  :host:has(.shell-rail a[href="/cameras"]) {
+    --rail-inset: 20px;
+    --rail-gap: 8px;
+    --rail-size: clamp(32px, calc((100dvh - 128px) / 9), 50px);
+  }
+}
+
 @media (min-width: 761px) and (max-height: 525px) {
   :host {
     --rail-inset: 20px;

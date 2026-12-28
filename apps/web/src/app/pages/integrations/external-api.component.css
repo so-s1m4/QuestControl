@@ -44,3 +44,4 @@ input[type=search]{margin:8px 0 14px}
 .camera-list .entry button{flex:none}
 .player{background:var(--qc-inset);border-radius:14px;padding:12px;margin:12px 0}
 .player video{display:block;width:100%;max-height:54vh;aspect-ratio:16/9;background:#101722;border-radius:10px;margin:10px auto}
+.bar a { color:var(--qc-ink); font-weight:700; text-underline-offset:3px }

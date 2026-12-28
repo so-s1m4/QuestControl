@@ -1,0 +1,27 @@
+<div class="screen">
+  <video #video playsinline [muted]="!audible()" [attr.aria-label]="camera().name"
+    (playing)="state.set('live')" (pause)="state()==='live' && state.set('blocked')"></video>
+  @switch (state()) {
+    @case ("loading") { <div class="message" role="status"><i></i>Подключение…</div> }
+    @case ("error") { <div class="message" role="alert">{{error()}}<button (click)="connect()">Повторить</button></div> }
+    @case ("blocked") { <div class="message"><button (click)="play()">Воспроизвести</button></div> }
+    @case ("live") { <span class="live">В эфире</span> }
+  }
+</div>
+<footer>
+  <span class="name" [title]="camera().name">{{camera().name}}</span>
+  <button [disabled]="state()!=='live'" (click)="toggleSound.emit()" [attr.aria-pressed]="audible()"
+    [attr.aria-label]="(audible()?'Выключить звук · ':'Включить звук · ')+camera().name" [title]="audible()?'Выключить звук':'Включить звук'">
+    <svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/>
+      @if (audible()) { <path d="M16 9q3 3 0 6m3-9q6 6 0 12"/> } @else { <path d="m16 10 5 5m0-5-5 5"/> }
+    </svg>
+  </button>
+  @if (grid()) {
+    <button (click)="expand.emit()" title="Увеличить" [attr.aria-label]="'Увеличить · '+camera().name">
+      <svg viewBox="0 0 24 24"><path d="M4 13v7h7M4 20l6-6m3-10h7v7m0-7-6 6"/></svg>
+    </button>
+  }
+  <button (click)="fullscreen()" [disabled]="state()!=='live'" title="На весь экран" [attr.aria-label]="'На весь экран · '+camera().name">
+    <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg>
+  </button>
+</footer>

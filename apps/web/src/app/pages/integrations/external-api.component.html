@@ -41,6 +41,7 @@
       @case("Камеры"){
         <div class="row"><b>Home Assistant · WebRTC</b>
           <div class="bar">
+            <a routerLink="/cameras">Открыть все камеры ↗</a>
             <button type="button" (click)="refreshCameras()" [disabled]="loadingCameras()">Обновить</button>
             <button type="button" class="primary" [disabled]="!cameras().length||loadingCameras()" (click)="videoKey()">Создать ключ для видео</button>
           </div>
@@ -48,7 +49,7 @@
         <p>Ключ с правом <code>cameras:live</code> открывает видео и звук всех разрешённых камер выбранной площадки. Управление устройствами исключено.</p>
         <p>Предпросмотр использует вашу сессию владельца. Трансляция начинается по нажатию. Проверка доступности не включает камеру.</p>
         <section class="player" [hidden]="!selected()">
-          <div class="row"><b>{{selected()?.name}}</b><button type="button" (click)="stop();player.srcObject=null">Завершить</button></div>
+          <div class="row"><b>{{selected()?.name}}</b><button type="button" (click)="stop()">Завершить</button></div>
           <video #player controls playsinline (playing)="status.set('В эфире · H.264 + Opus')"></video>
           <small role="status">{{status()}}</small>
         </section>
