@@ -50,7 +50,7 @@ function fieldType(key){
   let type=z.string();
   if(key==="id"||key.endsWith("_id"))type=uuid;
   if(key.endsWith("_at")||key==="last_seen")type=time;
-  if(["operation_count","minutes","capacity","remaining_seconds","manual_player_count","players","size_bytes","amount_cents"].includes(key))type=z.int();
+  if(["duration_seconds","operation_count","minutes","capacity","remaining_seconds","manual_player_count","players","size_bytes","amount_cents"].includes(key))type=z.int();
   if(["enabled","confirmed"].includes(key))type=z.boolean();
   if(key.endsWith("_value"))type=z.union([z.number(),z.string(),z.boolean()]);
   if(key==="stations")type=z.array(z.string());

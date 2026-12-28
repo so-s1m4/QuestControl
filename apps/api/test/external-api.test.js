@@ -33,6 +33,7 @@ test("external API with the deployed schema and simulated hardware",async t=>{
     INSERT INTO cameras(id,room_id,name,provider,stream_key) VALUES('${cam}','${krampusRoomId}','Entrance','RTSP','SECRET');
     INSERT INTO devices(room_id,name,type,config) VALUES('${krampusRoomId}','Pi','agent','{"access":"SECRET"}');
     INSERT INTO sessions(room_id,status,started_at) VALUES('${krampusRoomId}','RUNNING',now());
+    INSERT INTO vr_session_logs(location_id,game_name,duration_seconds,status) VALUES('${a}','Demo',3600,'FINISHED');
     INSERT INTO krampus_sensor_state(session_id,measured_at,readings) SELECT id,now(),'{"game":1}' FROM sessions WHERE room_id='${krampusRoomId}';
   `);
   const app=express(),api=express.Router(),settings=express.Router(),auditLog=[],commands=[],saved=new Map();
@@ -102,6 +103,7 @@ test("external API with the deployed schema and simulated hardware",async t=>{
       assert.ok(list.items.every(row=>row.location_id===a));
       if(route.scope!=="contacts:read")assert.ok(!JSON.stringify(list).includes("SECRET"));
     }
+    assert.equal((await call("/vr/history",all.token)).items[0].duration_seconds,3600);
     const stats=await call("/statistics/players?from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z",all.token);
     assert.ok(Array.isArray(stats.items));
     await call("/vr/hardware",all.token);
