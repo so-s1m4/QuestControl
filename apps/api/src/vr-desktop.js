@@ -8,19 +8,22 @@ export function targetFor(stations,name){
 }
 
 // One-use browser protocol, not a URL parameter or reusable panel cookie.
-export async function desktopTicket(redis,host,userId,locationId){
+export async function desktopTicket(redis,host,userId,locationId,keyId){
   const token="qc."+randomBytes(32).toString("base64url");
-  await redis.setex("vr-desktop:"+token,20,JSON.stringify({host,userId,locationId}));
+  await redis.setex("vr-desktop:"+token,20,JSON.stringify({host,userId,locationId,keyId}));
   return token;
 }
 
-export async function desktopHost(req,url,redis,privateHost){
+export async function desktopHost(req,url,redis,privateHost,authorizeKey){
   if(req.headers.origin!=="https://"+req.headers.host)return null;
   const token=req.headers["sec-websocket-protocol"]||"";
   if(token.startsWith("qc.")){
     if(!/^qc\.[\w-]{43}$/.test(token))return null;
     const raw=await redis.getdel("vr-desktop:"+token);
-    return raw && privateHost(JSON.parse(raw).host);
+    if(!raw)return null;
+    const grant=JSON.parse(raw);
+    if(grant.keyId && !(await authorizeKey?.(grant)))return null;
+    return privateHost(grant.host);
   }
   const id=String(req.headers.cookie||"").split(/;\s*/).find(v=>v.startsWith("quest_vr_poelten="))?.split("=")[1];
   const host=privateHost(url.searchParams.get("stationHost"));

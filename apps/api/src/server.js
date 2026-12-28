@@ -1,3 +1,5 @@
+import {registerExternalApi,desktopAllowed} from "./external-api.js";
+import {ApiError} from "./external-live.js";
 import {registerSessionRecords,changeStock,syncSessionReport} from "./session-records.js";
 import {registerOperations,sampleStations} from "./vr-operations.js";
 import {vrBookingPricing} from "./vr-booking-pricing.js";
@@ -154,6 +156,8 @@ async function cameraAllowed(req, cameraId) {
 app.set("trust proxy", env.TRUST_PROXY);
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: env.CORS_ORIGIN.split(","), credentials: true }));
+const externalApi=express.Router(),externalSettings=express.Router();
+app.use("/external/v1",externalApi);
 app.use(express.json({ limit: "9mb" }));
 const krampusRoomPath=/^\/rooms\/[0-9a-f-]{36}\/krampus(?:-radio|-power)?(?:\/|$)/i;
 const krampusSharedPath=new RegExp("^/rooms/"+krampusRoomId+"/(?:doorbell-calls|voice-hints)(?:/|$)","i");
@@ -3878,7 +3882,7 @@ async function roomAgentRequest(roomId, event, payload, timeoutMs = 8000, { requ
   });
 }
 
-registerKrampusPower({app,db,auth,permit,allowedRoom,roomAgentRequest,audit});
+const krampusPower=registerKrampusPower({app,db,auth,permit,allowedRoom,roomAgentRequest,audit});
 registerRadio({app,db,auth,permit,allowedRoom,agentDownloadAuth,roomAgentRequest,io,verifyOperator:async token=>(await jwtVerify(token,key(env.JWT_ACCESS_SECRET))).payload,radioSecret:env.JWT_ACCESS_SECRET});
 
 const krampusRead = z.enum(["status","sensors","logs"]);
@@ -4214,20 +4218,12 @@ app.get("/vr/sankt-poelten/booking-history",auth,permit("local_sites:open"),perm
     return res.sendStatus(403);
   res.set("cache-control","private, no-store").json(await bookingHistory(db,location.id,ref.data));
 });
-app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("devices:command"),vrBoardAccess,async(req,res)=>{
-  const {location,headers,sessionId}=req.vrBoard;
-  try{
-    const cmd=parseCommand(req.body,vrProfiles);
-    if(cmd.booking){
-      if(!hasPermission(req.user,"bookings:read"))return res.sendStatus(403);
-      if(!await verifyBooking(db,location,cmd.booking,fetchTimeToGrowBookings,classifyTimeToGrowProduct))
-        return res.status(409).json({error:"BOOKING_CHANGED"});
-    }
-    if(!await redis.set("vr-once:"+cmd.nonce,"1","EX",3600,"NX"))return res.status(409).json({error:"DUPLICATE"});
-    if(!await redis.set("vr-lock:"+location.id,cmd.nonce,"EX",15,"NX"))return res.status(409).json({error:"BUSY"});
+async function executeVrCommand(req,{location,headers},cmd){
+    if(!await redis.set("vr-once:"+cmd.nonce,"1","EX",3600,"NX"))throw new ApiError(409,"DUPLICATE");
+    if(!await redis.set("vr-lock:"+location.id,cmd.nonce,"EX",15,"NX"))throw new ApiError(409,"BUSY");
     const current=await vrBoard(headers,false,null,true);
     const plan=planCommand(cmd,current,vrProfiles);
-    await audit(req,"vr."+cmd.action+".request","location",location.id,null,cmd);
+    await audit(req,"vr."+cmd.action+".request","location",location.id,null,req.apiKey?{...cmd,keyId:req.apiKey.id}:cmd);
     if(cmd.booking)await bookedLaunch(db,cmd,location.id,req.user.sub,current.catalog.find(g=>g.id===cmd.game).name,
       ()=>launchGame(plan,headers,vrPoelten.deviceUrl));
     else {
@@ -4237,8 +4233,41 @@ app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("dev
         if(["adjust","changepaidtime"].includes(cmd.action))await rememberAdjustment(db,redis,location.id,cmd,current.active);
       }catch{console.warn("Could not save VR timer after accepted command");}
     }
+}
+
+async function externalVrCommand(req,access,body){
+  if(!Object.hasOwn(vrProfiles,body.action)||!vrProfiles[body.action].native)
+    throw new ApiError(409,"ACTION_UNAVAILABLE");
+  try{
+    await executeVrCommand(req,access,parseCommand(body,vrProfiles));
+    return {accepted:true};
+  }catch(error){
+    if(error instanceof ApiError)throw error;
+    if(error.message==="LOGIN")await arviLogin.expire(access.sessionId).catch(()=>{});
+    if(error.message==="REJECTED")throw new ApiError(422,"ARVI_REJECTED");
+    if(error.message==="INVALID")throw new ApiError(400,"INVALID_INPUT");
+    if(["CHANGED","LOGIN","FORMAT"].includes(error.message))throw new ApiError(409,error.message);
+    throw new ApiError(502,"UNKNOWN");
+  }
+}
+registerExternalApi({api:externalApi,settings:externalSettings,auth,audit,db,redis,roomAgentRequest,
+  krampusCommands,power:krampusPower,controlManifest,vrPoeltenLocationRecord,arviLogin,vrBoard,
+  vrCommand:externalVrCommand,fetchTimeToGrowBookings,cameraPresets,go2rtc:env.GO2RTC_BASE_URL});
+app.use("/settings/external-api",externalSettings);
+
+app.post("/vr/sankt-poelten/command",auth,permit("local_sites:open"),permit("devices:command"),vrBoardAccess,async(req,res)=>{
+  const {location,sessionId}=req.vrBoard;
+  try{
+    const cmd=parseCommand(req.body,vrProfiles);
+    if(cmd.booking){
+      if(!hasPermission(req.user,"bookings:read"))return res.sendStatus(403);
+      if(!await verifyBooking(db,location,cmd.booking,fetchTimeToGrowBookings,classifyTimeToGrowProduct))
+        return res.status(409).json({error:"BOOKING_CHANGED"});
+    }
+    await executeVrCommand(req,req.vrBoard,cmd);
     res.status(202).json({accepted:true});
   }catch(error){
+    if(error instanceof ApiError)return res.status(error.status).json({error:error.message});
     if(error.message==="REJECTED")return res.status(422).json({error:"ARVI_REJECTED"});
     if(error.message==="LOGIN" && sessionId.startsWith("vr-login:"))await arviLogin.expire(sessionId).catch(()=>{});
     const code=["INVALID","CHANGED","LOGIN","FORMAT"].includes(error.message)?error.message:"UNKNOWN";
@@ -5353,13 +5382,20 @@ server.on("upgrade",async(req,socket,head)=>{
   let parsed;
   try { parsed=new URL(req.url,"http://local"); } catch { return; }
   if(parsed.pathname!=="/vr/sankt-poelten/vnc") return;
-  const host=await desktopHost(req,parsed,redis,vrPrivateHost).catch(()=>null);
+  let grant;
+  const host=await desktopHost(req,parsed,redis,vrPrivateHost,async current=>{
+    grant=current;
+    return desktopAllowed(db,grant);
+  }).catch(()=>null);
   if(!host)return socket.destroy();
   vrVncServer.handleUpgrade(req,socket,head,client=>{
     const upstream=new WebSocket(`ws://${host}:22035/arvi/vrp2/websockettools/vnc`,{agent:vrSocksAgent,handshakeTimeout:6000});
     const close=()=>{if(client.readyState<2)client.close();if(upstream.readyState<2)upstream.close();};
-    const deadline=setTimeout(close,60*60_000).unref();
-    client.once("close",()=>clearTimeout(deadline));
+    const deadline=setTimeout(close,(grant?15:60)*60_000).unref();
+    const check=grant&&setInterval(async()=>{
+      if(!await desktopAllowed(db,grant).catch(()=>false))close();
+    },5000).unref();
+    client.once("close",()=>{clearTimeout(deadline);clearInterval(check);});
     client.on("message",data=>{if(upstream.readyState===WebSocket.OPEN)upstream.send(data);});
     upstream.on("message",data=>{if(client.readyState===WebSocket.OPEN)client.send(data);});
     client.on("close",close); upstream.on("close",close); upstream.on("error",close); client.on("error",close);

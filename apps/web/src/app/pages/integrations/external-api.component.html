@@ -1,0 +1,110 @@
+@if(data(); as d){
+<details class="box" name="integration" (toggle)="onToggle($event)">
+  <summary><strong>Внешний API <small>Доступ для других систем и документация</small></strong>
+    <span class="badge">Активных ключей · {{count()}}</span></summary>
+  <div class="inside">
+    <div class="bar">
+      @for(tab of tabs;track tab){
+        <button type="button" [class.chosen]="view()===tab" (click)="switchTo(tab)" [disabled]="busy()">{{tab}}</button>
+      }
+      @if(view()==="Ключи"&&!secret()){
+        <button class="primary" type="button" (click)="switchTo('Создание')" [disabled]="busy()">+ Создать ключ</button>
+      }
+    </div>
+    @if(notice()){<p role="status">{{notice()}}</p>}
+    @switch(view()){
+      @case("Ключи"){
+        @if(secret()){
+          <div class="issued">
+            <b>Сохраните ключ сейчас</b>
+            <p>После закрытия останется только название. Храните ключ в секретах подключаемой системы.</p>
+            <code>{{secret()}}</code>
+            <div class="bar"><button type="button" class="chosen" (click)="copy()">Скопировать</button>
+              <button type="button" (click)="secret.set('');notice.set('')">Я сохранил ключ</button></div>
+          </div>
+        } @else {
+          @for(key of d.keys;track key.id){
+            <div class="entry">
+              <div class="row"><b>{{key.name}}</b>
+                @if(active(key)){<button type="button" class="danger" [disabled]="busy()" (click)="revoke(key)">Отозвать</button>}
+                @else{<span class="badge">{{key.revoked_at?'Отозван':'Истёк'}}</span>}
+              </div>
+              <p>{{placeNames(key)}} · до {{key.expires_at | date:'dd.MM.yyyy HH:mm'}} · {{key.last_used_at?'Последний запрос '+(key.last_used_at | date:'dd.MM.yyyy HH:mm'):'Ещё не использован'}}</p>
+              <small>{{key.scopes.join(' · ')}}</small>
+              <small>ID {{key.id}}</small>
+            </div>
+          } @empty {
+            <p>Создайте отдельный ключ для каждой системы. Для получения показаний Крампуса достаточно выбрать его локацию и право чтения датчиков.</p>
+          }
+        }
+      }
+      @case("Создание"){
+        <form #form="ngForm" (ngSubmit)="create()">
+          <div class="fields">
+            <label>Название системы<input name="name" required maxlength="80" placeholder="Например, Home Assistant" [(ngModel)]="name"></label>
+            <label>Срок действия в днях<input name="days" required type="number" min="1" max="365" step="1" [(ngModel)]="days"></label>
+          </div>
+          <fieldset><legend>Локации</legend><div class="fields">
+            @for(l of d.locations;track l.id){<label class="choice"><input type="checkbox" [checked]="locations.has(l.id)" (change)="toggle(locations,l.id)">{{l.name}}</label>}
+          </div></fieldset>
+          @for(group of groups();track group){
+            <fieldset><legend>{{group}}</legend><div class="fields">
+              @for(s of d.scopes;track s.id){
+                @if(s.group===group){
+                  <label class="choice"><input type="checkbox" [checked]="grants.has(s.id)" (change)="toggle(grants,s.id)">
+                    <span>{{s.label}}<small>{{s.id}}</small></span></label>
+                }
+              }
+            </div></fieldset>
+          }
+          <div class="bar"><button type="button" [disabled]="busy()" (click)="switchTo('Ключи')">Отмена</button>
+            <button type="submit" class="primary" [disabled]="busy()||!form.valid||!name.trim()||!grants.size||!locations.size||days%1!==0">Создать ключ</button>
+          </div>
+        </form>
+      }
+      @case("Документация"){
+        @if(docs();as spec){
+          <div class="row"><b>QuestControl API v1</b><button type="button" (click)="download()">Скачать OpenAPI 3.1</button></div>
+          <p class="intro">{{spec.info.description}}</p>
+          <p>Проверка подключения с ключом в переменной окружения QC_KEY</p>
+          <pre>{{example('/me')}}</pre>
+          <input type="search" aria-label="Поиск по документации" placeholder="Найти метод, право или устройство" [ngModel]="search()" (ngModelChange)="search.set($event)">
+          @for(item of operations();track item.method+item.path){
+            <details class="method">
+              <summary><span class="badge" [class.post]="item.method==='POST'">{{item.method}}</span>
+                <span><b>{{item.path}}</b><small>{{item.op.summary}}</small></span></summary>
+              <p>{{item.op["x-scope"]||'Любой активный ключ'}} · {{item.op.description}}</p>
+              @if(item.op.parameters.length){
+                <b>Параметры</b>
+                @for(param of item.op.parameters;track param.name){
+                  <p class="param"><code>{{param.name}}</code> · {{param.in}} · {{param.schema.format||param.schema.type}}
+                    @if(param.required){ · обязательно}
+                    @if(param.schema.minimum!==undefined){ · {{param.schema.minimum}}–{{param.schema.maximum}}}
+                    @if(param.schema.default!==undefined){ · по умолчанию {{param.schema.default}}}
+                  </p>
+                }
+              }
+              <b>Пример запроса</b>
+              <pre>{{example(item.path,item.body?.example,item.op.parameters)}}</pre>
+              @if(item.body){<b>Тело запроса</b><pre>{{item.body.schema | json}}</pre>}
+              <b>Схема ответа</b><pre>{{item.output | json}}</pre>
+              <details><summary>Коды ответов</summary>
+                @for(status of codes(item.op);track status.code){<p class="param"><b>{{status.code}}</b> · {{status.description}}</p>}
+              </details>
+            </details>
+          } @empty {<p>Методы не найдены.</p>}
+        }
+      }
+      @case("Журнал"){
+        <p>Последние 100 событий выдачи и отзыва ключей, команд и запросов чувствительных данных.</p>
+        @for(row of history();track $index){
+          <div class="entry"><b>{{keyName(row.entity_id)}}</b> · {{row.created_at | date:'dd.MM.yyyy HH:mm:ss'}}
+            <p>{{row.action}} {{row.after_state?.route}} {{row.after_state?.action}} {{row.after_state?.station}} {{row.after_state?.status}}</p>
+            <small>{{row.request_id}}</small>
+          </div>
+        } @empty {<p>Событий пока нет.</p>}
+      }
+    }
+  </div>
+</details>
+} @else if(notice()){<p role="alert">{{notice()}}</p>}

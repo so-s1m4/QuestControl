@@ -61,12 +61,16 @@ export function registerKrampusPower({app,db,auth,permit,allowedRoom,roomAgentRe
     await audit(req,"krampus.power.automatic","room",room,null,{enabled:req.body.enabled});
     res.json({ok:true});
   });
+  async function change(action){
+    const state = await transition(action);
+    await db.query("UPDATE krampus_power_settings SET idle_since=NULL WHERE room_id=$1",[room]);
+    return state;
+  }
   app.post(path+"/:action",auth,permit("devices:command"),scope,async(req,res)=>{
     const action = req.params.action;
     if (!["sleep","wake"].includes(action)) return res.sendStatus(404);
     try {
-      const state = await transition(action);
-      await db.query("UPDATE krampus_power_settings SET idle_since=NULL WHERE room_id=$1",[room]);
+      const state = await change(action);
       await audit(req,"krampus.power."+action,"room",room,null,state);
       res.status(state.error?502:200).json(state);
     } catch(error) {res.status(409).json({error:error.message});}
@@ -96,4 +100,5 @@ export function registerKrampusPower({app,db,auth,permit,allowedRoom,roomAgentRe
     finally {polling=false;}
   }
   setInterval(tick,pollMs).unref();
+  return {change,status:()=>device("status")};
 }
