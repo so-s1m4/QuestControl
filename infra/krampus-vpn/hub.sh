@@ -33,6 +33,7 @@ table inet qc_vpn {
     type filter hook input priority filter; policy drop;
     iifname "lo" accept
     ip daddr 10.214.31.1 icmp type echo-request accept
+    iifname "wg-qck" ip saddr 10.214.31.2 ip daddr 10.214.31.1 tcp sport 22 ct state established accept
   }
   chain forward {
     type filter hook forward priority filter; policy drop;

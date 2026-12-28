@@ -1,0 +1,18 @@
+#!/bin/bash
+# Root-only Contabo console for the Pi. No arguments starts a login shell.
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo 'Run on Contabo with sudo.' >&2; exit 1; }
+args=(-F /dev/null -i /root/.ssh/qc-krampus-admin -o BatchMode=yes
+  -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10
+  -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519
+  -o UserKnownHostsFile=/root/.ssh/qc-krampus-host -o GlobalKnownHostsFile=/dev/null
+  -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes
+  -o ServerAliveInterval=20 -o ServerAliveCountMax=3)
+if (( $# )); then
+  # The remote login shell is bash. Preserve each command argument across SSH.
+  printf -v command ' %q' "$@"
+  args+=(-T escapers@10.214.31.2 "sudo -n --$command")
+else
+  args+=(-t escapers@10.214.31.2 'sudo -n -i')
+fi
+exec /usr/sbin/ip netns exec qc-krampus /usr/bin/ssh "${args[@]}"
