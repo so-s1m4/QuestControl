@@ -4250,7 +4250,7 @@ async function externalVrCommand(req,access,body){
     throw new ApiError(502,"UNKNOWN");
   }
 }
-registerExternalApi({api:externalApi,settings:externalSettings,auth,audit,db,redis,roomAgentRequest,
+registerExternalApi({api:externalApi,settings:externalSettings,auth,audit,db,redis,decryptSetting,roomAgentRequest,
   krampusCommands,power:krampusPower,controlManifest,vrPoeltenLocationRecord,arviLogin,vrBoard,
   vrCommand:externalVrCommand,fetchTimeToGrowBookings,cameraPresets,go2rtc:env.GO2RTC_BASE_URL});
 app.use("/settings/external-api",externalSettings);

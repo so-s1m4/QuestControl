@@ -38,6 +38,37 @@
           }
         }
       }
+      @case("Камеры"){
+        <div class="row"><b>Home Assistant · WebRTC</b>
+          <div class="bar">
+            <button type="button" (click)="refreshCameras()" [disabled]="loadingCameras()">Обновить</button>
+            <button type="button" class="primary" [disabled]="!cameras().length||loadingCameras()" (click)="videoKey()">Создать ключ для видео</button>
+          </div>
+        </div>
+        <p>Ключ с правом <code>cameras:live</code> открывает видео и звук всех разрешённых камер выбранной площадки. Управление устройствами исключено.</p>
+        <p>Предпросмотр использует вашу сессию владельца. Трансляция начинается по нажатию. Проверка доступности не включает камеру.</p>
+        <section class="player" [hidden]="!selected()">
+          <div class="row"><b>{{selected()?.name}}</b><button type="button" (click)="stop();player.srcObject=null">Завершить</button></div>
+          <video #player controls playsinline (playing)="status.set('В эфире · H.264 + Opus')"></video>
+          <small role="status">{{status()}}</small>
+        </section>
+        @if(loadingCameras()){<p role="status">Обновляем список…</p>}
+        <div class="camera-list">
+          @for(c of cameras();track c.id){
+            <div class="entry">
+              <div><b>{{c.name}}</b><small>{{c.id}}</small></div>
+              <button type="button" [disabled]="!c.available||selected()?.id===c.id" (click)="preview(c,player)">
+                {{selected()?.id===c.id?'Открыто':c.available?'Смотреть':'Недоступна'}}
+              </button>
+            </div>
+          } @empty { @if(!loadingCameras()&&!notice()){<p>Нет подключённых камер.</p>} }
+        </div>
+        <h4>Подключение по ключу</h4>
+        <pre>{{example('/camera-streams')}}</pre>
+        <p>Создайте в браузере RTCPeerConnection с двумя дорожками recvonly для видео и звука. Передайте SDP через ваш сервер. Ключ храните только на сервере.</p>
+        <code>POST {{base}}/camera-streams/&#123;cameraId&#125;/webrtc</code>
+        <p>Заголовки, формат запроса и ответа есть во вкладке «Документация». Для завершения вызовите <code>pc.close()</code>.</p>
+      }
       @case("Создание"){
         <form #form="ngForm" (ngSubmit)="create()">
           <div class="fields">

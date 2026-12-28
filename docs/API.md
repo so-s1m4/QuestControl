@@ -39,6 +39,64 @@ UUID резервируется на час в Redis после проверки
 
 Доступны подключённые станции ARVI SP06–SP13 в Санкт-Пёльтене. Требуется настроенный автовход ARVI. Права на телеметрию, кадры, управление играми и удалённый рабочий стол выдаются отдельно. Запуск игры может быть платным. Для удалённого рабочего стола сервер сначала проверяет станцию в актуальном списке. Полученный через POST билет используется один раз в течение 20 секунд как WebSocket subprotocol на том же домене. Соединение RFB действует до 15 минут, доступ перепроверяется каждые 5 секунд. Если станция требует дополнительный пароль VNC, его должен предоставить уполномоченный оператор. Сервис не передаёт учётные данные ARVI и не открывает произвольные адреса локальной сети. Кадры камер доступны для потоков с ключом go2rtc. Позиции поддерживают камеры Tuya.
 
+### Камеры Home Assistant со звуком
+
+Владелец открывает **Интеграции → Внешний API → Камеры**. Предпросмотр доступен без выпуска ключа. Кнопка «Создать ключ для видео» заполняет форму правом `cameras:live` и локацией подключённых камер. Проверьте локацию и срок, подтвердите создание, затем сохраните ключ в секретах своего сервера. Поддерживаются бессрочные ключи. Для закрытия доступа нажмите «Отозвать». Действующие соединения проверяются каждые 10 секунд. Права на снимки, другие устройства и управление не входят в это разрешение.
+
+```bash
+curl -fsS -H "Authorization: Bearer $QC_KEY" "$QC_URL/camera-streams"
+```
+
+Ответ содержит массив `items` с полями `id`, `name`, `locationId` и `available`. Используйте идентификатор вида `camera.bear` из этого списка. Признак доступности показывает состояние в Home Assistant. Фактическое наличие видео и звука проверяется при подключении.
+
+В браузере создайте предложение WebRTC. Функция `offerOnYourServer` должна обращаться к вашему авторизованному серверу. Секрет QuestControl остаётся на нём. Пример для элемента `<video controls playsinline>` после нажатия «Смотреть».
+
+```js
+async function watch(video, cameraId, offerOnYourServer) {
+  const pc = new RTCPeerConnection();
+  video.srcObject = new MediaStream();
+  pc.ontrack = ({track}) => {
+    video.srcObject.addTrack(track);
+    // Если браузер блокирует автовоспроизведение со звуком, нажмите Play.
+    if (video.srcObject.getTracks().length === 2) video.play().catch(() => {});
+  };
+  try {
+    pc.addTransceiver("video", {direction:"recvonly"});
+    pc.addTransceiver("audio", {direction:"recvonly"});
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const answer = await offerOnYourServer(cameraId, offer.sdp);
+    await pc.setRemoteDescription(answer);
+    return () => { pc.close(); video.srcObject = null; };
+  } catch (error) {
+    pc.close();
+    throw error;
+  }
+}
+```
+
+Сервер приложения проверяет право своего пользователя на выбранную камеру и вызывает следующий метод Node.js. Не публикуйте его без авторизации.
+
+```js
+async function negotiate(cameraId, sdp) {
+  const response = await fetch(process.env.QC_URL + "/camera-streams/" + encodeURIComponent(cameraId) + "/webrtc", {
+    method: "POST",
+    headers: {
+      "Authorization": "Bearer " + process.env.QC_KEY,
+      "Content-Type": "application/json",
+      "Idempotency-Key": crypto.randomUUID()
+    },
+    body: JSON.stringify({confirmed:true, sdp}),
+    redirect: "error"
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error + " " + result.requestId);
+  return result; // {type: "answer", sdp: "..."}
+}
+```
+
+Задайте `QC_URL=https://quest.s1m4.com/api/external/v1`. Для новой попытки создайте новое предложение и UUID. Браузер принимает H.264 и Opus. Микрофон зрителя не используется. Прямое соединение требует доступа к TCP или UDP 8556 на сервере. Подготовка источника может занимать до 40 секунд. Статус 403 означает отсутствие права, 404 — неизвестную или чужую камеру, 409 — отсутствие связи с камерой, настройки или повтор UUID, 429 — лимит запросов или просмотров, 502 — ошибку источника или отсутствие одной из дорожек. Видеопоток не возвращается в JSON, медиа идут по WebRTC.
+
 ### Локальная сеть Raspberry Pi
 
 После миграции `091-raspberry-lan.sql` владельцу доступна вкладка «Локальная сеть» в настройках внешнего API. Для существующей комнаты Крампуса опубликован путь `/api/room-status`. Удаление ресурса закрывает доступ через этот метод для всех ключей. Права на отдельные методы Крампуса и VPN управляются независимо.

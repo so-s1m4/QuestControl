@@ -1,0 +1,36 @@
+name: qc-camera-rtc
+services:
+  relay:
+    # Reuse the installed FFmpeg runtime. This service starts only the relay.
+    image: ghcr.io/home-assistant/home-assistant:2026.12.3
+    pull_policy: missing
+    entrypoint: ["/relay"]
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 3
+    mem_limit: 2g
+    pids_limit: 512
+    environment:
+      PUBLIC_IP: ${PUBLIC_IP:?Set the public IPv4 address}
+    ports:
+      - "8556:8556/udp"
+      - "8556:8556/tcp"
+    networks:
+      media: {}
+      quest:
+        aliases: [qc-camera-rtc]
+    volumes:
+      - /opt/qc-camera-rtc/relay:/relay:ro
+      - /opt/qc-camera-rtc/relay.sha256:/run/relay.sha256:ro
+      - /var/lib/docker/volumes/homeassistant_config/_data/questcontrol_stream:/bridge:ro
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+networks:
+  media: {}
+  quest:
+    external: true
+    name: quest-preview_isolated

@@ -2,6 +2,7 @@ import {createHash,randomBytes,randomUUID} from "node:crypto";
 import express from "express";
 import {rateLimit} from "express-rate-limit";
 import {z} from "zod/v4";
+import {cameraStreams} from "./external-camera-streams.js";
 import {lanRoutes,lanSettings} from "./external-lan.js";
 import {collections} from "./external-resources.js";
 import {ApiError,liveRoutes} from "./external-live.js";
@@ -13,11 +14,11 @@ const labels={
   "sessions:read":"Сессии","bookings:read":"Брони и Time to Grow",
   "inventory:read":"Склад и электроника","compliance:read":"Документы и проверки",
   "contacts:read":"Контакты клиентов","payments:read":"Оплата броней","staff:read":"Сотрудники, смены и часы",
-  "lan:read":"Разрешённые сервисы Raspberry Pi","krampus:logs":"Журнал контроллера","cameras:frames":"Кадры камер","vr:screens":"Экраны VR-станций",
+  "lan:read":"Разрешённые сервисы Raspberry Pi","krampus:logs":"Журнал контроллера","cameras:frames":"Кадры камер","cameras:live":"WebRTC · видео и звук камер Home Assistant","vr:screens":"Экраны VR-станций",
   "cameras:control":"Позиции камер Tuya","rooms:control":"Команды комнат","krampus:control":"Механизмы и звуки Крампуса",
   "krampus:power":"Питание Крампуса","vr:control":"VR-игры, включая платный запуск","vr:desktop":"Рабочий стол с управлением"
 };
-const sensitive=new Set(["lan:read","contacts:read","payments:read","staff:read","krampus:logs","cameras:frames","vr:screens"]);
+const sensitive=new Set(["lan:read","contacts:read","payments:read","staff:read","krampus:logs","cameras:frames","cameras:live","vr:screens"]);
 const scopes=Object.entries(labels).map(([id,label])=>({id,label,
   group:sensitive.has(id)?"Чувствительные данные":id.endsWith(":read")?"Чтение":"Управление"}));
 const uuid=z.string().uuid();
@@ -101,10 +102,11 @@ function specification(routes,granted){
 
 export function registerExternalApi({api,settings,auth,audit,...services}){
   const {db,redis}=services;
+  const cameras=cameraStreams(services,active);
   const routes=[
     {path:"/me",summary:"Мой ключ, разрешения и локации",output:z.object({id:uuid,name:z.string(),scopes:z.array(z.string()),location_ids:z.array(uuid),expires_at:z.iso.datetime().nullable().describe("Дата истечения или null для бессрочного ключа")}),run:({key})=>key},
     {path:"/openapi.json",summary:"Документация для этого ключа",output:z.looseObject({}),run:({key})=>specification(routes,key.scopes)},
-    ...collections(db),...liveRoutes(services),...lanRoutes(services)
+    ...cameras.routes,...collections(db),...liveRoutes(services),...lanRoutes(services)
   ];
   const fullSpec=specification(routes,Object.keys(labels));
   settings.use(init,auth,wrap(async(req,res,next)=>{
@@ -130,6 +132,7 @@ export function registerExternalApi({api,settings,auth,audit,...services}){
       [id,data.name,digest(token),grants,locations,req.user.sub,data.days==="never"?null:data.days]);
     res.status(201).json({key:rows[0],token});
   }));
+  cameras.settings(settings,{audit,wrap,limit});
   lanSettings(settings,{db,audit,wrap});
   settings.delete("/:id",wrap(async(req,res)=>{
     const id=uuid.parse(req.params.id);
@@ -152,7 +155,7 @@ export function registerExternalApi({api,settings,auth,audit,...services}){
     if(!key)return fail(req,res,401,"INVALID_KEY");
     req.apiKey=key;
     next();
-  }),limit(120,req=>req.apiKey.id),express.json({limit:"16kb"}));
+  }),limit(120,req=>req.apiKey.id),express.json({limit:"32kb"}));
   const commandLimit=limit(20,req=>req.apiKey.id);
   for(const route of routes){
     const method=route.body?"post":"get";

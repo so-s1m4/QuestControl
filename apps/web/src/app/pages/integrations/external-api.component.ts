@@ -11,7 +11,8 @@ type Operation={summary:string;description:string;"x-scope":string|null;paramete
   requestBody?:{content:{"application/json":{example:object;schema:object}}};responses:Record<string,{description:string;content:{"application/json":{schema:object}}}>};
 type Spec={info:{description:string};paths:Record<string,Record<string,Operation>>};
 type LanService={id:string;name:string;target:string};
-type View="Локальная сеть"|"Ключи"|"Создание"|"Документация"|"Журнал";
+type LiveCamera={id:string;name:string;available:boolean;locationId:string};
+type View="Камеры"|"Локальная сеть"|"Ключи"|"Создание"|"Документация"|"Журнал";
 
 @Component({
   selector:"app-external-api",standalone:true,imports:[FormsModule,DatePipe,JsonPipe],
@@ -21,7 +22,7 @@ export class ExternalApiComponent {
   private http=inject(HttpClient);
   private settings="/api/settings/external-api";
   readonly base=location.origin+"/api/external/v1";
-  readonly tabs:View[]=["Ключи","Локальная сеть","Документация","Журнал"];
+  readonly tabs:View[]=["Ключи","Камеры","Локальная сеть","Документация","Журнал"];
   readonly data=signal<Settings|null>(null);
   readonly lan=signal<LanService[]>([]);
   serviceName="";
@@ -47,13 +48,85 @@ export class ExternalApiComponent {
   grants=new Set<string>();
   locations=new Set<string>();
   now=Date.now();
+  readonly cameras=signal<LiveCamera[]>([]);
+  readonly loadingCameras=signal(false);
+  readonly selected=signal<LiveCamera|null>(null);
+  readonly status=signal("");
+  private peer?:RTCPeerConnection;
+  private pending?:AbortController;
+  private loadId=0;
+  refreshCameras(){
+    const loadId=++this.loadId;
+    this.notice.set("");this.loadingCameras.set(true);
+    this.http.get<{items:LiveCamera[]}>(this.settings+"/camera-streams").subscribe({
+      next:data=>{if(loadId===this.loadId){this.cameras.set(data.items);this.loadingCameras.set(false);}},
+      error:()=>{if(loadId===this.loadId){this.cameras.set([]);this.loadingCameras.set(false);this.notice.set("Не удалось получить список камер Home Assistant.");}}
+    });
+  }
+  videoKey(){
+    const locationIds=this.cameras().map(c=>c.locationId);
+    this.switchTo("Создание");
+    this.name="Видеопотоки WebRTC";
+    this.grants.add("cameras:live");
+    locationIds.forEach(id=>this.locations.add(id));
+  }
+  stop(){
+    this.pending?.abort();this.pending=undefined;
+    this.peer?.close();this.peer=undefined;
+    this.selected.set(null);this.status.set("");
+  }
+  ngOnDestroy(){this.stop();}
+  async preview(camera:LiveCamera,video:HTMLVideoElement){
+    this.stop();
+    this.selected.set(camera);
+    this.status.set("Получаем видео и звук…");
+    const abort=this.pending=new AbortController();
+    try{
+      const pc=this.peer=new RTCPeerConnection();
+      const media=new MediaStream();
+      video.srcObject=media;
+      video.muted=false;
+      pc.ontrack=({track})=>{
+        if(abort.signal.aborted)return;
+        media.addTrack(track);
+        if(media.getTracks().length===2)void video.play().catch(()=>{
+          if(!abort.signal.aborted)this.status.set("Нажмите ▶ на видео для воспроизведения со звуком.");
+        });
+      };
+      pc.onconnectionstatechange=()=>{
+        if(abort.signal.aborted)return;
+        if(["failed","disconnected","closed"].includes(pc.connectionState)){
+          this.stop();this.notice.set("Связь с камерой прервана. Откройте поток повторно.");
+        }
+      };
+      for(const kind of ["video","audio"])pc.addTransceiver(kind,{direction:"recvonly"});
+      const offer=await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if(abort.signal.aborted)return;
+      const answer=await new Promise<RTCSessionDescriptionInit>((resolve,reject)=>{
+        const sub=this.http.post<RTCSessionDescriptionInit>(this.settings+"/camera-streams/"+camera.id+"/webrtc",{sdp:offer.sdp})
+          .subscribe({next:resolve,error:reject});
+        abort.signal.addEventListener("abort",()=>{sub.unsubscribe();reject();},{once:true});
+      });
+      if(abort.signal.aborted)return;
+      await pc.setRemoteDescription(answer);
+      const timer=setTimeout(()=>{
+        if(!abort.signal.aborted&&pc.connectionState!=="connected"){
+          this.stop();this.notice.set("Нет соединения WebRTC. Проверьте доступ к порту 8556 UDP или TCP.");
+        }
+      },25000);
+      abort.signal.addEventListener("abort",()=>clearTimeout(timer),{once:true});
+    }catch{
+      if(!abort.signal.aborted){this.stop();this.notice.set("Нет потока с видео и звуком. Проверьте доступность камеры в Home Assistant.");}
+    }
+  }
   constructor(){
     this.http.get<Settings>(this.settings).subscribe({
       next:data=>this.data.set(data),
       error:e=>{if(e.status!==403)this.notice.set("Не удалось загрузить настройки внешнего API.");}
     });
   }
-  onToggle(event:Event){this.now=Date.now();if(!(event.target as HTMLDetailsElement).open){this.secret.set("");this.notice.set("");}}
+  onToggle(event:Event){this.now=Date.now();if(!(event.target as HTMLDetailsElement).open){this.stop();this.secret.set("");this.notice.set("");}}
   active(key:Key){return !key.revoked_at&&(key.expires_at===null||Date.parse(key.expires_at)>this.now);}
   count(){return this.data()?.keys.filter(key=>this.active(key)).length;}
   keyName(id:string){return this.data()?.keys.find(k=>k.id===id)?.name||id;}
@@ -63,7 +136,7 @@ export class ExternalApiComponent {
   switchTo(view:View){
     if(this.busy())return;
     if(this.secret()&&!confirm("Ключ сохранён? После закрытия его нельзя показать повторно."))return;
-    this.secret.set("");this.view.set(view);this.notice.set("");this.now=Date.now();
+    this.stop();this.secret.set("");this.view.set(view);this.notice.set("");this.now=Date.now();
     if(view==="Создание"){
       this.name="";this.days=30;this.permanent=false;this.grants.clear();this.locations.clear();
     }
@@ -72,6 +145,7 @@ export class ExternalApiComponent {
         next:spec=>this.docs.set(spec),error:()=>this.notice.set("Не удалось загрузить документацию.")
       });
     }
+    if(view==="Камеры")this.refreshCameras();
     if(view==="Локальная сеть")this.http.get<LanService[]>(this.settings+"/lan").subscribe({
       next:rows=>this.lan.set(rows),error:()=>this.notice.set("Не удалось загрузить список сервисов.")
     });

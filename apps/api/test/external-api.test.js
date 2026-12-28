@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import express from "express";
 import {PGlite} from "@electric-sql/pglite";
 import {citext} from "@electric-sql/pglite/contrib/citext";
@@ -40,7 +40,19 @@ test("external API with the deployed schema and simulated hardware",async t=>{
   const redis={async lrange(){return [];},async set(k,v){if(saved.has(k))return null;saved.set(k,v);return "OK";},
     async setex(k,ttl,v){saved.set(k,v);},async getdel(k){const v=saved.get(k);saved.delete(k);return v;}};
   let stale=false;
+  await db.query("INSERT INTO app_settings(key,encrypted_value) VALUES('ha_camera_streams',$1)",[Buffer.from("fake")]);
+  const media=[];
+
   registerExternalApi({api,settings,db,redis,
+    decryptSetting:()=>({secret:"SECRET",locationId:a}),
+    async mediaRequest(url,options){
+      assert.equal(options.headers.authorization,"Bearer SECRET");
+      assert.equal(options.redirect,"error");
+      media.push(url);
+      if(url.endsWith("/cameras"))return Response.json([{id:"camera.demo",name:"Demo",available:true,private:"SECRET"}]);
+      if(JSON.parse(options.body).camera!=="camera.demo")return new Response(null,{status:404});
+      return new Response(JSON.stringify({type:"answer",sdp:"v=0",session:"SECRET"})+"\n");
+    },
     auth(req,res,next){
       if(!["OWNER","ADMIN"].includes(req.get("authorization")))return res.status(401).json({error:"UNAUTHORIZED"});
       req.user={role:req.get("authorization"),sub:owner};next();
@@ -158,6 +170,38 @@ test("external API with the deployed schema and simulated hardware",async t=>{
     await call(path,all.token,cmd,409,nonce);
     assert.equal(commands.length,count+1);
     assert.deepEqual(commands.at(-1).payload,{operation:"command",command:"ADMIN STATUS"});
+  });
+  await t.test("WebRTC requires its own live grant, a matching site and recvonly AV",async()=>{
+    // Provision a fixture directly. The issuance tests already consume the owner limit.
+    const stream={key:{id:randomUUID()},token:"qc_live_"+"L".repeat(43)};
+    await db.query("INSERT INTO external_api_keys(id,name,token_hash,scopes,location_ids,created_by) VALUES($1,'Live',$2,ARRAY['cameras:live'],$3,$4)",
+      [stream.key.id,createHash("sha256").update(stream.token).digest("hex"),[a],owner]);
+    const path="/camera-streams/camera.demo/webrtc";
+    const body={confirmed:true,sdp:"v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=recvonly\r\n"};
+    await call("@/camera-streams","ADMIN",null,403);
+    await call("/camera-streams",read.token,null,403);
+    await call("/camera-streams",stream.token+"x",null,401);
+    await call("/camera-streams?locationId="+b,stream.token,null,403);
+    assert.deepEqual((await call("/camera-streams",limited.token)).items,[]);
+    await call(path,limited.token,body,404);
+    await call(path,stream.token,{...body,confirmed:false},400);
+    await call(path,stream.token,{...body,sdp:body.sdp.replace("recvonly","sendrecv")},400);
+    await call(path,stream.token,{...body,url:"rtsp://other"},400);
+    await call("/camera-streams/light.demo/webrtc",stream.token,body,400);
+    assert.equal(media.length,0);
+    const list=await call("/camera-streams",stream.token);
+    assert.deepEqual(list.items,[{id:"camera.demo",name:"Demo",available:true,locationId:a}]);
+    assert.deepEqual(list,await call("@/camera-streams","OWNER"));
+    await call("/camera-streams/camera.other/webrtc",stream.token,body,404);
+    const once=randomUUID();
+    assert.deepEqual(await call(path,stream.token,body,200,once),{type:"answer",sdp:"v=0"});
+    await call(path,stream.token,body,409,once);
+    await call("/cameras/"+cam+"/frame",stream.token,null,403);
+    const spec=await call("/openapi.json",stream.token);
+    assert.ok(spec.paths["/camera-streams/{cameraId}/webrtc"].post);
+    assert.ok(!JSON.stringify(auditLog).includes("UDP/TLS"));
+    await call("@/"+stream.key.id,"OWNER","delete",204);
+    await call(path,stream.token,body,401);
   });
   await t.test("LAN targets are fixed by the owner and isolated by scope and location",async()=>{
     const create={name:"Panel",target:"/api/room-status"};
