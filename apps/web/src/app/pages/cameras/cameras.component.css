@@ -41,3 +41,13 @@ i { width:8px; height:8px; border-radius:100%; background:var(--qc-selected-line
   .feeds.grid,.directory { grid-template-columns:minmax(0,1fr) }
   .directory { padding:10px }
 }
+
+main.by-key:not(.checkin-page)>section { width:100%; margin:0 auto; padding:clamp(16px,3vw,40px); max-width:1600px }
+.by-key .actions { flex-wrap:wrap }
+.key-login { margin:clamp(24px,12vh,130px) auto; max-width:410px; padding:26px; display:grid; gap:18px; border:1px solid var(--qc-line); border-radius:20px; background:var(--qc-surface) }
+.key-login strong,.key-login small { color:var(--qc-muted); line-height:1.55 }
+.key-login h2,.key-login p { margin:0 }
+.key-login label { display:grid; gap:8px; min-width:0 }
+.key-login input { padding:12px; font-size:16px; width:100%; min-width:0; border-radius:9px; border:1px solid var(--qc-line); background:var(--qc-inset); color:var(--qc-ink) }
+.key-login button { background:var(--qc-ink); color:var(--qc-surface); min-height:46px }
+.key-login p { color:var(--danger) }

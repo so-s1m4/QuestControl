@@ -204,7 +204,7 @@ export class AppComponent {
 
   private managementRoute(url: string) {
     const path = url.split(/[?#]/, 1)[0];
-    return path !== "/krampus-radio" && path !== "/login" && path !== "/compliance/capture" && path !== "/inventory/phone" && path !== "/inventory/register"
+    return path !== "/camera-access" && path !== "/krampus-radio" && path !== "/login" && path !== "/compliance/capture" && path !== "/inventory/phone" && path !== "/inventory/register"
       && !path.startsWith("/reception/checkin");
   }
 

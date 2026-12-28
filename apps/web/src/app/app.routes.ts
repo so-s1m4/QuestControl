@@ -49,6 +49,7 @@ export const routes: Routes = [
   { path: "inventory/phone", loadComponent: () => import("./pages/inventory/inventory-count-phone.component").then(module => module.InventoryCountPhoneComponent) },
   { path: "inventory", component: InventoryComponent, canActivate: [authGuard] },
   { path: "telegram", component: TelegramComponent, canActivate: [authGuard] },
+  { path: "camera-access", data: { apiKeyAccess: true }, loadComponent: () => import("./pages/cameras/cameras.component").then(m => m.CamerasComponent) },
   { path: "cameras", canActivate: [authGuard], children: [
     { path: "", canActivate: [ownerGuard], loadComponent: () => import("./pages/cameras/cameras.component").then(m => m.CamerasComponent) },
   ] },

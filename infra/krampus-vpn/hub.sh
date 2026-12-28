@@ -38,8 +38,8 @@ table inet qc_vpn {
   chain forward {
     type filter hook forward priority filter; policy drop;
     ct state invalid drop
-    ip saddr { 10.214.31.3, 10.214.31.4 } ip daddr { 192.168.31.0/24, 10.214.31.2 } accept
-    ip saddr { 192.168.31.0/24, 10.214.31.2 } ip daddr { 10.214.31.3, 10.214.31.4 } ct state established,related accept
+    ip saddr { 10.214.31.3, 10.214.31.4, 10.214.31.5 } ip daddr { 192.168.31.0/24, 10.214.31.2 } accept
+    ip saddr { 192.168.31.0/24, 10.214.31.2 } ip daddr { 10.214.31.3, 10.214.31.4, 10.214.31.5 } ct state established,related accept
   }
 }
 RULES

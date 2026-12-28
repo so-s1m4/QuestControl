@@ -1,25 +1,38 @@
-<main><section>
+<main [class.by-key]="external"><section>
+  @if (!authorized()) {
+    <form class="key-login" (submit)="$event.preventDefault(); enter(secret)" autocomplete="off">
+      <strong>QuestControl</strong>
+      <h2>Камеры</h2>
+      <label>Ключ внешнего API
+        <input #secret type="password" placeholder="qc_live_…" autocomplete="off" spellcheck="false" required maxlength="100" [disabled]="loading()">
+      </label>
+      <small>Нужно право cameras:live. Ключ действует в этой вкладке до выхода или перезагрузки страницы.</small>
+      @if (problem()) { <p role="alert">{{problem()}}</p> }
+      <button [disabled]="loading()">{{loading()?'Подключение…':'Открыть камеры'}}</button>
+    </form>
+  } @else {
   <header>
     <div>
       <h2>Камеры</h2>
-      @if (scope.ready() && list().length) {
-        <p>{{site()}} · Доступно {{online().length}} из {{list().length}}</p>
+      @if (ready() && list().length) {
+        <p>@if (site()) {{{site()}} · }Доступно {{online().length}} из {{list().length}}</p>
       }
     </div>
     <div class="actions">
       <button (click)="refresh()" [disabled]="loading()" aria-label="Обновить список" title="Обновить список">
         <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>
       </button>
-      @if (online().length && scope.ready()) {
+      @if (online().length && ready()) {
         <button (click)="playing()?stop():playing.set(true)">
           <svg viewBox="0 0 24 24">@if(playing()){<rect x="5" y="5" width="14" height="14" rx="2"/>}@else{<path d="M6 4v16l13-8z"/>}</svg>
           {{playing()?'Остановить':'Смотреть'}}
         </button>
       }
+      @if (external) { <button (click)="leave()">Выйти</button> }
     </div>
   </header>
   @if (problem()) { <p class="problem" role="alert">{{problem()}}</p> }
-  @if (!scope.ready() || (loading() && !cameras().length)) {
+  @if (!ready() || (loading() && !cameras().length)) {
     <div class="empty" role="status">Загружаем камеры…</div>
   } @else if (list().length) {
     <div class="workspace">
@@ -45,7 +58,7 @@
           @if (playing()) {
             <div class="feeds" [class.grid]="grid() && visible().length>1">
               @for (c of visible(); track c.id) {
-                <app-camera-tile [camera]="c" [grid]="grid()" [audible]="sound()===c.id"
+                <app-camera-tile [camera]="c" [apiKey]="apiKey()" [grid]="grid()" [audible]="sound()===c.id"
                   (toggleSound)="sound.set(sound()===c.id?'':c.id)" (expand)="focus(c.id)"/>
               }
             </div>
@@ -72,5 +85,6 @@
     <div class="empty">В этой локации нет подключённых камер.
       @if (scope.locationId() && cameras().length) { <button (click)="scope.select('')">Все локации</button> }
     </div>
+  }
   }
 </section></main>
