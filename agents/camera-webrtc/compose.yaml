@@ -16,8 +16,8 @@ services:
     environment:
       PUBLIC_IP: ${PUBLIC_IP:?Set the public IPv4 address}
     ports:
-      - "8556:8556/udp"
-      - "8556:8556/tcp"
+      - "0.0.0.0:8556:8556/udp"
+      - "0.0.0.0:8556:8556/tcp"
     networks:
       media: {}
       quest:
@@ -30,7 +30,9 @@ services:
       driver: json-file
       options: {max-size: "5m", max-file: "2"}
 networks:
-  media: {}
+  media:
+    driver_opts:
+      com.docker.network.bridge.name: br-qc-rtc
   quest:
     external: true
     name: quest-preview_isolated
