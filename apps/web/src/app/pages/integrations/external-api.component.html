@@ -29,7 +29,7 @@
                 @if(active(key)){<button type="button" class="danger" [disabled]="busy()" (click)="revoke(key)">Отозвать</button>}
                 @else{<span class="badge">{{key.revoked_at?'Отозван':'Истёк'}}</span>}
               </div>
-              <p>{{placeNames(key)}} · до {{key.expires_at | date:'dd.MM.yyyy HH:mm'}} · {{key.last_used_at?'Последний запрос '+(key.last_used_at | date:'dd.MM.yyyy HH:mm'):'Ещё не использован'}}</p>
+              <p>{{placeNames(key)}} · {{key.expires_at===null?'Бессрочный':'до '+(key.expires_at | date:'dd.MM.yyyy HH:mm')}} · {{key.last_used_at?'Последний запрос '+(key.last_used_at | date:'dd.MM.yyyy HH:mm'):'Ещё не использован'}}</p>
               <small>{{key.scopes.join(' · ')}}</small>
               <small>ID {{key.id}}</small>
             </div>
@@ -42,7 +42,10 @@
         <form #form="ngForm" (ngSubmit)="create()">
           <div class="fields">
             <label>Название системы<input name="name" required maxlength="80" placeholder="Например, Home Assistant" [(ngModel)]="name"></label>
-            <label>Срок действия в днях<input name="days" required type="number" min="1" max="365" step="1" [(ngModel)]="days"></label>
+            <div>
+              <label>Срок действия в днях<input name="days" required type="number" min="1" max="365" step="1" [(ngModel)]="days" [disabled]="permanent"></label>
+              <label class="choice"><input name="permanent" type="checkbox" [(ngModel)]="permanent"><span>Бессрочный<small>Действует до отзыва владельцем</small></span></label>
+            </div>
           </div>
           <fieldset><legend>Локации</legend><div class="fields">
             @for(l of d.locations;track l.id){<label class="choice"><input type="checkbox" [checked]="locations.has(l.id)" (change)="toggle(locations,l.id)">{{l.name}}</label>}
@@ -58,9 +61,28 @@
             </div></fieldset>
           }
           <div class="bar"><button type="button" [disabled]="busy()" (click)="switchTo('Ключи')">Отмена</button>
-            <button type="submit" class="primary" [disabled]="busy()||!form.valid||!name.trim()||!grants.size||!locations.size||days%1!==0">Создать ключ</button>
+            <button type="submit" class="primary" [disabled]="busy()||!form.valid||!name.trim()||!grants.size||!locations.size||(!permanent&&days%1!==0)">Создать ключ</button>
           </div>
         </form>
+      }
+      @case("Локальная сеть"){
+        <b>Raspberry Pi · Санкт-Пёльтен</b>
+        <p>Ключи с правом <code>lan:read</code> этой локации получают содержимое перечисленных GET-ресурсов. Добавляйте только разрешённые для чтения страницы без паролей, ключей и личных данных.</p>
+        <p>Для панели Крампуса укажите путь от корня. Для другого устройства укажите полный адрес в сети 192.168.31.0/24 без параметров. Адрес и порт должны быть разрешены в LOCAL_ORIGINS агента. Полный доступ через WireGuard настраивается отдельно.</p>
+        <form #lanForm="ngForm" (ngSubmit)="addService()">
+          <div class="fields">
+            <label>Название<input name="serviceName" maxlength="80" required [(ngModel)]="serviceName" placeholder="Например, датчик температуры"></label>
+            <label>Адрес или путь<input name="serviceTarget" maxlength="512" required [(ngModel)]="serviceTarget" placeholder="/api/room-status"></label>
+          </div>
+          <div class="bar"><button type="submit" class="primary" [disabled]="busy()||!lanForm.valid||!serviceName.trim()||!serviceTarget.trim()">Добавить ресурс</button></div>
+        </form>
+        @for(row of lan();track row.id){
+          <div class="entry">
+            <div class="row"><b>{{row.name}}</b><button type="button" class="danger" [disabled]="busy()" (click)="removeService(row)">Удалить</button></div>
+            <p>{{row.target}}</p>
+            <code>GET {{base}}/lan/services/{{row.id}}</code>
+          </div>
+        } @empty {<p>Нет опубликованных ресурсов.</p>}
       }
       @case("Документация"){
         @if(docs();as spec){

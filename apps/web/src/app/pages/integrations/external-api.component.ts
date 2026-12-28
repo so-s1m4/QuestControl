@@ -4,13 +4,14 @@ import {HttpClient} from "@angular/common/http";
 import {FormsModule} from "@angular/forms";
 import {finalize} from "rxjs";
 
-type Key={id:string;name:string;scopes:string[];location_ids:string[];created_at:string;expires_at:string;last_used_at:string|null;revoked_at:string|null};
+type Key={id:string;name:string;scopes:string[];location_ids:string[];created_at:string;expires_at:string|null;last_used_at:string|null;revoked_at:string|null};
 type Settings={keys:Key[];locations:{id:string;name:string}[];scopes:{id:string;label:string;group:string}[]};
 type EventRow={entity_id:string;action:string;request_id:string;created_at:string;after_state?:{route?:string;status?:number;action?:string;station?:string}};
 type Operation={summary:string;description:string;"x-scope":string|null;parameters:{name:string;in:string;required:boolean;schema:{format?:string;type:string;minimum?:number;maximum?:number;default?:number}}[];
   requestBody?:{content:{"application/json":{example:object;schema:object}}};responses:Record<string,{description:string;content:{"application/json":{schema:object}}}>};
 type Spec={info:{description:string};paths:Record<string,Record<string,Operation>>};
-type View="Ключи"|"Создание"|"Документация"|"Журнал";
+type LanService={id:string;name:string;target:string};
+type View="Локальная сеть"|"Ключи"|"Создание"|"Документация"|"Журнал";
 
 @Component({
   selector:"app-external-api",standalone:true,imports:[FormsModule,DatePipe,JsonPipe],
@@ -20,8 +21,11 @@ export class ExternalApiComponent {
   private http=inject(HttpClient);
   private settings="/api/settings/external-api";
   readonly base=location.origin+"/api/external/v1";
-  readonly tabs:View[]=["Ключи","Документация","Журнал"];
+  readonly tabs:View[]=["Ключи","Локальная сеть","Документация","Журнал"];
   readonly data=signal<Settings|null>(null);
+  readonly lan=signal<LanService[]>([]);
+  serviceName="";
+  serviceTarget="";
   readonly docs=signal<Spec|null>(null);
   readonly history=signal<EventRow[]>([]);
   readonly view=signal<View>("Ключи");
@@ -39,6 +43,7 @@ export class ExternalApiComponent {
   });
   name="";
   days=30;
+  permanent=false;
   grants=new Set<string>();
   locations=new Set<string>();
   now=Date.now();
@@ -49,7 +54,7 @@ export class ExternalApiComponent {
     });
   }
   onToggle(event:Event){this.now=Date.now();if(!(event.target as HTMLDetailsElement).open){this.secret.set("");this.notice.set("");}}
-  active(key:Key){return !key.revoked_at&&Date.parse(key.expires_at)>this.now;}
+  active(key:Key){return !key.revoked_at&&(key.expires_at===null||Date.parse(key.expires_at)>this.now);}
   count(){return this.data()?.keys.filter(key=>this.active(key)).length;}
   keyName(id:string){return this.data()?.keys.find(k=>k.id===id)?.name||id;}
   placeNames(key:Key){return this.data()?.locations.filter(l=>key.location_ids.includes(l.id)).map(l=>l.name).join(", ");}
@@ -60,22 +65,42 @@ export class ExternalApiComponent {
     if(this.secret()&&!confirm("Ключ сохранён? После закрытия его нельзя показать повторно."))return;
     this.secret.set("");this.view.set(view);this.notice.set("");this.now=Date.now();
     if(view==="Создание"){
-      this.name="";this.days=30;this.grants.clear();this.locations.clear();
+      this.name="";this.days=30;this.permanent=false;this.grants.clear();this.locations.clear();
     }
     if(view==="Документация"&&!this.docs()){
       this.http.get<Spec>(this.settings+"/openapi.json").subscribe({
         next:spec=>this.docs.set(spec),error:()=>this.notice.set("Не удалось загрузить документацию.")
       });
     }
+    if(view==="Локальная сеть")this.http.get<LanService[]>(this.settings+"/lan").subscribe({
+      next:rows=>this.lan.set(rows),error:()=>this.notice.set("Не удалось загрузить список сервисов.")
+    });
     if(view==="Журнал")this.http.get<EventRow[]>(this.settings+"/activity").subscribe({
       next:events=>this.history.set(events),error:()=>this.notice.set("Не удалось загрузить журнал.")
+    });
+  }
+  addService(){
+    if(this.busy()||!confirm("Открыть этот ресурс всем ключам с правом lan:read на этой площадке?"))return;
+    this.busy.set(true);this.notice.set("");
+    this.http.post<LanService>(this.settings+"/lan",{name:this.serviceName.trim(),target:this.serviceTarget.trim()})
+      .pipe(finalize(()=>this.busy.set(false))).subscribe({
+        next:row=>{this.lan.update(rows=>[row,...rows]);this.serviceName="";this.serviceTarget="";},
+        error:e=>this.notice.set(e.status===409?"Проверьте комнату и дубликаты адреса.":"Проверьте адрес. Разрешены только пути без параметров и адреса сети Raspberry Pi.")
+      });
+  }
+  removeService(row:LanService){
+    if(this.busy()||!confirm("Закрыть доступ через API к «"+row.name+"» для всех ключей?"))return;
+    this.busy.set(true);this.notice.set("");
+    this.http.delete(this.settings+"/lan/"+row.id).pipe(finalize(()=>this.busy.set(false))).subscribe({
+      next:()=>this.lan.update(rows=>rows.filter(s=>s.id!==row.id)),
+      error:()=>this.notice.set("Не удалось удалить ресурс.")
     });
   }
   create(){
     if(this.busy()||(this.dangerous()&&!confirm("Вы выбрали чувствительные данные или управление. Выдать эти права системе «"+this.name.trim()+"»?")))return;
     this.busy.set(true);this.notice.set("");
     this.http.post<{key:Key;token:string}>(this.settings,{
-      name:this.name.trim(),days:this.days,scopes:[...this.grants],locationIds:[...this.locations]
+      name:this.name.trim(),days:this.permanent?"never":this.days,scopes:[...this.grants],locationIds:[...this.locations]
     }).pipe(finalize(()=>this.busy.set(false))).subscribe({
       next:({key,token})=>{
         this.data.update(d=>d&&({...d,keys:[key,...d.keys]}));

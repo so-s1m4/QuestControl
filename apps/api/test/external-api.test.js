@@ -48,6 +48,7 @@ test("external API with the deployed schema and simulated hardware",async t=>{
     async audit(req,...args){auditLog.push(args);},
     roomAgentRequest:async(id,event,payload)=>{
       commands.push({id,event,payload});
+      if(event==="proxy")return {success:true,status:200,body:Buffer.from('{"online":true}').toString("base64"),headers:{"content-type":"application/json","set-cookie":"SECRET"}};
       return {success:true,result:{updatedAt:new Date().toISOString(),stale,values:{game:1,table0:0,table1:1,table2:0,table3:1,table4:0},password:"SECRET"}};
     },
     krampusCommands:["STATUS","LIGHT WHITE"],vrPoeltenLocationRecord:async()=>({id:a}),
@@ -81,12 +82,27 @@ test("external API with the deployed schema and simulated hardware",async t=>{
     await call("@","ADMIN",request,403);
     await call("@/openapi.json","ADMIN",null,403);
     await call("@",read.token,null,401);
-    for(const bad of [{days:0},{scopes:["*"]},{locationIds:[]},{locationIds:[randomUUID()]}])
+    for(const bad of [{days:0},{days:null},{scopes:["*"]},{locationIds:[]},{locationIds:[randomUUID()]}])
       await call("@","OWNER",{...request,...bad},400);
     const stored=(await db.query("SELECT * FROM external_api_keys")).rows;
     assert.ok(!JSON.stringify([stored,auditLog,await call("@","OWNER")]).includes(read.token));
     assert.deepEqual((await call("/me",read.token)).scopes,request.scopes);
     await call("/me?token="+read.token,"",null,401);
+  });
+  await t.test("only explicit permanent issuance bypasses expiry, never scope or revocation",async()=>{
+    const forever=await issue({days:"never",scopes:["krampus:read","vr:desktop"]});
+    const grant={keyId:forever.key.id,locationId:a};
+    assert.equal(forever.key.expires_at,null);
+    assert.equal((await call("/me",forever.token)).expires_at,null);
+    const list=(await call("@","OWNER")).keys;
+    assert.equal(list.find(k=>k.id===forever.key.id).expires_at,null);
+    assert.ok(Date.parse(list.find(k=>k.id===read.key.id).expires_at)>Date.now());
+    await call("/vr/board",forever.token,null,403);
+    assert.equal(await desktopAllowed(db,grant),true);
+    assert.equal(await desktopAllowed(db,{...grant,locationId:b}),false);
+    await call("@/"+forever.key.id,"OWNER","delete",204);
+    assert.equal(await desktopAllowed(db,grant),false);
+    await call("/me",forever.token,null,401);
   });
   await t.test("protected OpenAPI matches the granted routes",async()=>{
     await call("/openapi.json","",null,401);
@@ -142,6 +158,28 @@ test("external API with the deployed schema and simulated hardware",async t=>{
     await call(path,all.token,cmd,409,nonce);
     assert.equal(commands.length,count+1);
     assert.deepEqual(commands.at(-1).payload,{operation:"command",command:"ADMIN STATUS"});
+  });
+  await t.test("LAN targets are fixed by the owner and isolated by scope and location",async()=>{
+    const create={name:"Panel",target:"/api/room-status"};
+    await call("@/lan","ADMIN",create,403);
+    for(const target of ["//evil.test/","https://evil.test/","http://192.168.31.256/","/a/../b","/a?token=test","/a%2fb","http://192.168.31.1@evil.test/"])
+      await call("@/lan","OWNER",{...create,target},400);
+    const panel=await call("@/lan","OWNER",create,201);
+    const sensor=await call("@/lan","OWNER",{name:"Sensor",target:"http://192.168.31.25:8080/data"},201);
+    assert.equal((await call("@/lan","OWNER")).length,2);
+    const path="/lan/services/"+panel.id;
+    const before=commands.length;
+    await call(path,read.token,null,403);
+    await call(path,limited.token,null,404);
+    await call(path+"?url=http://example.test",all.token,null,400);
+    assert.equal(commands.length,before);
+    const list=await call("/lan/services",all.token);
+    assert.ok(list.items.some(row=>row.id===sensor.id));
+    assert.ok(!JSON.stringify(list).includes("192.168"));
+    assert.deepEqual((await call(path,all.token)),{id:panel.id,contentType:"application/json",data:{online:true}});
+    assert.deepEqual(commands.at(-1),{id:krampusRoomId,event:"proxy",payload:{siteId:panel.id,path:create.target}});
+    await call("@/lan/"+panel.id,"OWNER","delete",204);
+    await call(path,all.token,null,404);
   });
   await t.test("desktop access is station-bound, single use and revocable",async()=>{
     const path="/vr/desktop",body={station:"SP06",confirmed:true};

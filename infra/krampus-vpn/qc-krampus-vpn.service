@@ -1,0 +1,13 @@
+[Unit]
+Description=QuestControl WireGuard relay for Krampus LAN
+After=network-online.target ufw.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/qc-krampus-hub up
+ExecStop=/usr/local/sbin/qc-krampus-hub down
+
+[Install]
+WantedBy=multi-user.target

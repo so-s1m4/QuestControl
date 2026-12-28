@@ -2,6 +2,7 @@ import {createHash,randomBytes,randomUUID} from "node:crypto";
 import express from "express";
 import {rateLimit} from "express-rate-limit";
 import {z} from "zod/v4";
+import {lanRoutes,lanSettings} from "./external-lan.js";
 import {collections} from "./external-resources.js";
 import {ApiError,liveRoutes} from "./external-live.js";
 
@@ -12,21 +13,21 @@ const labels={
   "sessions:read":"Сессии","bookings:read":"Брони и Time to Grow",
   "inventory:read":"Склад и электроника","compliance:read":"Документы и проверки",
   "contacts:read":"Контакты клиентов","payments:read":"Оплата броней","staff:read":"Сотрудники, смены и часы",
-  "krampus:logs":"Журнал контроллера","cameras:frames":"Кадры камер","vr:screens":"Экраны VR-станций",
+  "lan:read":"Разрешённые сервисы Raspberry Pi","krampus:logs":"Журнал контроллера","cameras:frames":"Кадры камер","vr:screens":"Экраны VR-станций",
   "cameras:control":"Позиции камер Tuya","rooms:control":"Команды комнат","krampus:control":"Механизмы и звуки Крампуса",
   "krampus:power":"Питание Крампуса","vr:control":"VR-игры, включая платный запуск","vr:desktop":"Рабочий стол с управлением"
 };
-const sensitive=new Set(["contacts:read","payments:read","staff:read","krampus:logs","cameras:frames","vr:screens"]);
+const sensitive=new Set(["lan:read","contacts:read","payments:read","staff:read","krampus:logs","cameras:frames","vr:screens"]);
 const scopes=Object.entries(labels).map(([id,label])=>({id,label,
   group:sensitive.has(id)?"Чувствительные данные":id.endsWith(":read")?"Чтение":"Управление"}));
 const uuid=z.string().uuid();
-const input=z.strictObject({name:z.string().trim().min(1).max(80),days:z.int().min(1).max(365),
+const input=z.strictObject({name:z.string().trim().min(1).max(80),days:z.union([z.int().min(1).max(365),z.literal("never")]),
   scopes:z.array(z.enum(Object.keys(labels))).min(1).max(scopes.length),
   locationIds:z.array(uuid).min(1).max(100)});
 const summary="id,name,scopes,location_ids,created_at,expires_at,last_used_at,revoked_at";
 const owner="u.is_active AND u.deleted_at IS NULL AND r.name='OWNER'";
 const active=`FROM external_api_keys k JOIN users u ON u.id=k.created_by JOIN roles r ON r.id=u.role_id
-  WHERE ${owner} AND k.revoked_at IS NULL AND k.expires_at>now()`;
+  WHERE ${owner} AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>now())`;
 const digest=token=>createHash("sha256").update(token).digest("hex");
 const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 function init(req,res,next){
@@ -61,7 +62,7 @@ const jsonSchema=schema=>{
   return definition;
 };
 const content=schema=>({"application/json":{schema}});
-const intro=`Используйте HTTPS и заголовок Authorization: Bearer <ключ>. Базовый путь /api/external/v1. GET /me возвращает права и UUID локаций. GET /openapi.json доступен с тем же ключом. Для списков используйте limit (1–200, обычно 50), затем offset равный nextOffset до null. Даты и время передавайте в ISO 8601 с часовым поясом. Фильтр locationId ограничивает выборку одной разрешённой локацией.
+const intro=`Используйте HTTPS и заголовок Authorization: Bearer <ключ>. Базовый путь /api/external/v1. GET /me возвращает права, UUID локаций и expires_at. Значение null означает бессрочный ключ. Владелец может отозвать его в любой момент. GET /openapi.json доступен с тем же ключом. Для списков используйте limit (1–200, обычно 50), затем offset равный nextOffset до null. Даты и время передавайте в ISO 8601 с часовым поясом. Фильтр locationId ограничивает выборку одной разрешённой локацией.
 Для каждого POST передайте Content-Type: application/json, новый UUID в Idempotency-Key и confirmed: true в теле. Повтор UUID в течение часа отклоняется. После тайм-аута проверьте состояние устройства до новой команды. Подтверждение приёма команды не гарантирует завершение движения механизма.
 На ключ доступно 120 запросов и до 20 команд в минуту. При 429 дождитесь Retry-After. Для получения событий бронирования и сессий владелец может настроить отдельный подписанный Webhook в «Интеграциях». Ошибки содержат error и requestId. Секрет показывается при выпуске один раз. Для замены выпустите новый ключ, переключите клиент и отзовите старый.`;
 function specification(routes,granted){
@@ -101,9 +102,9 @@ function specification(routes,granted){
 export function registerExternalApi({api,settings,auth,audit,...services}){
   const {db,redis}=services;
   const routes=[
-    {path:"/me",summary:"Мой ключ, разрешения и локации",output:z.object({id:uuid,name:z.string(),scopes:z.array(z.string()),location_ids:z.array(uuid),expires_at:z.string()}),run:({key})=>key},
+    {path:"/me",summary:"Мой ключ, разрешения и локации",output:z.object({id:uuid,name:z.string(),scopes:z.array(z.string()),location_ids:z.array(uuid),expires_at:z.iso.datetime().nullable().describe("Дата истечения или null для бессрочного ключа")}),run:({key})=>key},
     {path:"/openapi.json",summary:"Документация для этого ключа",output:z.looseObject({}),run:({key})=>specification(routes,key.scopes)},
-    ...collections(db),...liveRoutes(services)
+    ...collections(db),...liveRoutes(services),...lanRoutes(services)
   ];
   const fullSpec=specification(routes,Object.keys(labels));
   settings.use(init,auth,wrap(async(req,res,next)=>{
@@ -126,9 +127,10 @@ export function registerExternalApi({api,settings,auth,audit,...services}){
     await audit(req,"external.key.issue","external_api_key",id,null,{name:data.name,locations,grants,days:data.days});
     const {rows}=await db.query(`INSERT INTO external_api_keys(id,name,token_hash,scopes,location_ids,created_by,expires_at)
       VALUES($1,$2,$3,$4,$5,$6,now()+$7::int*interval '1 day') RETURNING ${summary}`,
-      [id,data.name,digest(token),grants,locations,req.user.sub,data.days]);
+      [id,data.name,digest(token),grants,locations,req.user.sub,data.days==="never"?null:data.days]);
     res.status(201).json({key:rows[0],token});
   }));
+  lanSettings(settings,{db,audit,wrap});
   settings.delete("/:id",wrap(async(req,res)=>{
     const id=uuid.parse(req.params.id);
     const result=await db.query("UPDATE external_api_keys SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL RETURNING id",[id]);
