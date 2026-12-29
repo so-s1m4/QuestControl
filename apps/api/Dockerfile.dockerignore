@@ -1,0 +1,13 @@
+**
+!apps/
+!apps/api/
+!apps/api/package*.json
+!apps/api/src/
+!apps/api/src/**
+!apps/api/templates/
+!apps/api/templates/**
+!agents/
+!agents/room-agent/
+!agents/room-agent/package*.json
+!agents/room-agent/src/
+!agents/room-agent/src/**

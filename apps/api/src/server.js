@@ -1,3 +1,5 @@
+import {registerBackups} from "./backup/routes.js";
+import {settingsKey as backupSettingsKey, startRestored} from "./backup/state.js";
 import {registerExternalApi,desktopAllowed} from "./external-api.js";
 import {ApiError} from "./external-live.js";
 import {registerSessionRecords,changeStock,syncSessionReport} from "./session-records.js";
@@ -62,6 +64,8 @@ import {
   readExtraGuestAuthorization,
 } from "./checkin-links.js";
 
+const restoredInstallation = process.env.QC_RESTORED === "yes";
+if (restoredInstallation) await startRestored(process.env);
 const env = z.object({
   PORT: z.coerce.number().default(3000),
   DATABASE_URL: z.string().url(),
@@ -170,7 +174,7 @@ const vrVncServer = new WebSocketServer({ noServer:true });
 const io = new Server(server, { path: "/socket.io", cors: { origin: env.CORS_ORIGIN.split(","), credentials: true }, maxHttpBufferSize: 1e6 });
 const cameraPresets = new CameraPresetController({ tuya, db });
 const key = (v) => new TextEncoder().encode(v);
-const settingsKey=crypto.createHash("sha256").update(env.JWT_ACCESS_SECRET,"utf8").digest();
+const settingsKey=backupSettingsKey(process.env);
 function encryptSetting(value){
   const iv=crypto.randomBytes(12);
   const cipher=crypto.createCipheriv("aes-256-gcm",settingsKey,iv);
@@ -219,6 +223,8 @@ async function audit(req, action, entityType, entityId, beforeState, afterState)
   const actorUserId=req.user?.role==="CAMERA_GUEST"?null:req.user?.sub||null;
   await db.query("INSERT INTO audit_logs(actor_user_id,action,entity_type,entity_id,ip,user_agent,request_id,before_state,after_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", [actorUserId, action, entityType, entityId, req.ip, req.get?.("user-agent"), req.requestId||crypto.randomUUID(), beforeState || null, afterState || null]);
 }
+
+registerBackups(app,{db,redis,auth,audit});
 
 const defaultTelegramSettings = {
   newBooking: `<b>🆕 Новая бронь</b>\n\n👤 <b>{{customerName}}</b>\n📅 {{date}} · {{time}}\n📍 {{location}} · {{room}}\n🎮 {{productName}} · {{players}} чел.\n\nПроверьте детали в QuestControl.`,
@@ -5122,6 +5128,7 @@ const complianceAudits = registerComplianceAudits(app, {
 });
 
 app.use((err, req, res, _next) => {
+  if (req.path.startsWith("/backups")) return res.status(400).json({error:"BACKUP_REQUEST_FAILED"});
   console.error(req.requestId, err);
   if (err instanceof z.ZodError) return res.status(400).json({ error:"INVALID_INPUT",details:err.flatten(),requestId:req.requestId });
   if (Number.isInteger(err?.status) && err.status >= 400 && err.status < 500) return res.status(err.status).json({ error:err.message||"REQUEST_FAILED",requestId:req.requestId });
@@ -5140,14 +5147,14 @@ await db.query("CREATE TABLE IF NOT EXISTS telegram_notification_log(user_id uui
 await db.query("ALTER TABLE locations ADD COLUMN IF NOT EXISTS external_id text");
 await db.query("CREATE UNIQUE INDEX IF NOT EXISTS locations_external_id_idx ON locations(external_id) WHERE external_id IS NOT NULL");
 await db.query("CREATE TABLE IF NOT EXISTS user_locations(user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,location_id uuid NOT NULL REFERENCES locations(id) ON DELETE CASCADE,PRIMARY KEY(user_id,location_id))");
-await db.query(`INSERT INTO roles(name,permissions) VALUES('CAMERA_VIEWER','["cameras:read","locations:read"]'::jsonb) ON CONFLICT(name) DO UPDATE SET permissions=excluded.permissions`);
+if (!restoredInstallation) await db.query(`INSERT INTO roles(name,permissions) VALUES('CAMERA_VIEWER','["cameras:read","locations:read"]'::jsonb) ON CONFLICT(name) DO UPDATE SET permissions=excluded.permissions`);
 await db.query("CREATE TABLE IF NOT EXISTS user_cameras(user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,camera_id uuid NOT NULL REFERENCES cameras(id) ON DELETE CASCADE,PRIMARY KEY(user_id,camera_id))");
 await db.query("CREATE TABLE IF NOT EXISTS camera_shares(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),token_hash text UNIQUE NOT NULL,created_by uuid REFERENCES users(id) ON DELETE CASCADE,expires_at timestamptz NOT NULL,revoked_at timestamptz,created_at timestamptz NOT NULL DEFAULT now())");
 await db.query("CREATE TABLE IF NOT EXISTS camera_share_cameras(share_id uuid NOT NULL REFERENCES camera_shares(id) ON DELETE CASCADE,camera_id uuid NOT NULL REFERENCES cameras(id) ON DELETE CASCADE,PRIMARY KEY(share_id,camera_id))");
 await db.query("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS location_id uuid REFERENCES locations(id) ON DELETE SET NULL");
 await db.query("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS plan_x numeric(6,3)");
 await db.query("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS plan_y numeric(6,3)");
-await db.query("UPDATE cameras c SET location_id=r.location_id FROM rooms r WHERE c.room_id=r.id AND c.location_id IS NULL");
+if (!restoredInstallation) await db.query("UPDATE cameras c SET location_id=r.location_id FROM rooms r WHERE c.room_id=r.id AND c.location_id IS NULL");
 await db.query("CREATE TABLE IF NOT EXISTS location_plans(location_id uuid PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,background_image text,updated_by uuid REFERENCES users(id) ON DELETE SET NULL,updated_at timestamptz NOT NULL DEFAULT now())");
 await db.query("ALTER TABLE location_plans ADD COLUMN IF NOT EXISTS background_mode text NOT NULL DEFAULT 'CONTAIN'");
 await db.query("ALTER TABLE location_plans ADD COLUMN IF NOT EXISTS background_scale numeric(6,2) NOT NULL DEFAULT 100");
@@ -5162,6 +5169,8 @@ await db.query(`CREATE TABLE IF NOT EXISTS plan_zones(
 await db.query("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS plan_zone_id uuid REFERENCES plan_zones(id) ON DELETE SET NULL");
 await db.query("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS archived_at timestamptz");
 await db.query("CREATE TABLE IF NOT EXISTS camera_presets (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), camera_id uuid NOT NULL REFERENCES cameras(id) ON DELETE CASCADE, name text NOT NULL, ptz_preset text NOT NULL, description text, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(camera_id, name))");
+// The restored roles and location assignments supersede the legacy seed data.
+if (!restoredInstallation) {
 await db.query(`UPDATE roles SET permissions='["bookings:read","rooms:read","locations:read","sessions:*","devices:read","devices:command","cameras:read","local_sites:open"]'::jsonb WHERE name='OPERATOR'`);
 await db.query(
   `INSERT INTO locations(external_id,name,timezone,address)
@@ -5207,6 +5216,7 @@ await db.query(
      AND lower(replace(name,' ','_')) LIKE '%krampus%'`,
   ["01js4ahx79xbw5gd05jy1mmsdw"]
 );
+}
 await db.query(`CREATE TABLE IF NOT EXISTS doorbell_calls(
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   room_id uuid NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
@@ -5344,7 +5354,7 @@ await db.query(`CREATE TABLE IF NOT EXISTS document_scripts(
 await db.query("ALTER TABLE document_scripts ADD COLUMN IF NOT EXISTS file_name text NOT NULL DEFAULT 'script.py'");
 await db.query("ALTER TABLE document_scripts ADD COLUMN IF NOT EXISTS input_fields jsonb NOT NULL DEFAULT '[]'::jsonb");
 const bundledTemplatePath=path.resolve("templates/Arbeitszeitaufzeichnung_Template.docx");
-if(fs.existsSync(bundledTemplatePath)){
+if(!restoredInstallation && fs.existsSync(bundledTemplatePath)){
   const bundledTemplate=fs.readFileSync(bundledTemplatePath);
   if(!(await db.query("SELECT 1 FROM document_templates WHERE name='Arbeitszeitaufzeichnung Standard' LIMIT 1")).rowCount){
     await db.query("INSERT INTO document_templates(name,file_name,template_data) VALUES($1,$2,$3)",["Arbeitszeitaufzeichnung Standard","Arbeitszeitaufzeichnung_Template.docx",bundledTemplate]);
@@ -5354,7 +5364,7 @@ if(fs.existsSync(bundledTemplatePath)){
     WHERE name='Arbeitszeitaufzeichnung Standard' AND created_by IS NULL`,[bundledTemplate]);
 }
 const bundledScriptPath=path.resolve("templates/monthly-work-time-report.py");
-if(fs.existsSync(bundledScriptPath)){
+if(!restoredInstallation && fs.existsSync(bundledScriptPath)){
   const bundledDocumentScript=fs.readFileSync(bundledScriptPath,"utf8");
   if(!(await db.query("SELECT 1 FROM document_scripts WHERE name='Monatlicher Arbeitszeitbericht Standard' LIMIT 1")).rowCount){
     await db.query("INSERT INTO document_scripts(name,file_name,source_code,input_fields) VALUES($1,$2,$3,$4)",["Monatlicher Arbeitszeitbericht Standard","monthly-work-time-report.py",bundledDocumentScript,JSON.stringify(["report_rows","locations"])]);

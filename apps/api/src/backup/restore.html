@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Восстановление · QuestControl</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4f2;color:#252523;font:16px/1.5 system-ui,sans-serif}
+main{width:min(580px,94%);margin:6vh auto;padding:clamp(20px,5vw,36px);background:white;border:1px solid #deded9;border-radius:20px}
+small,p{color:#62625d}small{font-weight:650;font-size:12px;letter-spacing:1.6px}
+h1{font-size:clamp(22px,5vw,29px);line-height:1.2;margin:.5em 0}
+fieldset{border:none;margin:0;padding:0;min-width:0}label{display:block;font-weight:600;margin-top:18px;font-size:14px}
+input:not([type=checkbox]),button{display:block;font:inherit;width:100%;margin-top:7px;border-radius:10px;padding:12px;border:1px solid #deded9}
+button{margin-top:22px;cursor:pointer;background:#252523;color:white;font-weight:600}
+:disabled{opacity:.6}#apply{background:#942c27}#info{white-space:pre-line;background:#f4f4f2;padding:16px;border-radius:12px}
+#status{overflow-wrap:anywhere;white-space:pre-line}#status:empty{display:none}.error{color:#a32222}
+</style><script defer src="/restore.js"></script></head>
+<body><main>
+<small>QUESTCONTROL / ВОССТАНОВЛЕНИЕ</small>
+<h1>Импорт резервной копии</h1>
+<p>Используйте только собственный архив из доверенного источника. Проверка файла не меняет данные на сервере.</p>
+<form id="restore">
+<fieldset id="fields">
+<label>Код из терминала<input id="code" type="password" autocomplete="off" required maxlength="48"></label>
+<label>Файл QuestControl (.qcb)<input id="file" type="file" accept=".qcb" required></label>
+<label>Пароль архива<input id="password" type="password" autocomplete="off" required maxlength="512"></label>
+<button id="preview">Проверить копию</button>
+<section hidden id="review">
+<p id="info"></p>
+<label><input id="confirm" type="checkbox"> Я проверил файл и подтверждаю замену данных на этом сервере. Игры остановлены.</label>
+<button id="apply" type="button" disabled>Восстановить данные</button>
+</section>
+</fieldset></form>
+<p id="status" role="status"></p>
+</main></body></html>

@@ -46,3 +46,8 @@ CameraBridge-Windows/repository.yaml
 CameraBridge-Windows/CHANGELOG.md
 CameraBridge-Windows/CODE_OF_CONDUCT.md
 CameraBridge-Windows/CONTRIBUTING.md
+
+*.qcb
+*.qcb.*.partial
+*.qcb.partial
+/output/migration/

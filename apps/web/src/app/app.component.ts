@@ -46,13 +46,16 @@ export class AppComponent {
   readonly teamLinks = [{ path: "/users", label: "Пользователи", icon: "team" }];
   readonly locationsLink = { path: "/locations", label: "Локации", icon: "pin" };
   readonly integrationsLink = { path: "/integrations", label: "Интеграции", icon: "link" };
+  readonly backupLink = { path: "/backups", label: "Резервные копии", icon: "backup" };
   readonly siteLinks = computed(() => [
     this.locationsLink,
     ...(this.isAdmin() ? [this.integrationsLink] : []),
+    ...(this.isOwner() ? [this.backupLink] : []),
   ]);
   readonly mobileSiteLinks = computed(() => [
     this.locationsLink,
     ...(this.isAdmin() ? [...this.teamLinks, this.integrationsLink] : []),
+    ...(this.isOwner() ? [this.backupLink] : []),
   ]);
   readonly recordsLinks = computed(() => [
     { path: "/documents", label: "Документы", icon: "file" },

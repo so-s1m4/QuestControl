@@ -53,6 +53,7 @@ export const routes: Routes = [
   { path: "cameras", canActivate: [authGuard], children: [
     { path: "", canActivate: [ownerGuard], loadComponent: () => import("./pages/cameras/cameras.component").then(m => m.CamerasComponent) },
   ] },
+  { path: "backups", canActivate: [authGuard, ownerGuard], loadComponent: () => import("./pages/backups/backups.component").then(m=>m.BackupsComponent) },
   { path: "integrations", component: IntegrationsComponent, canActivate: [authGuard, adminGuard] },
   {
     path: "vr-sankt-poelten/logs",

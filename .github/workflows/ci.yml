@@ -11,6 +11,16 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: qc-local-ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,6 +33,8 @@ jobs:
             agents/room-agent/package-lock.json
 
       - name: Test API
+        env:
+          QC_TEST_POSTGRES: postgres://postgres:qc-local-ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
         working-directory: apps/api
         run: npm ci && npm test
 

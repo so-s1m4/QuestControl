@@ -12,7 +12,13 @@ services:
     extends: {file: /data/migration/quest-site.yaml, service: api}
     image: ghcr.io/so-s1m4/quest-control-api:@REVISION@
     environment:
+      QC_BACKUP_DIR: /app/archives
+      QC_DAILY_PASSWORD: ${QC_DAILY_PASSWORD:-}
+      QC_GO2RTC_FILE: /qc-go2rtc/go2rtc.yaml
       KRAMPUS_OPENAI_API_KEY: ${KRAMPUS_OPENAI_API_KEY:-}
+    volumes:
+      - qc_archives:/app/archives
+      - /srv/ovh-stage/var/lib/docker/volumes/quest-control_go2rtc_config/_data:/qc-go2rtc:ro
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_started}
@@ -48,3 +54,6 @@ networks:
   db: {external: true, name: database-private}
   routing: {external: true, name: preview-routing}
   outbound: {}
+
+volumes:
+  qc_archives: {}

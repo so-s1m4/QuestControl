@@ -1,0 +1,151 @@
+name: quest-migration
+x-api: &api
+  image: quest-migration-api:local
+  build: {context: ../.., dockerfile: apps/api/Dockerfile}
+  env_file: [./.env.overrides]
+  environment: &env
+    DATABASE_URL: postgres://quest:${DB_PASSWORD:?}@postgres:5432/quest
+    REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+    JWT_ACCESS_SECRET: ${ACCESS_KEY:?}
+    JWT_REFRESH_SECRET: ${REFRESH_KEY:?}
+    QC_DEDICATED_REDIS: "yes"
+    QC_RESTORE_KEY: ${RESTORE_KEY:?}
+    QC_BACKUP_DIR: /app/archives
+    QC_GO2RTC_FILE: /app/cameras/go2rtc.yaml
+    GO2RTC_BASE_URL: http://go2rtc:1984
+    DOCUMENT_RUNNER_URL: http://document-runner:8080
+    CORS_ORIGIN: ${PUBLIC_URL:?}
+    PUBLIC_URL: ${PUBLIC_URL:?}
+    NODE_ENV: production
+    PORT: "3000"
+  volumes: [archives:/app/archives, cameras:/app/cameras]
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  extra_hosts: ["host.docker.internal:host-gateway"]
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${ADMIN_PASSWORD:?}
+      QC_DB_PASSWORD: ${DB_PASSWORD:?}
+    volumes:
+      - pg:/var/lib/postgresql/data
+      - ./create-db.sh:/docker-entrypoint-initdb.d/10-create-db.sh:ro
+      - ../postgres/init.sql:/qc-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U quest -d quest"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server","--appendonly","yes","--requirepass","${REDIS_PASSWORD:?}"]
+    environment: {REDISCLI_AUTH: "${REDIS_PASSWORD:?}"}
+    volumes: [redis:/data]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  migrate:
+    profiles: [tools]
+    build: ../postgres
+    environment: {PGPASSWORD: "${DB_PASSWORD:?}", POSTGRES_USER: quest, POSTGRES_DB: quest}
+    entrypoint: ["/bin/sh","/usr/local/bin/questcontrol-migrate"]
+    depends_on:
+      postgres: {condition: service_healthy}
+  restore:
+    <<: *api
+    profiles: [tools]
+    environment:
+      <<: *env
+      QC_SETUP_CODE: ${SETUP_CODE:-}
+      QC_WIZARD_BIND: 0.0.0.0
+    healthcheck: {disable: true}
+    command: ["node","src/backup/recovery.js","serve"]
+    ports: ["127.0.0.1:17890:17890"]
+  api:
+    <<: *api
+    profiles: [live]
+    restart: unless-stopped
+    environment:
+      <<: *env
+      QC_RESTORED: "yes"
+      QC_DAILY_PASSWORD: ${DAILY_PASSWORD:-}
+    networks:
+      default: {aliases: [quest-control-api]}
+      documents: {}
+      voice: {}
+  web:
+    profiles: [live]
+    build: ../../apps/web
+    restart: unless-stopped
+    networks:
+      default: {aliases: [quest-control-web]}
+  document-runner:
+    profiles: [live]
+    build: ../../apps/document-runner
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:size=64M,noexec,nosuid"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    mem_limit: 384m
+    networks: [documents]
+  go2rtc:
+    profiles: [live]
+    image: alexxit/go2rtc:1.9.9
+    command: ["go2rtc","-config","/config/go2rtc.yaml"]
+    volumes: [cameras:/config:ro]
+    restart: unless-stopped
+    networks:
+      default: {aliases: [host.docker.internal]}
+  nginx:
+    profiles: [live]
+    build: ../nginx
+    depends_on:
+      api: {condition: service_healthy}
+      web: {condition: service_started}
+      go2rtc: {condition: service_started}
+    restart: unless-stopped
+    ports: ["127.0.0.1:18080:80"]
+  https:
+    profiles: [tls]
+    image: caddy:2-alpine
+    environment: {QC_DOMAIN: "${QC_DOMAIN:-localhost}"}
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, tls:/data, caddy:/config]
+    ports: ["80:80","443:443"]
+    restart: unless-stopped
+  krampus-writer:
+    profiles: [voice]
+    build: ../../apps/krampus-writer
+    networks: [voice]
+    restart: unless-stopped
+    mem_limit: 1300m
+    cpus: 2
+    read_only: true
+    tmpfs: [/tmp]
+  krampus-speech:
+    profiles: [voice]
+    build: ../../apps/krampus-speech
+    networks: [voice]
+    restart: unless-stopped
+    mem_limit: 2800m
+    cpus: 3
+    read_only: true
+    tmpfs: [/tmp]
+networks:
+  documents: {internal: true}
+  voice: {internal: true}
+volumes:
+  pg: {}
+  redis: {}
+  archives: {}
+  cameras: {}
+  tls: {}
+  caddy: {}

@@ -1,0 +1,56 @@
+<main><section>
+  <header><div><h2>Резервные копии</h2><p>Все локации QuestControl · Только для владельца</p></div></header>
+  @if (status(); as data) {
+    <div class="grid">
+      <article>
+        <h3>{{ selected ? 'Скачать ежедневную копию' : 'Создать полную копию' }}</h3>
+        @if (selected) {
+          <p>{{ selected }} · Для восстановления нужен пароль ежедневных копий с сервера.</p>
+        } @else {
+          <p>В зашифрованный файл .qcb войдут база с вложениями, настройки интеграций и привязки комнат. {{data.go2rtc ? 'Конфигурация go2rtc включена.' : 'Файл go2rtc не подключён.'}}</p>
+        }
+        <form (ngSubmit)="download()" [attr.aria-busy]="busy()">
+          <fieldset [disabled]="busy()">
+            <label>Текущий пароль владельца
+              <input type="password" name="owner" required maxlength="512" autocomplete="current-password" [(ngModel)]="password">
+            </label>
+            @if (!selected) {
+              <label>Пароль для нового архива
+                <input type="password" name="new" required maxlength="512" autocomplete="new-password" placeholder="Минимум 16 символов" [(ngModel)]="archivePassword">
+              </label>
+              <label>Повторите пароль архива
+                <input type="password" name="repeat" required maxlength="512" autocomplete="new-password" [(ngModel)]="repeat">
+              </label>
+              <small>Без этого пароля открыть копию будет невозможно. Храните его отдельно.</small>
+            }
+            <button type="submit" class="primary">{{ busy() ? (selected ? 'Скачиваем…' : 'Создаём и проверяем…') : (selected ? 'Скачать файл' : 'Скачать полную копию') }}</button>
+            @if (selected) { <button type="button" (click)="choose('')">Вернуться к созданию копии</button> }
+          </fieldset>
+        </form>
+        <div role="status">{{message()}}</div>
+      </article>
+      <div class="right">
+        <article>
+          <h3>Восстановление на сервере</h3>
+          <ol>
+            <li>На целевом сервере запустите <code>./infra/migration/quest.sh prepare</code> из этой версии проекта.</li>
+            <li>Откройте мастер по инструкции в терминале. Загрузите файл, введите пароль и сверьте данные.</li>
+            <li>Подтвердите восстановление. Запускайте новую систему только после остановки старой.</li>
+          </ol>
+          <small>VPN, системные туннели, Home Assistant и оборудование площадок настраиваются отдельно.</small>
+        </article>
+        <article>
+          <h3>Ежедневные копии</h3>
+          @if(data.failed){<p role="alert">Последняя попытка не удалась. Проверьте хранилище.</p>}
+          <p>{{ data.scheduled ? 'С 02:00 UTC · Храним 30 последних копий на сервере.' : 'Автоматическое создание выключено. Настройка описана в docs/BACKUPS.md.' }}</p>
+          <div class="files">
+          @for(file of data.files;track file.name) {
+            <button type="button" [disabled]="busy()" (click)="choose(file.name)" [attr.aria-pressed]="file.name===selected">{{file.name.slice(6,16)}} · {{(file.size/1048576).toFixed(1)}} МБ <span>Выбрать</span></button>
+          }
+          </div>
+        </article>
+      </div>
+    </div>
+  } @else if(!error()) { <p>Получаем список копий…</p> }
+  @if(error()){<p role="alert">{{error()}}</p>}
+</section></main>
