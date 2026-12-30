@@ -20,8 +20,8 @@ type Status={enabled:boolean;problem:string|null;door:Feed;table:Feed};
         @else if(s.problem==='space'){<span>Запись остановлена · мало места</span>}
         @else if(s.problem==='recorder'){<span>Ошибка записи · переподключение</span>}
         @else{
-          <span [class.on]="s.door.online">Дверь · {{describe(s.door)}}</span>
-          <span [class.on]="s.table.online">Стол · {{describe(s.table)}}</span>
+          <span [class.on]="s.door.online">Gitter · {{describe(s.door)}}</span>
+          <span [class.on]="s.table.online">Bear · {{describe(s.table)}}</span>
         }
       }@else{<span>{{failed()?'Статус записи недоступен':'Проверяем камеры…'}}</span>}
     </div>

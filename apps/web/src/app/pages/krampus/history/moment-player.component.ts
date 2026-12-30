@@ -23,7 +23,7 @@ const offset=(value:number)=>(value<0?"−":value>0?"+":"")+clock(Math.abs(value
         <div class="angles">
           @for(view of views;track view){
             <figure>
-              <figcaption>{{view==='door'?'Дверь':'Стол'}} <small>{{summary(view)}}</small></figcaption>
+              <figcaption>{{view==='door'?'Gitter':'Bear'}} <small>{{summary(view)}}</small></figcaption>
               <div class="film">
                 <video #screen muted playsinline preload="auto" [hidden]="!active(view)?.url || active(view)?.failed"
                   (error)="mediaError(view,screen)" (loadedmetadata)="sync()" (loadeddata)="loaded(view,screen)" (canplay)="sync()"></video>

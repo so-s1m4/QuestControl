@@ -31,7 +31,7 @@ export class ClipTrimComponent implements OnInit {
   });
   time=(offset:number)=>clock(Math.max(0,this.second()-this.start()+Math.round(offset)));
   percent=(v:number)=>100*(v-this.bounds().from)/(this.bounds().to-this.bounds().from);
-  name=(view:View)=>view==="door"?"Дверь":"Стол";
+  name=(view:View)=>view==="door"?"Gitter":"Bear";
 
   ngOnInit(){
     const c=this.original();

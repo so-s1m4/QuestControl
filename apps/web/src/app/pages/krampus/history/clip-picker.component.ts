@@ -81,7 +81,7 @@ export class ClipPickerComponent {
   }
   describe(c:Clip){
     const start=this.game().videoWindow?.[0]??c.from;
-    return (c.view==="door"?"Дверь":"Стол")+" · "+clock(c.from-start)+"–"+clock(c.to-start);
+    return (c.view==="door"?"Gitter":"Bear")+" · "+clock(c.from-start)+"–"+clock(c.to-start);
   }
   remove(c:Clip){this.clips.update(list=>list.filter(item=>clipKey(item)!==clipKey(c)));}
 }

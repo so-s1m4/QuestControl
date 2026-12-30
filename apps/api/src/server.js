@@ -3807,7 +3807,7 @@ app.get("/krampus/rooms",auth,permit("rooms:read"),async(req,res)=>{
 });
 const momentRecorder=new MomentRecorder({
   db,root:process.env.QC_KRAMPUS_VIDEO_DIR||"/app/krampus-video",
-  relay:process.env.QC_KRAMPUS_RTSP_BASE||"rtsp://"+new URL(env.GO2RTC_BASE_URL).hostname+":8554",
+  decryptSetting,relay:process.env.QC_KRAMPUS_RTSP_BASE,
   enabled:process.env.QC_KRAMPUS_RECORDING==="yes"
 });
 registerKrampusHints({app,db,auth,permit,allowedRoom,recorder:momentRecorder});

@@ -12,9 +12,10 @@ export const matches=(stamp,markers)=>markers.some(at=>stamp>=at-radius && stamp
 // Fixed one-second GOPs on the server's UTC clock, including across reconnects.
 // Keep only complete segments. The first CSV entry has a synthetic start of 0.
 export function captureArgs(url,prefix="part"){
-  return ["-nostdin","-hide_banner","-loglevel","error","-rtsp_transport","tcp",
-    "-allowed_media_types","video","-timeout","6000000","-use_wallclock_as_timestamps","1",
-    "-copyts","-threads","1","-i",url,"-map","0:v:0","-an","-sn","-dn","-map_metadata","-1",
+  const input=url?["-rtsp_transport","tcp","-allowed_media_types","video","-timeout","6000000"]
+    :["-f","h264","-probesize","65536","-analyzeduration","500000"];
+  return ["-nostdin","-hide_banner","-loglevel","error",...input,"-use_wallclock_as_timestamps","1",
+    "-copyts","-threads","1","-i",url||"pipe:0","-map","0:v:0","-an","-sn","-dn","-map_metadata","-1",
     "-vf","fps=12,select='if(isnan(prev_selected_t),eq(mod(pts,12),0),1)',scale=w=min(1280\\,iw):h=-2",
     "-c:v","libx264","-preset","veryfast","-tune","zerolatency","-pix_fmt","yuv420p",
     "-crf","23","-maxrate","2M","-bufsize","3M","-g","12","-keyint_min","12",
@@ -32,7 +33,8 @@ export function relayUrl(base,key){
 }
 
 export class CameraFeed {
-  constructor(directory,url){
+  constructor(directory,url,authorize){
+    this.authorize=authorize;
     this.directory=directory;
     this.url=url;
     this.parts=new Map();
@@ -52,8 +54,21 @@ export class CameraFeed {
   async start(){
     await fs.mkdir(this.directory,{recursive:true,mode:0o700});
     const scratch=this.scratch??=await fs.mkdtemp(path.join(this.directory,"live-"));
+    const auth=this.authorize && await this.authorize();
     this.started=second();
-    const child=spawn("ffmpeg",captureArgs(this.url,"part"+(++this.attempt)+"-"),{cwd:scratch,stdio:["ignore","pipe","ignore"]});
+    const child=spawn("ffmpeg",captureArgs(auth?null:this.url,"part"+(++this.attempt)+"-"),
+      {cwd:scratch,env:{PATH:process.env.PATH},stdio:[auth?"pipe":"ignore","pipe","ignore"]});
+    if(auth){
+      // A private lease per angle. Never put the relay credential in argv or logs.
+      const source=spawn("krampus-video",[this.url],{env:{PATH:process.env.PATH},stdio:["pipe","pipe","ignore"]});
+      source.stdin.on("error",()=>{});
+      source.on("error",()=>child.kill());
+      source.on("close",()=>{if(this.child===child)this.failed=true;});
+      child.stdin.on("error",()=>source.kill());
+      child.once("close",()=>source.kill());
+      source.stdout.pipe(child.stdin);
+      source.stdin.end(auth);
+    }
     this.child=child;
     this.done=new Promise(resolve=>{
       child.on("error",()=>{this.failed=true;});
@@ -96,7 +111,8 @@ export class CameraFeed {
     this.markers=markers;
     this.tail=this.tail.then(()=>this.commit()).catch(()=>{this.failed=true;});
     await this.tail;
-    if(this.child && (this.failed || second()-Math.max(this.started,this.last)>12)){
+    const timeout=this.authorize && !this.last?50:12;
+    if(this.child && (this.failed || second()-Math.max(this.started,this.last)>timeout)){
       await this.stopInput();
       this.retry=second()+2;
     }

@@ -1,3 +1,8 @@
+FROM golang:1.27.5-alpine AS camera
+WORKDIR /build
+COPY agents/camera-webrtc/go.mod agents/camera-webrtc/go.sum ./
+COPY agents/camera-webrtc/cmd/krampus-video ./cmd/krampus-video
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /krampus-video ./cmd/krampus-video
 FROM node:22-alpine AS deps
 WORKDIR /app
 COPY apps/api/package*.json ./
@@ -5,6 +10,7 @@ RUN npm install --omit=dev
 FROM node:22-alpine
 RUN apk add --no-cache curl ffmpeg
 WORKDIR /app
+COPY --from=camera /krampus-video /usr/local/bin/krampus-video
 COPY --from=deps /app/node_modules ./node_modules
 COPY apps/api/package*.json ./
 COPY apps/api/src ./src

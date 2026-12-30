@@ -9,7 +9,7 @@ import express from "express";
 import {PGlite} from "@electric-sql/pglite";
 import {krampusRoomId} from "../src/krampus-power.js";
 import {CameraFeed,captureArgs,markTime,matches,ranges,relayUrl,spans} from "../src/krampus-video/media.js";
-import {MomentRecorder,cutoff,recentMarks,cameras} from "../src/krampus-video/recorder.js";
+import {MomentRecorder,cutoff,recentMarks,cameras,entities,cameraAuthorization} from "../src/krampus-video/recorder.js";
 import {registerMomentRoutes} from "../src/krampus-video/routes.js";
 
 async function folder(t){
@@ -45,6 +45,22 @@ test("camera input uses relay keys only and never requests or outputs sound",()=
   const args=captureArgs(base+"/door");
   assert.ok(args.includes("-an"));
   assert.equal(args[args.indexOf("-allowed_media_types")+1],"video");
+});
+
+test("Krampus uses the private Home Assistant relay for its own location only",async()=>{
+  assert.deepEqual(entities,{door:"camera.gitter",table:"camera.bear"});
+  const query=async(sql,params)=>{
+    assert.match(sql,/ha_camera_streams/);
+    assert.deepEqual(params,[krampusRoomId]);
+    return {rows:[{location_id:"site",encrypted_value:"sealed"}]};
+  };
+  const decode=token=>{assert.equal(token,"sealed");return {locationId:"site",secret:"fixture"};};
+  assert.equal(await cameraAuthorization({query},decode),"Bearer fixture");
+  await assert.rejects(cameraAuthorization({query},()=>({locationId:"elsewhere",secret:"fixture"})));
+  await assert.rejects(cameraAuthorization({query:async()=>({rows:[]})},decode));
+  const args=captureArgs(null);
+  assert.equal(args[args.indexOf("-i")+1],"pipe:0");
+  assert.ok(args.includes("-an") && args.includes("h264") && !args.includes("-rtsp_transport"));
 });
 
 test("only Krampus staff can mark the current game and read authorized, unexpired angles", async t=>{

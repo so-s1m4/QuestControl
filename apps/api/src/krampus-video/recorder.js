@@ -4,7 +4,18 @@ import {krampusRoomId} from "../krampus-power.js";
 import {CameraFeed,markTime,radius,relayUrl} from "./media.js";
 
 export const views=["door","table"];
+// Keep the existing archive and camera ACL IDs. These are not stream URLs.
 const names={door:"Krampus Door",table:"Krampus Table"};
+export const entities=Object.freeze({door:"camera.gitter",table:"camera.bear"});
+
+export async function cameraAuthorization(db,decryptSetting){
+  const {rows:[row]}=await db.query(`SELECT a.encrypted_value,r.location_id FROM app_settings a
+    JOIN rooms r ON r.id=$1 WHERE a.key='ha_camera_streams'`,[krampusRoomId]);
+  const config=row && decryptSetting(row.encrypted_value);
+  if(!config?.secret || !row.location_id || config.locationId!==row.location_id)
+    throw Error("Home Assistant is not configured for Krampus");
+  return "Bearer "+config.secret;
+}
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const now=()=>Math.floor(Date.now()/1000);
 export const retentionSeconds=7*86400;
@@ -17,7 +28,7 @@ export async function cameras(db){
   const result={};
   for(const view of views){
     const hits=rows.filter(c=>c.name===names[view]);
-    if(hits.length===1 && hits[0].stream_key)result[view]=hits[0];
+    if(hits.length===1)result[view]=hits[0];
   }
   return result;
 }
@@ -41,10 +52,11 @@ export async function recentMarks(db,game){
 }
 
 export class MomentRecorder {
-  constructor({db,root,relay,enabled}){
+  constructor({db,root,relay,enabled,decryptSetting}){
     this.db=db;
     this.root=path.resolve(root);
     this.relay=relay;
+    if(!relay)this.authorize=()=>cameraAuthorization(db,decryptSetting);
     this.enabled=enabled;
     this.feeds=new Map();
     this.nextCleanup=0;
@@ -110,7 +122,7 @@ export class MomentRecorder {
       const camera=sources[view];
       let feed=this.feeds.get(view);
       let url;
-      try{if(camera)url=relayUrl(this.relay,camera.stream_key);}catch{this.problem="source";}
+      try{if(camera)url=this.relay?relayUrl(this.relay,camera.stream_key):entities[view];}catch{this.problem="source";}
       if(feed && (!url || feed.url!==url || feed.cameraId!==camera.id)){
         await feed.close();
         this.feeds.delete(view);
@@ -118,7 +130,7 @@ export class MomentRecorder {
       }
       if(!url)continue;
       if(!feed){
-        feed=new CameraFeed(path.join(this.root,game.id,camera.id),url);
+        feed=new CameraFeed(path.join(this.root,game.id,camera.id),url,this.authorize);
         feed.cameraId=camera.id;
         this.feeds.set(view,feed);
       }
