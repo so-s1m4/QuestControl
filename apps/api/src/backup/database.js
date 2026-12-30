@@ -19,7 +19,7 @@ inventory_count_entries inventory_count_phone_links inventory_count_photos inven
 inventory_count_schedules inventory_counts inventory_items inventory_movements krampus_demo_turn
 krampus_power_settings krampus_radio_action krampus_radio_audio krampus_radio_book krampus_radio_draft
 krampus_radio_location krampus_radio_state krampus_radio_utterance krampus_sensor_event
-krampus_sensor_state local_sites location_plans locations people plan_zones roles rooms
+krampus_sensor_state krampus_souvenirs local_sites location_plans locations people plan_zones roles rooms
 session_inventory_deductions session_participants sessions telegram_connections telegram_link_codes
 telegram_notification_log user_cameras user_locations user_signatures users voice_hints
 vr_booking_launches vr_session_logs work_shifts work_time_entries
@@ -54,7 +54,7 @@ function summary(m) {
   const {users,locations,sessions,bookings,owners}=m.stats;
   check([users,locations,sessions,bookings,owners].every(n=>Number.isSafeInteger(n)&&n>=0));
   check(typeof m.created==="string" && new Date(m.created).toISOString()===m.created);
-  return {created:m.created,users,locations,sessions,bookings,owners,tables:tables.length,
+  return {created:m.created,users,locations,sessions,bookings,owners,tables:m.schema.length,
     agents:Object.keys(m.state.redis).filter(k=>k.startsWith("agent-token:")).length,
     go2rtc:m.state.go2rtc !== null};
 }
@@ -109,16 +109,20 @@ export async function exportBackup({db,redis,env=process.env},file,password) {
 }
 
 function compatible(schema,m) {
-  check(JSON.stringify(schema)===JSON.stringify(m.schema),"SCHEMA_MISMATCH");
+  // An archive from before migration 093 has exactly one fewer table.
+  // Match every column and type against the local catalog in either case.
+  const source = m.schema?.length === schema.length-1
+    ? schema.filter(row=>row.name!=="krampus_souvenirs") : schema;
+  check(JSON.stringify(source)===JSON.stringify(m.schema),"SCHEMA_MISMATCH");
   validateState(m.state);
-  return summary(m);
+  return {source,info:summary(m)};
 }
 
 export async function inspectBackup(db,file,password) {
   const schema=await catalog(db);
   return decode(file,password,async (m,it)=>{
-    const info=compatible(schema,m);
-    for (const _ of schema) {
+    const {source,info}=compatible(schema,m);
+    for (const _ of source) {
       for await (const chunk of tableBody(it)) { /* validate framing without persisting plaintext */ }
     }
     return info;
@@ -182,8 +186,8 @@ export async function restoreBackup({db,redis,env=process.env},file,password,dir
     await assertIdle(client,redis);
     const schema=await catalog(client);
     await decode(file,password,async(m,it)=>{
-      const info=compatible(schema,m);
-      await loadTables(client,schema,it);
+      const {source,info}=compatible(schema,m);
+      await loadTables(client,source,it);
       const restored=await stats(client);
       check(restored.owners>0 && Object.entries(restored).every(([k,n])=>n===info[k]),"RESTORE_COUNTS");
       await storeState(client,m.state,env);

@@ -665,3 +665,35 @@ app-krampus-radio:empty + .voice-hints {
     scroll-margin-top: 240px;
   }
 }
+.connections { flex-wrap:wrap }
+.history-link { color:var(--qc-ink); text-underline-offset:4px; font-weight:650; padding-block:5px }
+
+.hint-counter {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding:0 2px;
+}
+.hint-counter div {
+  display:grid;
+  min-width:70px;
+  text-align:center;
+}
+.hint-counter small {font-size:12px}
+.hint-counter output {font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1}
+.session-timer .hint-counter button {
+  width:42px;
+  padding:0;
+  font-size:22px;
+  touch-action:manipulation;
+}
+@media (max-width: 1330px) {
+  .session-timer:has(.hint-counter) .clock {display:grid;gap:3px}
+  .session-timer:has(.hint-counter) .room-talk {min-width:0}
+}
+@media (max-width: 650px) {
+  .session-action:has(.hint-counter) {display:grid;gap:6px}
+  .session-action:has(.hint-counter)>button {min-height:36px}
+  .hint-counter {gap:4px;padding:0}
+  .session-timer .hint-counter button {width:40px;min-height:40px}
+}

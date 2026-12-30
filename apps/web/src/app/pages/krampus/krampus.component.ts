@@ -1,7 +1,10 @@
+import { BookingPickerComponent } from "./booking-picker.component";
+import { MomentButtonComponent } from "./moment-button.component";
+import { tableLabels, mechanismLabels } from "./sensor-labels";
 import { locationLabel } from "../../core/location-label";
 import {RadioComponent} from "./radio.component";
 import { KrampusClipsComponent } from "./krampus-clips.component";
-import { Component, effect, inject, OnDestroy, signal } from "@angular/core";
+import { Component, effect, inject, OnDestroy, signal, viewChild } from "@angular/core";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
 import { RouterLink } from "@angular/router";
 import { DatePipe } from "@angular/common";
@@ -20,35 +23,24 @@ type LogLine = { at?:string; direction?:string; line?:string };
 type VoiceHint = { id:string; name:string; file_name:string; content_type:string; size_bytes:number; created_at:string };
 type DoorbellCall = { id:string; camera_id:string; camera_name:string; camera_status:string; status:"RINGING"|"ACKNOWLEDGED"|"EXPIRED"; rang_at:string; acknowledged_at:string|null };
 type Game = { id:string; name:string; room_id:string };
-type GameSession = { id:string; room_id:string; game_id:string|null; status:"RUNNING"|"PAUSED"|"FINISHED"|"CANCELLED"; started_at:string|null; ended_at:string|null; remaining_seconds:number|null };
+type GameSession = { id:string; hints?:number; booking_time?:string|null; room_id:string; game_id:string|null; status:"RUNNING"|"PAUSED"|"FINISHED"|"CANCELLED"; started_at:string|null; ended_at:string|null; remaining_seconds:number|null };
 type PollResult<T> = { ok:true; value:T } | { ok:false };
 type Pane = "controls"|"team"|"game"|"clips";
 
-const tableLabels:Record<string,string>={table0:"Кристалл",table1:"Книга Теней",table2:"Кубок",table3:"Нож Атам",table4:"Крест (анкх)"};
-const mechanismLabels:Record<string,[string,string,string]>={
-  tableTop:["Верхний концевик крышки","Свободен","Сработал"],tableBottom:["Нижний концевик крышки","Свободен","Сработал"],
-  mortar:["Ступа","Вход свободен","На датчике"],rope:["Верёвка медведя","Отпущена","Натянута"],
-  ir:["ИК-вход медведя","Свободен","Объект обнаружен"],mask:["Геркон маски","Свободен","Активен"],
-  bearItem:["Геркон у медведя","Свободен","Активен"],start:["Кнопка запуска","Отпущена","Нажата"],
-  game:["Контроллер игры","Режим сброса","Игра идёт"],spareTable:["Резервный вход стола","LOW","HIGH"]
-};
-for(const n of [1,2,3,4]){
-  mechanismLabels["plate"+n+"Home"]=["Диск "+n+" · позиция","Вне позиции","В позиции"];
-  mechanismLabels["plate"+n+"Move"]=["Диск "+n+" · контакт движения","Свободен","Активен"];
-}
 const ATMOSPHERE = ["LIGHT UV","LIGHT WHITE","LIGHT OK","LIGHT OFF","LIGHT RESET","MASK SOUND"] as const;
 const MECHANISMS = ["PUZZLE SOLVE","PUZZLE RESET","BEAR SOUND","BEAR OPEN","BEAR CLOSE","DOOR OPEN","DOOR CLOSE","TABLE OPEN","TABLE CLOSE","TABLE LEG OPEN","TABLE LEG CLOSE"] as const;
 const OVEN = ["OVEN SOLVED","OVEN RESET","OVEN UV ON","OVEN UV OFF","OVEN LIGHT ON","OVEN LIGHT OFF","OVEN MOVE ON","OVEN MOVE OFF","OVEN FOG ON","OVEN FOG OFF"] as const;
 type ToggleKey="bear"|"door"|"table"|"tableLeg"|"ovenUv"|"ovenLight"|"ovenMove"|"ovenFog";
 
 @Component({
-  selector:"app-krampus", standalone:true, imports:[RadioComponent,KrampusClipsComponent,RouterLink,DatePipe,FormsModule],
+  selector:"app-krampus", standalone:true, imports:[BookingPickerComponent,MomentButtonComponent,RadioComponent,KrampusClipsComponent,RouterLink,DatePipe,FormsModule],
   templateUrl:"./krampus.component.html",
   styleUrl:"./krampus.component.css"
 })
 export class KrampusComponent implements OnDestroy {
   private http=inject(HttpClient);
   private poll?:Subscription;
+  lastFinished=signal("");
   roomId=signal(""); roomName=signal(""); status=signal<KrampusStatus|null>(null);
   sensors=signal<Record<string,unknown>>({}); logLines=signal<LogLine[]>([]);
   error=signal(""); notice=signal(""); loading=signal(true); busy=signal(false);
@@ -156,18 +148,69 @@ export class KrampusComponent implements OnDestroy {
     });
   }
   loadRoomGame(){ this.http.get<Game[]>("/api/krampus/games").subscribe({next:games=>this.roomGameId.set(games.find(game=>game.room_id===this.roomId())?.id||null)}); }
+  hintBusy=signal(false);
+  private hintRevision=0;
+  changeHint(delta:1|-1){
+    const game=this.activeSession();
+    if(!game || game.status!=="RUNNING" || this.sessionBusy() || this.hintBusy())return;
+    const expected=game.hints??0;
+    if(expected+delta<0 || (delta===1 && expected>=999))return;
+    this.hintBusy.set(true);
+    this.notice.set("");
+    this.error.set("");
+    const finish=(hints?:number)=>{
+      this.hintBusy.set(false);
+      this.hintRevision++;
+      if(this.activeSession()?.id!==game.id)return false;
+      if(hints!==undefined)this.activeSession.update(current=>current && {...current,hints});
+      return true;
+    };
+    this.http.post<{hints:number;at:string;cameras?:number}>(
+      "/api/krampus/sessions/"+game.id+"/hints",
+      {delta,expected,requestId:crypto.randomUUID?.()},{timeout:10000}
+    ).subscribe({
+      next:r=>{
+        if(!finish(r.hints))return;
+        const time=new Date(r.at).toLocaleTimeString("ru-RU");
+        const video=r.cameras===2?"Запись с обеих камер.":r.cameras===1?"Доступна одна камера.":"Камеры не записывают.";
+        this.notice.set(delta===1?"Подсказка отмечена в "+time+". "+video:"Подсказок на одну меньше. Исправление в истории.");
+      },
+      error:({error})=>{
+        if(!finish(error?.hints))return;
+        this.error.set(error?.error==="HINT_COUNT_CHANGED"?"Счётчик уже изменился. Проверьте новое значение.":
+          error?.error==="SESSION_NOT_RUNNING"?"Игра уже завершена или на паузе.":
+          "Не удалось подтвердить отметку. Проверьте счётчик перед повтором.");
+        this.refreshSession();
+      }
+    });
+  }
+
+  bookingPicker=viewChild(BookingPickerComponent);
   startSession(){
-    if(this.sessionBusy()||this.activeSession()) return;
+    const picker=this.bookingPicker(), booking=picker?.selection();
+    if(this.sessionBusy()||this.activeSession()||picker?.loading()||!booking) return;
     const minutes=Math.max(5,Math.min(240,Math.round(this.sessionMinutes()||60)));
     this.sessionMinutes.set(minutes); this.sessionBusy.set(true); this.error.set("");
-    this.http.post<GameSession>("/api/krampus/sessions",{roomId:this.roomId(),gameId:this.roomGameId(),status:"RUNNING",startedAt:new Date().toISOString(),endedAt:null,remainingSeconds:minutes*60}).subscribe({
-      next:session=>{this.activeSession.set(session);this.sessionBusy.set(false);this.notice.set("Игровая сессия и таймер запущены на всех устройствах.");this.command("START");},
-      error:({status})=>{this.sessionBusy.set(false);if(status===409){this.notice.set("Сессия уже запущена на другом устройстве.");this.refreshSession();}else this.error.set("Не удалось запустить игровую сессию.");}
+    this.http.post<GameSession>("/api/krampus/sessions",{roomId:this.roomId(),gameId:this.roomGameId(),durationSeconds:minutes*60,...booking}).subscribe({
+      next:session=>{this.lastFinished.set("");this.activeSession.set(session);this.sessionBusy.set(false);this.notice.set("Игровая сессия и таймер запущены на всех устройствах.");this.command("START");},
+      error:({error})=>{
+        this.sessionBusy.set(false);
+        if(error?.error==="SESSION_EXISTS"){
+          this.notice.set("Сессия уже запущена на другом устройстве.");
+          this.refreshSession();
+        }else{
+          this.error.set(error?.error==="SESSION_ALREADY_RECORDED" ? "По этой брони уже есть игра." :
+            error?.error==="BOOKING_UNAVAILABLE" ? "Бронь недоступна. Проверьте список." :
+            error?.error==="BOOKINGS_UNAVAILABLE" ? "Не удалось проверить бронь в Time to Grow." :
+            "Не удалось запустить игровую сессию.");
+          picker?.reload();
+        }
+      }
     });
   }
   finishSession(){
     const session=this.activeSession();
-    if(!session || this.sessionBusy())return;
+    if(!session || this.sessionBusy() || this.hintBusy())return;
     this.sessionBusy.set(true);
     this.notice.set("");
     this.error.set("");
@@ -175,6 +218,7 @@ export class KrampusComponent implements OnDestroy {
       `/api/krampus/sessions/${session.id}`, {action:"FINISH"}
     ).subscribe({
       next:({roomReset})=>{
+        this.lastFinished.set(session.id);
         this.activeSession.set(null);
         this.sessionBusy.set(false);
         if(roomReset==="accepted"){
@@ -217,6 +261,7 @@ export class KrampusComponent implements OnDestroy {
       catchError(()=>of({ok:false} as PollResult<T>))
     );
     this.poll=interval(2000).pipe(startWith(0),switchMap(()=>forkJoin({
+      hintRevision:of(this.hintRevision),
       status:safe<KrampusStatus>(this.http.get<KrampusStatus>(`/api/rooms/${this.roomId()}/krampus/status`)),
       sensors:safe<{stale?:boolean;values?:Record<string,unknown>}>(this.http.get<{values?:Record<string,unknown>}>(`/api/rooms/${this.roomId()}/krampus/sensors`)),
       logs:safe<{lines?:LogLine[]}>(this.http.get<{lines?:LogLine[]}>(`/api/rooms/${this.roomId()}/krampus/logs`)),
@@ -237,7 +282,7 @@ export class KrampusComponent implements OnDestroy {
       }
       this.syncToggleStates();
       if(result.logs.ok) this.logLines.set((result.logs.value.lines||[]).slice(-150));
-      if(result.sessions.ok && !this.sessionBusy()) this.activeSession.set(result.sessions.value.find(session=>session.room_id===this.roomId()&&(session.status==="RUNNING"||session.status==="PAUSED"))||null);
+      if(result.sessions.ok && !this.sessionBusy() && !this.hintBusy() && result.hintRevision===this.hintRevision) this.activeSession.set(result.sessions.value.find(session=>session.room_id===this.roomId()&&(session.status==="RUNNING"||session.status==="PAUSED"))||null);
       if(result.doorbell.ok){
         this.doorbellCalls.set(result.doorbell.value);
         const active=result.doorbell.value.find(call=>call.status==="RINGING");

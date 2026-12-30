@@ -1,0 +1,86 @@
+@if(share();as s){
+  <div class="panel ready">
+    <div class="code">
+      @if(qr()){<img [src]="qr()" alt="QR-код страницы команды">}
+      <strong>{{s.result.team}}</strong>
+      <span>{{clock(s.result.duration)}} · {{s.result.players}} игр. · Подсказок {{s.result.hints}}</span>
+    </div>
+    <div>
+      <h3>Покажите QR-код команде</h3>
+      <p>Страница доступна всем, у кого есть ссылка, до {{s.expires|date:'dd.MM.yyyy, HH:mm'}}. Для входа аккаунт не нужен.</p>
+      <input aria-label="Ссылка на страницу команды" readonly [value]="url()" (click)="$any($event.target).select()">
+      <div class="actions">
+        <a [href]="url()" target="_blank" rel="noopener noreferrer">Открыть</a>
+        <button (click)="copy()">Скопировать ссылку</button>
+        @if(qr()){<a [href]="qr()" download="Krampus-QR.png">Скачать QR</a>}
+      </div>
+      @if(!editing()){
+        <button type="button" class="edit" [disabled]="busy()" (click)="edit(true)">Изменить видео · {{s.clips.length}}</button>
+      }
+      <button class="remove" [disabled]="busy()" (click)="revoke()">Отозвать ссылку и удалить страницу</button>
+    </div>
+    @if(editing()){
+      <fieldset class="editor" [disabled]="busy()">
+        @if(visible()){
+          <app-clip-picker [game]="game()" [sessionId]="sessionId()" [footage]="footage()" [videoError]="videoError()"
+            [clips]="clips()" (clipsChange)="changeClips($event)"/>
+        }
+        @if(clips().length){
+          <label class="check video-consent"><input type="checkbox" name="videoConsent" required [(ngModel)]="videoConsent">Все в кадре согласны, что любой, у кого есть ссылка, сможет посмотреть и скачать эти фрагменты.</label>
+        }
+        <div class="actions">
+          <button type="button" class="create" [disabled]="busy()||!!clips().length&&!videoConsent" (click)="saveVideos()">
+            {{clips().length?'Сохранить подборку':'Скрыть все видео'}}
+          </button>
+          <button type="button" (click)="edit(false)">Отмена</button>
+        </div>
+      </fieldset>
+    }
+  </div>
+}@else{
+  <form #form="ngForm" (ngSubmit)="form.valid && publish()">
+    <fieldset class="panel" [disabled]="busy()">
+      <div class="fields">
+        <h3>Результат · {{clock(game().duration)}}</h3>
+        <label>Название команды<input name="team" placeholder="Например, Nachtwache" required maxlength="48" [(ngModel)]="team"></label>
+        <div class="numbers">
+          <label>Игроков<input type="number" name="players" min="1" max="50" required [(ngModel)]="players"></label>
+          <label>Подсказок<input type="number" name="hints" min="0" max="999" required [(ngModel)]="hints"></label>
+        </div>
+        <small>Проверьте количество подсказок. Учтены ручные отметки, исправления и завершённые подсказки по рации без повторов.</small>
+        <label>Исход игры<select name="result" required [(ngModel)]="escaped">
+          <option [ngValue]="null" disabled>Укажите результат</option>
+          <option [ngValue]="true">Команда выбралась</option>
+          <option [ngValue]="false">Не успели выбраться</option>
+        </select></label>
+        <label class="check"><input type="checkbox" name="consent" required [(ngModel)]="consent">Команда согласна открыть результат по ссылке на 30 дней.</label>
+      </div>
+      <div class="picture">
+        <h3>Фото команды</h3>
+        <p>Можно пропустить. Игроки получат результат, достижения и хронологию без спойлеров.</p>
+        @if(photo()){
+          <img [src]="photo()" alt="Предпросмотр фотографии">
+          <button type="button" class="remove" (click)="photo.set(undefined);photoConsent=false">Убрать фото</button>
+          <label class="check"><input type="checkbox" name="photoConsent" required [(ngModel)]="photoConsent">Все на снимке согласны на размещение и скачивание фото по ссылке.</label>
+        }@else{
+          <input #camera type="file" accept="image/jpeg,image/png,image/webp" capture="environment" hidden (change)="choose(camera)">
+          <input #file type="file" accept="image/jpeg,image/png,image/webp" hidden (change)="choose(file)">
+          <div class="actions">
+            <button type="button" (click)="camera.click()">Снять фото</button>
+            <button type="button" (click)="file.click()">Выбрать файл</button>
+          </div>
+        }
+        @if(visible()){
+          <app-clip-picker [game]="game()" [sessionId]="sessionId()" [footage]="footage()" [videoError]="videoError()"
+            [clips]="clips()" (clipsChange)="changeClips($event)"/>
+        }
+        @if(clips().length){
+          <label class="check video-consent"><input type="checkbox" name="videoConsent" required [(ngModel)]="videoConsent">Все в кадре согласны, что любой, у кого есть ссылка, сможет посмотреть и скачать эти фрагменты.</label>
+        }
+      </div>
+      <button class="create submit" [disabled]="busy()||form.invalid||!team.trim()||escaped===null||!!photo()&&!photoConsent||!!clips().length&&!videoConsent">Создать QR-код</button>
+    </fieldset>
+  </form>
+}
+@if(error()){<p role="alert">{{error()}}</p>}
+@if(notice()){<p role="status">{{notice()}}</p>}

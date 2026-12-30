@@ -71,8 +71,11 @@ services:
   api:
     <<: *api
     profiles: [live]
+    volumes: [archives:/app/archives, cameras:/app/cameras, krampus_video:/app/krampus-video]
     restart: unless-stopped
     environment:
+      QC_KRAMPUS_RECORDING: ${QC_KRAMPUS_RECORDING:-no}
+      QC_KRAMPUS_RTSP_BASE: ${QC_KRAMPUS_RTSP_BASE:-}
       <<: *env
       QC_RESTORED: "yes"
       QC_DAILY_PASSWORD: ${DAILY_PASSWORD:-}
@@ -143,6 +146,7 @@ networks:
   documents: {internal: true}
   voice: {internal: true}
 volumes:
+  krampus_video: {}
   pg: {}
   redis: {}
   archives: {}

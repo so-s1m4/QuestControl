@@ -5,6 +5,11 @@
       <div class="connections" role="status">
         <span [attr.aria-label]="agentOnline() ? 'Pi на связи' : 'Pi без связи'" [class.online]="agentOnline()">Pi{{ agentOnline() ? "" : " · нет связи" }}</span>
         <span [attr.aria-label]="arduinoOnline() ? 'Arduino на связи' : 'Arduino без связи'" [class.online]="arduinoOnline()">Arduino{{ arduinoOnline() ? "" : " · нет связи" }}</span>
+        @if (roomId()) {
+          <a class="history-link" routerLink="/krampus/history" [queryParams]="lastFinished() ? {game:lastFinished(),team:1} : {}">
+            {{lastFinished() ? 'QR-код команды' : 'История игр'}}
+          </a>
+        }
       </div>
       <a routerLink="/krampus/power" class="power-link"
         ><svg
@@ -30,16 +35,31 @@
     }
     @if (roomId() && !loading()) {
       <div class="console-bar">
+        @if (!activeSession()) {
+          <app-krampus-booking-picker [busy]="sessionBusy()" />
+        }
         <div class="session-timer">
           <div class="clock">
             <strong>{{ timerText() }}</strong>
             <span [class.online]="activeSession()?.status === 'RUNNING'">{{
               activeSession()?.status === "PAUSED" ? "Пауза" : activeSession() ? "Игра идёт" : "Новая игра"
             }}</span>
+            @if (activeSession(); as game) {
+              <span>{{ game.booking_time ? "Бронь на " + game.booking_time : "Без брони" }}</span>
+            }
           </div>
           <div class="session-action">
-            @if (activeSession()) {
-              <button [disabled]="sessionBusy()" (click)="finishSession()" title="Завершить игру и сбросить комнату">
+            @if (activeSession(); as game) {
+              <div class="hint-counter" role="group" aria-label="Подсказки">
+                <button type="button" aria-label="Вычесть подсказку" title="Исправить количество на −1"
+                  [disabled]="sessionBusy() || hintBusy() || game.status!=='RUNNING' || !game.hints"
+                  (click)="changeHint(-1)">−</button>
+                <div><small>Подсказки</small><output aria-live="polite">{{game.hints ?? 0}}</output></div>
+                <button type="button" aria-label="Добавить подсказку" title="Отметить подсказку и сохранить видео за 40 с до и после"
+                  [disabled]="sessionBusy() || hintBusy() || game.status!=='RUNNING' || (game.hints ?? 0)>=999"
+                  (click)="changeHint(1)">+</button>
+              </div>
+              <button [disabled]="sessionBusy() || hintBusy()" (click)="finishSession()" title="Завершить игру и сбросить комнату">
                 {{ sessionBusy() ? "Завершаем…" : "Завершить" }}
               </button>
             } @else {
@@ -55,7 +75,7 @@
                 />
                 мин</label
               >
-              <button class="primary" [disabled]="sessionBusy()" (click)="startSession()">
+              <button class="primary" [disabled]="sessionBusy() || bookingPicker()?.loading() || !bookingPicker()?.selection()" (click)="startSession()">
                 {{ sessionBusy() ? "Запускаем…" : "Начать игру" }}
               </button>
             }
@@ -103,6 +123,9 @@
             >Аварийный стоп
           </button>
         </div>
+        @if (activeSession(); as game) {
+          @if(game.status==="RUNNING"){<app-krampus-moment-button [id]="game.id" />}
+        }
         <div role="status" class="feedback">
           @if (voiceStatus()) {
             <span>{{ voiceStatus() }}</span>

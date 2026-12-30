@@ -7,6 +7,7 @@ import os from "node:os";
 import {runMigrations} from "../src/migrator.js";
 import {exportBackup,inspectBackup,restoreBackup} from "../src/backup/database.js";
 import {loadState,settingsKey} from "../src/backup/state.js";
+import {encode,decode} from "../src/backup/archive.js";
 import {dailyBackup} from "../src/backup/routes.js";
 
 // Opt in on a local development cluster with CREATEDB. Never touches an
@@ -46,7 +47,24 @@ test("PostgreSQL 16 recovery preserves binary data and circular references, roll
   const file=dir+"/data.qcb";
   const deps={db,redis,env:target};
   await exportBackup({db,redis,env:source},file,password);
-  assert.equal((await inspectBackup(db,file,password)).tables,76);
+  assert.equal((await inspectBackup(db,file,password)).tables,77);
+  // Reproduce the previous layout without weakening checks on any other table.
+  const legacy=dir+"/legacy.qcb";
+  await decode(file,password,async (manifest,it)=>{
+    async function* before093(){
+      const skip="krampus_souvenirs";
+      yield Buffer.from(JSON.stringify({...manifest,schema:manifest.schema.filter(row=>row.name!==skip)}));
+      for(const row of manifest.schema){
+        for(;;){
+          const {value}=await it.next();
+          if(row.name!==skip)yield value;
+          if(!value.length)break;
+        }
+      }
+    }
+    await encode(legacy,password,before093());
+  });
+  assert.equal((await inspectBackup(db,legacy,password)).tables,76);
   const owner=async()=>(await sql("SELECT display_name,refresh_token_hash FROM users")).rows[0];
   await sql("UPDATE users SET display_name='Previous'");
   await sql("DELETE FROM compliance_document_versions");
@@ -72,5 +90,9 @@ test("PostgreSQL 16 recovery preserves binary data and circular references, roll
   assert.equal(names.filter(n=>n.startsWith("daily-")).length,30);
   assert.ok(!names.includes("daily-2026-01-01.qcb"));
   assert.ok(names.includes(rollback));
+  redis.get=async k=>k==="qc:restore-generation"?(await loadState(db,target)).generation:null;
+  await restoreBackup(deps,legacy,password,dir);
+  assert.equal((await owner()).display_name,"Original");
+  assert.equal((await sql("SELECT * FROM krampus_souvenirs")).rowCount,0);
   assert.equal((await inspectBackup(db,dir+"/daily-2026-02-01.qcb",password)).owners,1);
 });

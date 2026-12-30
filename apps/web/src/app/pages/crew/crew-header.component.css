@@ -1,0 +1,67 @@
+:host {display:block;width:100%}
+header,.caption,.station,header div{display:flex;align-items:center}
+header{height:82px;gap:26px}
+header img{margin-right:auto;max-width:43%;object-fit:contain}
+.station{font:var(--label);text-transform:uppercase;letter-spacing:1.6px;gap:8px;color:#d8d9d9}
+.station svg{color:var(--yellow);width:16px}
+header div{border:1px solid #494b4e;background:#17191c;padding:3px;border-radius:4px}
+header button{width:44px;height:34px;background:none;border:0;color:#b9bdc3;font:var(--label);font-size:13px;border-radius:2px;letter-spacing:1px;padding:0}
+header button:hover:not(:disabled){background:#373b3e;color:white;transform:none}
+header button[aria-pressed=true],header button[aria-pressed=true]:hover:not(:disabled){color:#111;background:var(--yellow)}
+.banner{
+  position:relative;display:flex;align-items:center;isolation:isolate;
+  height:clamp(282px,31vw,370px);padding:0 var(--pad) 14px;
+  background:#080808;clip-path:polygon(0 0,calc(100% - 24px) 0,100% 24px,100% 100%,0 100%)
+}
+.banner:before{content:"";position:absolute;inset:0;z-index:-1;
+  background:linear-gradient(90deg,#090a0d33,transparent 58%),url(/crew/orbit.webp) 50% 24%/cover no-repeat;
+  box-shadow:inset 0 0 0 1px #ffffff20}
+.banner:after{content:"";position:absolute;inset:auto 0 0;height:13px;background:var(--tape);border-block:2px solid #121315}
+.copy{animation:appear .38s ease-out}
+.caption{font:var(--label);letter-spacing:2px;text-transform:uppercase;gap:12px;color:#e3e3df}
+i{background:var(--orange);width:6px;height:14px;transform:skew(-27deg);margin:0 24px 0 4px;box-shadow:10px 0 var(--orange),20px 0 var(--orange)}
+h1{font:800 clamp(82px,8.8vw,108px)/.87 var(--display);text-transform:uppercase;color:#fff;margin:16px 0 0 -.022em;letter-spacing:-.012em}
+h1 span{display:block;color:var(--yellow)}
+.compact{height:155px}
+.compact:before{background-position:50% 30%}
+.compact h1{font-size:50px}
+.compact h1 span{display:inline}
+@keyframes appear {from{opacity:0;transform:translateX(-8px)}}
+@media(prefers-reduced-motion:reduce){.copy{animation:none}}
+@media(max-width:700px){
+  header{height:68px;gap:14px}
+  .station{letter-spacing:.5px;font-size:10px;gap:3px}
+  .station svg{width:13px}
+  header img{width:145px}
+  .banner{height:clamp(214px,51vw,275px);padding-bottom:10px}
+  .banner:before{background-position:60% 20%;background-image:linear-gradient(90deg,#08090bbb 0%,#08090b55 43%,transparent 64%),url(/crew/orbit.webp)}
+  .banner:after{height:9px}
+  .caption{font-size:10px;letter-spacing:1px;gap:8px}
+  i{width:4px;height:11px;box-shadow:7px 0 var(--orange),14px 0 var(--orange);margin-right:15px}
+  h1{font-size:clamp(42px,11.8vw,74px);margin-top:11px}
+  .compact{height:120px}
+  .compact h1{font-size:clamp(26px,7vw,42px)}
+}
+@media(max-width:540px){
+  .banner:not(.compact) .copy{display:flex;flex-direction:column;justify-content:space-between;height:100%;padding-block:26px 25px}
+  .banner:not(.compact) h1{text-shadow:0 2px 14px #000b}
+  .compact:before{background-position:45% 28%}
+}
+@media(max-width:450px){
+  header{gap:9px}
+  header img{width:clamp(116px,32vw,145px)}
+  header button{width:37px}
+  .caption{font-size:9px;letter-spacing:.7px}
+}
+@media(max-width:365px){.station svg{display:none}.station{font-size:9px}.caption{font-size:8px;letter-spacing:.4px}}
+@media print{
+  header{height:54px}
+  header img{filter:brightness(.1)}
+  header div,.banner:before,.banner:after,.caption i{display:none}
+  .station,.caption,h1,h1 span{color:black}
+  .banner{height:auto;justify-content:center;text-align:center;background:none;padding:16px 0;border-block:2px solid;clip-path:none}
+  h1{font:bold 30pt Arial;margin:0}h1 span{display:inline}
+  .caption{display:block}
+}
+header button{--qc-control:transparent;--qc-hover:#373b3e;--qc-ink:#b9bdc3}
+header button[aria-pressed=true]{--qc-selected:var(--yellow);--qc-selected-line:var(--yellow);--qc-ink:#111}

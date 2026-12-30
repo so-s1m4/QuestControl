@@ -1,0 +1,64 @@
+<div class="transport">
+  <button type="button" class="play" (click)="play.emit({from:from(),to:to()})">
+    {{playing()?'Ⅱ Пауза':'▶ Смотреть отрезок'}}
+  </button>
+  <strong>{{time(position())}}</strong>
+  <button type="button" (click)="scrub(0)" [disabled]="bounds().from>0||bounds().to<=0">К событию</button>
+  <button type="button" class="reset" aria-label="Сбросить обрезку" (click)="reset()">Сбросить</button>
+</div>
+<div class="ruler">
+  <div class="times"><span>{{time(bounds().from)}}</span><span>{{time(bounds().to)}}</span></div>
+  <div class="timeline">
+    @for(view of views;track view){
+      <div class="strip">
+        @for(part of pieces()[view];track part.from){
+          <i [class.failed]="part.failed" [style.left.%]="percent(part.from)" [style.width.%]="percent(part.to)-percent(part.from)"></i>
+        }
+      </div>
+    }
+    <div class="selection" [style.left.%]="percent(from())" [style.right.%]="100-percent(to())"></div>
+    @if(bounds().from<=0 && bounds().to>=0){<i class="marker" [style.left.%]="percent(0)"></i>}
+    <i class="cursor" [style.left.%]="percent(position())"></i>
+    <input type="range" class="scrub" [min]="bounds().from" [max]="bounds().to" step="0.1"
+      aria-label="Перемотка обеих камер" [attr.aria-valuetext]="time(position())" [value]="position()"
+      (input)="scrub(+$any($event.target).value)">
+    <input type="range" class="edge left" [min]="bounds().from" [max]="bounds().to" step="1"
+      aria-label="Начало фрагмента" [attr.aria-valuetext]="time(from())" [value]="from()"
+      (input)="$any($event.target).value=setEdge('from',+$any($event.target).value)">
+    <input type="range" class="edge right" [min]="bounds().from" [max]="bounds().to" step="1"
+      aria-label="Конец фрагмента" [attr.aria-valuetext]="time(to())" [value]="to()"
+      (input)="$any($event.target).value=setEdge('to',+$any($event.target).value)">
+  </div>
+</div>
+<div class="controls">
+  <div class="stepper">
+    <button type="button" aria-label="Начало на секунду раньше" [disabled]="from()===bounds().from" (click)="setEdge('from',from()-1)">−</button>
+    <button type="button" class="stamp" aria-label="Перейти к началу" (click)="move.emit(from())"><small>Начало</small>{{time(from())}}</button>
+    <button type="button" aria-label="Начало на секунду позже" [disabled]="from()+1>=to()" (click)="setEdge('from',from()+1)">+</button>
+  </div>
+  <strong>{{to()-from()}} с</strong>
+  <div class="stepper">
+    <button type="button" aria-label="Конец на секунду раньше" [disabled]="to()-1<=from()" (click)="setEdge('to',to()-1)">−</button>
+    <button type="button" class="stamp" aria-label="Перейти к концу" (click)="move.emit(to()-.09)"><small>Конец</small>{{time(to())}}</button>
+    <button type="button" aria-label="Конец на секунду позже" [disabled]="to()===bounds().to" (click)="setEdge('to',to()+1)">+</button>
+  </div>
+</div>
+<p>Перетащите жёлтые края или уточните время кнопками − и +. Обрезка общая для обеих камер.</p>
+@if(original();as c){
+  <button type="button" class="primary update" [disabled]="!canPick(c.view)" (click)="pick([c.view])">
+    {{status(c.view)||'Заменить фрагмент · '+name(c.view)}}
+  </button>
+}@else if(clips().length>=12){
+  <p role="status">В подборке уже 12 фрагментов. Уберите один, чтобы добавить новый.</p>
+}@else{
+  <div class="actions">
+    @for(view of views;track view){
+      <button type="button" [disabled]="!canPick(view)" (click)="pick([view])">
+        {{status(view)?name(view)+' · '+status(view):'＋ Добавить «'+name(view)+'»'}}
+      </button>
+    }
+    <button type="button" class="primary" [disabled]="clips().length>10||!canPick('door')||!canPick('table')" (click)="pick(views)">
+      Добавить оба ракурса
+    </button>
+  </div>
+}

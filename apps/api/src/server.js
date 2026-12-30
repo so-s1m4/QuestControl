@@ -15,6 +15,11 @@ import { profiles, parseCommand, planCommand, dispatch as dispatchVr } from "./v
 import {rememberLaunch,rememberAdjustment} from "./vr-timers.js";
 import { activeSessions, cacheVrGames } from "./active-sessions.js";
 import { createBoard,normalizeBoard } from "./vr-board.js";
+import { MomentRecorder } from "./krampus-video/recorder.js";
+import { registerMomentRoutes } from "./krampus-video/routes.js";
+import { hintTotal, registerKrampusHints } from "./krampus-hints.js";
+import { registerKrampusReplay } from "./krampus-replay.js";
+import { registerKrampusBookings } from "./krampus-bookings.js";
 import { krampusRoomId, registerKrampusPower } from "./krampus-power.js";
 import { krampusClips, readKrampusClip } from "./krampus-clips.js";
 import { finishKrampusSession } from "./krampus-finish.js";
@@ -2396,8 +2401,15 @@ app.get("/sessions", auth, permit("sessions:read"), async (req, res) => {
   res.json(rows);
 });
 
-app.post(["/sessions","/krampus/sessions"], auth, permit("sessions:create"), async (req, res) => {
-  if(req.path.startsWith("/krampus/")&&(req.body?.roomId!==krampusRoomId||Object.hasOwn(req.body,"bookingId")))return res.sendStatus(400);
+registerKrampusBookings({
+  app,db,auth,permit,allowedRoom,fetchBookings:fetchTimeToGrowBookings,importBooking:importTimeToGrowBooking,
+  async onStarted(req,session) {
+    await audit(req,"session.start","session",session.id,null,session);
+    void sendTelegramImportantLog("sessionStarted", "Сессия начата", [["Сессия",session.id]]);
+  }
+});
+
+app.post("/sessions", auth, permit("sessions:create"), async (req, res) => {
   if (!Object.hasOwn(req.body || {},"bookingId")) {
     if (!["OWNER","ADMIN","OPERATOR"].includes(req.user?.role)) return res.status(403).json({ error:"SESSION_CREATE_FORBIDDEN" });
     const input=z.object({
@@ -2453,6 +2465,15 @@ app.post(["/sessions","/krampus/sessions"], auth, permit("sessions:create"), asy
   const client = await db.connect();
   try {
     await client.query("BEGIN");
+    if (booking.room_id === krampusRoomId) {
+      await client.query("SELECT id FROM rooms WHERE id=$1 FOR UPDATE",[krampusRoomId]);
+      if ((await client.query(`SELECT 1 FROM sessions WHERE
+        (room_id=$1 AND status NOT IN ('FINISHED','CANCELLED')) OR (booking_id=$2 AND status<>'CANCELLED') LIMIT 1`,
+        [krampusRoomId,booking.id])).rowCount) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({error:"SESSION_EXISTS"});
+      }
+    }
     const { rows } = await client.query(
       "INSERT INTO sessions(booking_id,room_id,game_id,status,started_at,remaining_seconds) VALUES($1,$2,$3,'RUNNING',now(),$4) RETURNING *",
       [booking.id,booking.room_id,gameId,input.durationSeconds]
@@ -3784,9 +3805,23 @@ app.get("/krampus/rooms",auth,permit("rooms:read"),async(req,res)=>{
   if(!await allowedRoom(req,krampusRoomId))return res.json([]);
   res.json((await db.query("SELECT r.id,r.name,l.name location_name FROM rooms r JOIN locations l ON l.id=r.location_id WHERE r.id=$1",[krampusRoomId])).rows);
 });
+const momentRecorder=new MomentRecorder({
+  db,root:process.env.QC_KRAMPUS_VIDEO_DIR||"/app/krampus-video",
+  relay:process.env.QC_KRAMPUS_RTSP_BASE||"rtsp://"+new URL(env.GO2RTC_BASE_URL).hostname+":8554",
+  enabled:process.env.QC_KRAMPUS_RECORDING==="yes"
+});
+registerKrampusHints({app,db,auth,permit,allowedRoom,recorder:momentRecorder});
+registerMomentRoutes({app,db,auth,permit,allowedRoom,cameraAllowed,audit,recorder:momentRecorder});
+registerKrampusReplay({app,db,auth,permit,allowedRoom,audit,encryptSetting,decryptSetting,cameraAllowed,recorder:momentRecorder});
+
 app.get("/krampus/sessions",auth,permit("sessions:read"),async(req,res)=>{
   if(!["OWNER","ADMIN","OPERATOR"].includes(req.user?.role)||!await allowedRoom(req,krampusRoomId))return res.sendStatus(403);
-  res.json((await db.query("SELECT id,room_id,status,started_at,remaining_seconds FROM sessions WHERE room_id=$1 AND status IN ('RUNNING','PAUSED') ORDER BY started_at DESC LIMIT 1",[krampusRoomId])).rows);
+  res.json((await db.query(`SELECT s.id,s.room_id,s.status,s.started_at,s.remaining_seconds,s.booking_id,
+    ${hintTotal} AS hints,
+    to_char(b.starts_at AT TIME ZONE coalesce(l.timezone,'Europe/Vienna'),'HH24:MI') booking_time
+    FROM sessions s JOIN rooms r ON r.id=s.room_id JOIN locations l ON l.id=r.location_id
+    LEFT JOIN bookings b ON b.id=s.booking_id AND b.room_id=s.room_id
+    WHERE s.room_id=$1 AND s.status IN ('RUNNING','PAUSED') ORDER BY s.started_at DESC LIMIT 1`,[krampusRoomId])).rows);
 });
 
 app.get("/rooms", auth, permit("rooms:read"), async (req,res) => {
@@ -5129,6 +5164,11 @@ const complianceAudits = registerComplianceAudits(app, {
 
 app.use((err, req, res, _next) => {
   if (req.path.startsWith("/backups")) return res.status(400).json({error:"BACKUP_REQUEST_FAILED"});
+  if(req.path.startsWith("/guest/krampus") || /^\/krampus\/sessions\/[^/]+\/(souvenir|replay)(\/|$)/.test(req.path)) {
+    // JSON parser failures can include the full request body, including a private photo or token.
+    console.error(req.requestId,"Krampus history request failed",err.code||err.name);
+    return res.status(err.status===400?400:err.status===413?413:500).json({error:"KRAMPUS_HISTORY_FAILED"});
+  }
   console.error(req.requestId, err);
   if (err instanceof z.ZodError) return res.status(400).json({ error:"INVALID_INPUT",details:err.flatten(),requestId:req.requestId });
   if (Number.isInteger(err?.status) && err.status >= 400 && err.status < 500) return res.status(err.status).json({ error:err.message||"REQUEST_FAILED",requestId:req.requestId });
@@ -5421,6 +5461,7 @@ async function runTelegramNotifications() {
   finally { telegramNotificationsBusy=false; }
 }
 server.listen(env.PORT, "0.0.0.0", () => {
+  momentRecorder.start();
   startKrampusObserver(db,roomAgentRequest);
   // The writer can finish loading after the API starts accepting room commands.
   const warmRadio = attempts => prepareRadioTopics(db).catch(error => {

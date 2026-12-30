@@ -1,0 +1,110 @@
+<div class="terminal" [attr.lang]="de()?'de':'en'">
+  <app-crew-header [report]="true" [de]="de()" (german)="de.set($event)"/>
+  @if(data();as game){
+    <article class="plate">
+      <div class="identity">
+        <div>
+          <div class="outcome tag" [class.escaped]="game.escaped">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 2 21 6v6q0 6-9 10-9-4-9-10V6Z"/>
+              @if(game.escaped){<path d="m8 12 3 3 5-6"/>}@else{<path d="M8 12h8"/>}
+            </svg>
+            {{game.escaped?(de()?'Ihr seid entkommen!':'You escaped!'):(de()?'Ihr habt euch Krampus gestellt':'You faced Krampus')}}
+          </div>
+          <h2>{{game.team}}</h2>
+        </div>
+        <time class="tag">{{game.day | date:'dd.MM.yyyy'}}</time>
+      </div>
+      <div class="result" [class.with-photo]="game.photo">
+        @if(game.photo){
+          <figure><img [src]="game.photo" [alt]="game.team"></figure>
+        }
+        <div>
+          <div class="score">
+            <div>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M16 5a3.5 3.5 0 0 1 0 7m2 2c3 1 4 3 4 6"/></svg>
+              <strong>{{game.players}}</strong><span class="tag">{{de()?'Spieler':'Players'}}</span>
+            </div>
+            <div>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="14" r="8"/><path d="M9 2h6m-3 0v4m0 8 3-4m3-2 2-2"/></svg>
+              <strong>{{clock(game.duration)}}</strong><span class="tag">{{de()?'Spielzeit':'Time'}}</span>
+            </div>
+            <div>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9ZM9 20h6m-5 3h4"/></svg>
+              <strong>{{game.hints}}</strong><span class="tag">{{de()?'Hinweise':'Hints'}}</span>
+            </div>
+          </div>
+          @if(game.limit && game.escaped && game.limit>=game.duration){
+            <div class="time-line">
+              <div><i [style.width.%]="100*game.duration/game.limit"></i></div>
+              <span>{{clock(game.limit-game.duration)}} {{de()?'übrig':'to spare'}}</span>
+            </div>
+          }
+          @if(game.comparison;as c){
+            <p class="comparison">{{de()?'Schneller als':'Faster than'}} <b>{{c.percent}} %</b> {{de()?'der anderen Siegerteams mit demselben Zeitlimit':'of other winning teams with the same time limit'}} · {{c.total}} {{de()?'geteilte Ergebnisse':'shared results'}}</p>
+          }
+        </div>
+      </div>
+      <div class="awards">
+        @for(key of game.badges;track key){
+          <div>
+            <svg viewBox="0 0 48 52" aria-hidden="true">
+              <path d="M24 2 45 14v24L24 50 3 38V14Z"/>
+              <path d="m10 15 14-8 14 8M10 37l14 8 14-8" opacity=".5"/>
+              @switch(key){
+                @case('fast'){<path d="m28 13-13 15h8l-3 11 14-16h-9Z"/>}
+                @case('independent'){<circle cx="24" cy="26" r="10"/><path d="m29 20-3 8-7 4 3-8Z"/>}
+                @case('brave'){<path d="M24 37Q8 23 16 18q4-3 8 2 4-5 8-2 8 5-8 19Z"/>}
+                @default{<path d="m24 14 4 8 9 1-7 6 2 9-8-5-8 5 2-9-7-6 9-1Z"/>}
+              }
+            </svg>
+            <strong>{{badges[key][de()?0:1]}}</strong><small>{{badges[key][de()?2:3]}}</small>
+          </div>
+        }
+      </div>
+      <div class="sharing">
+        <button class="action" (click)="save(true)" [disabled]="preparing()">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M5 11H3v10h18V11h-2"/></svg>
+          {{de()?'Ergebnis teilen':'Share result'}}
+        </button>
+        <button (click)="save(false)" [disabled]="preparing()">{{de()?'Story speichern':'Save story'}}</button>
+        @if(game.photo){<a [href]="game.photo" download="Krampus-Team.jpg">{{de()?'Teamfoto speichern':'Save team photo'}}</a>}
+        <button (click)="print()">{{de()?'Urkunde drucken / PDF':'Print certificate / PDF'}}</button>
+      </div>
+      @if(message()){<p role="status">{{message()}}</p>}
+    </article>
+    @if(game.videos?.length){
+      <app-guest-videos [videos]="game.videos!" [token]="token()" [de]="de()"/>
+    }
+    <div class="journey plate">
+      <h3>{{de()?'Euer Abenteuer':'Your adventure'}}</h3>
+      <ol>
+        <li><time>00:00</time>{{de()?'Die Tür fällt ins Schloss':'The door falls shut'}}</li>
+        @for(at of game.milestones;track $index){
+          <li>
+            <details>
+              <summary><time>{{clock(at)}}</time>{{de()?'Meilenstein':'Milestone'}} {{ $index+1 }}
+                <small>+{{clock(at-(game.milestones[$index-1]||0))}}</small>
+              </summary>
+              <progress [value]="at" [max]="game.duration || 1" [attr.aria-label]="de()?'Spielzeit':'Elapsed time'"></progress>
+              <div>{{clock(game.duration-at)}} {{de()?'bis zum Ende eures Spiels':'until the end of your game'}}</div>
+            </details>
+          </li>
+        }
+        <li><time>{{clock(game.duration)}}</time>{{game.escaped?(de()?'In Freiheit':'Back to freedom'):(de()?'Ende des Spiels':'End of the game')}}</li>
+      </ol>
+    </div>
+    <footer>
+      <a href="https://escapers.at/" target="_blank" rel="noopener noreferrer">{{de()?'Nächstes Abenteuer buchen':'Book your next adventure'}} ↗</a>
+      <a href="https://maps.app.goo.gl/Gqcuqw4Q8FJN1vSW6" target="_blank" rel="noopener noreferrer">{{de()?'Auf Google bewerten':'Review on Google Maps'}} ↗</a>
+      <p>{{de()?'Dieser Link ist gültig bis':'This link expires on'}} {{game.expires | date:'dd.MM.yyyy · HH:mm'}}.</p>
+    </footer>
+  }@else{
+    <div class="empty plate">
+
+      @if(loading()){<p role="status">{{de()?'Euer Spiel wird geladen…':'Loading your game…'}}</p>}
+      @else if(unavailable()){<p>{{de()?'Bitte versucht es später erneut.':'Please try again later.'}}</p>}
+      @else{<p>{{de()?'Dieser Link ist ungültig oder abgelaufen.':'This link is invalid or has expired.'}}</p>}
+    </div>
+  }
+</div>

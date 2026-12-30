@@ -48,6 +48,8 @@ services:
       - path: ${QUESTCONTROL_AI_ROUTER_ENV_FILE:-/data/questcontrol-inference/questcontrol.env}
         required: false
     environment:
+      QC_KRAMPUS_RECORDING: ${QC_KRAMPUS_RECORDING:-no}
+      QC_KRAMPUS_RTSP_BASE: ${QC_KRAMPUS_RTSP_BASE:-}
       NODE_ENV: production
       PORT: "3000"
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
@@ -86,6 +88,7 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
       DOCUMENT_RUNNER_URL: http://document-runner:8080
+    volumes: [krampus_video:/app/krampus-video]
     extra_hosts:
       - host.docker.internal:host-gateway
     depends_on:
@@ -154,6 +157,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  krampus_video: {}
   postgres_data:
   redis_data:
   certbot_data:

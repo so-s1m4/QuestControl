@@ -3,7 +3,7 @@ WORKDIR /app
 COPY apps/api/package*.json ./
 RUN npm install --omit=dev
 FROM node:22-alpine
-RUN apk add --no-cache curl
+RUN apk add --no-cache curl ffmpeg
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY apps/api/package*.json ./
@@ -13,7 +13,7 @@ COPY agents/room-agent/package.json agents/room-agent/package-lock.json /tmp/roo
 COPY agents/room-agent/src /tmp/room-agent-release/src
 RUN cd /tmp/room-agent-release && npm ci --omit=dev --ignore-scripts && mkdir -p /app/releases && tar -czf /app/releases/room-agent.tar.gz -C /tmp/room-agent-release . && rm -rf /tmp/room-agent-release
 COPY agents/room-agent/package.json /app/releases/room-agent-package.json
-RUN mkdir -p /app/archives /app/cameras && chown node:node /app/archives /app/cameras
+RUN mkdir -p /app/archives /app/cameras /app/krampus-video && chown node:node /app/archives /app/cameras /app/krampus-video
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s CMD curl -f http://127.0.0.1:3000/health/live || exit 1

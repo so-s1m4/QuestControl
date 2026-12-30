@@ -21,9 +21,12 @@ services:
       dockerfile: apps/api/Dockerfile
     env_file: .env
     environment:
+      QC_KRAMPUS_RECORDING: ${QC_KRAMPUS_RECORDING:-no}
+      QC_KRAMPUS_RTSP_BASE: ${QC_KRAMPUS_RTSP_BASE:-}
       DOCUMENT_RUNNER_URL: http://document-runner:8080
       GO2RTC_BASE_URL: http://host.docker.internal:1984
     volumes:
+      - krampus_video:/app/krampus-video
       - ./infra/postgres/migrations:/app/migrations:ro
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on:
@@ -74,7 +77,7 @@ services:
     depends_on: [api, web]
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
-volumes: { postgres_data: {}, redis_data: {} }
+volumes: { krampus_video: {}, postgres_data: {}, redis_data: {} }
 networks:
   document-sandbox:
     internal: true

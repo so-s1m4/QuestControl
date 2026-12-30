@@ -1,7 +1,8 @@
 import { Component, OnInit, computed, inject, signal } from "@angular/core";
 import { HttpClient } from "@angular/common/http";
-import { FormsModule } from "@angular/forms";
+import { FormsModule, NgForm } from "@angular/forms";
 import { ActivatedRoute } from "@angular/router";
+import { CrewHeaderComponent } from "../crew/crew-header.component";
 import QRCode from "qrcode";
 
 type Language="de"|"en";
@@ -20,9 +21,9 @@ const copy={
 @Component({
   selector:"app-reception-checkin",
   standalone:true,
-  imports:[FormsModule],
+  imports:[FormsModule, CrewHeaderComponent],
   templateUrl:"./reception-checkin.component.html",
-  styleUrl:"./reception-checkin.component.css",
+  styleUrls:["./reception-checkin.component.css","../crew/terminal.css","./crew-checkin.css"],
 })
 export class ReceptionCheckinComponent implements OnInit{
   private http=inject(HttpClient);
@@ -40,6 +41,8 @@ export class ReceptionCheckinComponent implements OnInit{
   loading=signal(true);
   loadError=signal(false);
   selected=signal<Reservation|null>(null);
+  isKrampus=computed(()=>/krampus/i.test(this.selected()?.room ?? ""));
+  german=computed(()=>this.language()==="de");
   guestCount=signal(1);
   participants=signal<Participant[]>([]);
   participantIndex=signal(0);
@@ -80,9 +83,9 @@ export class ReceptionCheckinComponent implements OnInit{
   }
   startDetails(){this.participants.set(Array.from({length:this.guestCount()},emptyParticipant));this.participantIndex.set(0);this.draft.set(emptyParticipant());this.submitError.set(false);this.hasQueuedParticipants.set(false);this.step.set("details");void this.refreshQr()}
   updateDraft(patch:Partial<Participant>){this.draft.update(value=>({...value,...patch}));this.submitError.set(false);if("birthDate" in patch)this.birthDateError.set(false)}
-  async submitParticipant(){
+  submitParticipant(form:NgForm,firstName:HTMLInputElement){
     const reservation=this.selected();const draft=this.draft();
-    if(!reservation||this.submitting()||draft.submitted)return;
+    if(!reservation||this.submitting()||draft.submitted||(this.isKrampus() && form.invalid))return;
     if(!draft.birthDate||draft.birthDate>this.maxBirthDate){this.birthDateError.set(true);return}
     this.submitting.set(true);this.submitError.set(false);
     this.http.post<{synced:boolean}>(`/api/reception/checkin/${encodeURIComponent(this.checkinToken)}/participants`,{firstName:draft.firstName,lastName:draft.lastName,email:draft.email,phone:draft.phone,birthday:draft.birthDate,gender:draft.gender,allowMarketingMaterials:draft.allowMarketingMaterials,acceptWaiver:draft.waiver,acceptPrivacyPolicy:draft.privacy,participantNumber:this.participantIndex()+1,totalGuests:Math.max(reservation.guests,this.guestCount()),extraAuthorization:this.extraAuthorization()}).subscribe({
@@ -90,7 +93,19 @@ export class ReceptionCheckinComponent implements OnInit{
         if(payload.synced===false)this.hasQueuedParticipants.set(true);
         const updated=[...this.participants()];updated[this.participantIndex()]={...draft,submitted:true};this.participants.set(updated);
         const next=updated.findIndex((participant,index)=>index>this.participantIndex()&&!participant.submitted);
-        if(next===-1){this.step.set("done");this.qrDataUrl.set("")}else{this.participantIndex.set(next);this.draft.set(updated[next]);void this.refreshQr()}
+        if(next===-1){
+          this.step.set("done");
+          this.qrDataUrl.set("");
+        }else{
+          this.participantIndex.set(next);
+          this.draft.set(updated[next]);
+          if(this.isKrampus()){
+            // A new participant must make their own choices on a shared device.
+            form.resetForm({...updated[next],marketing:false});
+            firstName.focus();
+          }
+          void this.refreshQr();
+        }
         this.submitting.set(false);
       },
       error:()=>{this.submitting.set(false);this.submitError.set(true)},

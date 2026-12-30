@@ -1,0 +1,85 @@
+<main><section>
+  <div class="workspace">
+    <a class="back" routerLink="/krampus">← Krampus House</a>
+    <div class="heading">
+      <h2>История игр</h2>
+      @if (games().length) {
+        <select aria-label="Последние 50 игр" [ngModel]="id()" (ngModelChange)="select($event)">
+          @if(!known()){<option [value]="id()">Игра из архива</option>}
+          @for(g of games();track g.id){
+            <option [value]="g.id">{{ g.started_at | date:'dd.MM.yyyy · HH:mm' }}{{g.booking_time ? ' · бронь на '+g.booking_time : ''}}</option>
+          }
+        </select>
+      }
+    </div>
+    @if (loading()){<p role="status">Загружаем историю…</p>}
+    @else if (error()){<p role="alert">{{error()}}</p>}
+    @else if (data();as game){
+      <div class="tabs">
+        <button [attr.aria-pressed]="!team()" (click)="team.set(false)">Повтор игры</button>
+        <button [attr.aria-pressed]="team()" (click)="pause();team.set(true)">Страница команды</button>
+      </div>
+      <div [hidden]="team()">
+        <div class="player">
+          <div class="readout"><time>{{clock(second())}} <small>/ {{clock(game.duration)}}</small></time>
+            <div class="now">@if(current(); as e){<small>{{names[e.kind]}} · {{clock(e.at)}}</small><strong>{{e.detail}}</strong>}@else{<small>Нет событий до этой отметки</small>}</div>
+          </div>
+          <div class="track">
+            @for(e of stages();track $index){<i [style.left.%]="progress(e.at)" [title]="e.label"></i>}
+            <input type="range" min="0" [max]="game.duration" step="1" [value]="second()" (input)="seek(+$any($event.target).value)" aria-label="Позиция в записи">
+          </div>
+          <div class="controls">
+            <button type="button" aria-label="Предыдущее событие" (click)="skip(-1)">|◀</button>
+            <button class="play" (click)="toggle()" [disabled]="!game.duration">{{playing()?'Ⅱ Пауза':'▶ Старт'}}</button>
+            <button aria-label="Следующее событие" (click)="skip(1)">▶|</button>
+            <select aria-label="Скорость повтора" [(ngModel)]="speed">
+              @for(rate of [1,5,10,30,60,120];track rate){<option [ngValue]="rate">{{rate}}×</option>}
+            </select>
+          </div>
+        </div>
+        @if(game.events.length<=2){<p>Для этой игры сохранены только время начала и завершения.</p>}
+        <app-krampus-moment-player #video [sessionId]="id()" [footage]="footage()"/>
+        @if (footage().pending){<p role="status">Ожидаем последние фрагменты с камер. Список обновится автоматически.</p>}
+        @if (videoError()){<p role="status">Записи камер недоступны. Хронологию игры можно просматривать отдельно.</p>}
+        <div class="columns">
+          <article>
+            <h3>Хронология · подсказок {{game.hints}}</h3>
+            <div class="filters">
+              @for(pair of filters;track pair[0]){
+                <button [attr.aria-pressed]="filter()===pair[0]" (click)="filter.set(pair[0])">{{pair[1]}}</button>
+              }
+            </div>
+            <div class="feed" #feed>
+              @for(e of visible();track $index){
+                <div class="line">
+                <button class="moment" [attr.aria-current]="e===current()?'true':null" (click)="seek(e.at)">
+                  <time>{{clock(e.at)}}</time>
+                  <span><small>{{names[e.kind]}}</small>{{e.detail}}
+                    @if(e.interval!==undefined){
+                      <small>+{{clock(e.interval)}} с прошлой отметки
+                        @if(e.average!==undefined){ · В среднем от старта {{clock(e.average)}} за {{e.samples}} игр}
+                      </small>
+                    }
+                  </span>
+                </button>
+                @if(counts(e);as count){
+                  <button class="video-open" (click)="pause();seek(e.at);video.open(e)" [attr.aria-label]="'Видео · '+clock(e.at)" title="Показать до 40 секунд до и после события">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="13" height="14" rx="3"/><path d="M15 10l6-4v12l-6-4"/></svg>
+                    {{count}}/2
+                  </button>
+                }
+                </div>
+              }@empty{<p>Нет записей в этой категории.</p>}
+            </div>
+          </article>
+          <article class="sensors">
+            <h3>Датчики · {{clock(second())}}</h3>
+            <p>Последние показания к выбранному моменту</p>
+            @for(reading of state();track $index){<div>{{reading}}</div>}@empty{<p>Показаний пока нет.</p>}
+          </article>
+        </div>
+      </div>
+      <app-krampus-publish [hidden]="!team()" [visible]="team()" [footage]="footage()" [videoError]="videoError()" [game]="game" [sessionId]="id()" />
+    }@else{<p>Завершённых игр пока нет.</p>}
+  </div>
+</section></main>

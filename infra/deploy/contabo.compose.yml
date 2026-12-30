@@ -12,11 +12,14 @@ services:
     extends: {file: /data/migration/quest-site.yaml, service: api}
     image: ghcr.io/so-s1m4/quest-control-api:@REVISION@
     environment:
+      QC_KRAMPUS_RECORDING: "${QC_KRAMPUS_RECORDING:-yes}"
+      QC_KRAMPUS_RTSP_BASE: ${QC_KRAMPUS_RTSP_BASE:-}
       QC_BACKUP_DIR: /app/archives
       QC_DAILY_PASSWORD: ${QC_DAILY_PASSWORD:-}
       QC_GO2RTC_FILE: /qc-go2rtc/go2rtc.yaml
       KRAMPUS_OPENAI_API_KEY: ${KRAMPUS_OPENAI_API_KEY:-}
     volumes:
+      - krampus_video:/app/krampus-video
       - qc_archives:/app/archives
       - /srv/ovh-stage/var/lib/docker/volumes/quest-control_go2rtc_config/_data:/qc-go2rtc:ro
     depends_on:
@@ -56,4 +59,5 @@ networks:
   outbound: {}
 
 volumes:
+  krampus_video: {}
   qc_archives: {}

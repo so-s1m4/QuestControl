@@ -72,6 +72,9 @@ type Statistics={
                 <time class="session-time" [attr.datetime]="item.started_at">{{item.local_start?.slice(11) || '—'}}</time>
                 <div class="session-place">
                   <strong>{{item.game_name || item.room_name || 'Сессия'}}</strong>
+                  @if (item.room_id===krampusRoom && item.status==='FINISHED' && item.started_at && item.ended_at) {
+                    <a class="replay-link" routerLink="/krampus/history" [queryParams]="{game:item.id}">Повтор и QR-код</a>
+                  }
                   @if (!scope.locationId() || item.game_name) {
                     <small>
                       @if (!scope.locationId()) { {{item.location_name}} }
@@ -240,6 +243,7 @@ type Statistics={
       font-weight: 750;
       font-variant-numeric: tabular-nums;
     }
+  .replay-link{color:inherit;font-size:12px;text-underline-offset:3px;width:fit-content}
     .session-place { grid-area: place; min-width: 0; overflow-wrap: anywhere; }
     .session-place strong, .session-place small { display: block; }
     .session-place small, .session-metrics, .session-empty { color: var(--qc-muted); }
@@ -346,6 +350,7 @@ type Statistics={
   `]
 })
 export class SessionsComponent{
+  readonly krampusRoom="e0b682df-0692-43d7-b8ab-c0495c92b1bb";
   private http=inject(HttpClient);
   readonly scope=inject(LocationScopeService);
   private listing?:Subscription;

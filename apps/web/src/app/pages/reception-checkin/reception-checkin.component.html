@@ -1,10 +1,20 @@
-<main class="checkin-page">
+<main class="checkin-page" [class.terminal]="isKrampus()" [attr.lang]="language()">
+  @if(isKrampus()){
+    <app-crew-header [de]="german()" (german)="language.set($event?'de':'en')" [station]="locationName()" [compact]="step()==='details'"/>
+  }@else{
   <div class="glow glow-one"></div><div class="glow glow-two"></div>
   <header class="checkin-header"><div class="wordmark">ESCΛPERS</div><div class="header-tools">@if(selected()){<div class="location"><span></span>{{locationName()}}</div>}<button class="language" type="button" [attr.aria-label]="t().language" [title]="t().language" (click)="toggleLanguage()">{{language()==='de'?'EN':'DE'}}</button></div></header>
+  }
   <section class="checkin-content" [class.details-mode]="step()==='details'">
+    @if(isKrampus()){
+      @if(step()==='details' && participantIndex()===0){
+        <button class="back" type="button" [disabled]="submitting()" (click)="step.set('guests')">← {{german()?'Crewgröße ändern':'Change crew size'}}</button>
+      }
+    }@else{
     @if(step()==='details'){<button class="back" type="button" (click)="step.set('guests')">‹&nbsp; {{t().participant}}</button>}
     <p class="eyebrow">Self Check-in · {{locationName()}}</p><h1>{{t().title}}</h1>
 
+    }
     @if(step()==='reservation'){
       <div class="card reservation-card"><div class="card-number">01</div><h2>{{t().select}}</h2>
         @if(loading()){<div class="state">{{t().loading}}</div>}
@@ -12,27 +22,71 @@
       </div>
     }
     @if(step()==='guests'&&selected();as reservation){
+      @if(isKrampus()){
+        <article class="plate boarding">
+          <div class="flight">
+            <div>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/><circle cx="12" cy="12" r="1"/></svg>
+              <span class="tag">Mission</span><strong>{{reservation.room}}</strong>
+            </div>
+            <div>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
+              <span class="tag">Start</span><strong>{{reservation.time}}</strong>
+            </div>
+            <div>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2Z"/></svg>
+              <span class="tag">{{german()?'Buchung':'Booking'}}</span><strong>{{reservation.name}}</strong>
+            </div>
+          </div>
+          <div class="count-row">
+            <div>
+              <h2>{{german()?'Wie viele Personen?':'How many people?'}}</h2>
+              <p>{{german()?'Wähle, wie viele von euch sich auf diesem Gerät anmelden.':'Choose how many of you will check in on this device.'}}</p>
+            </div>
+            <div class="stepper">
+              <button type="button" [disabled]="guestCount()<=1||authorizingExtra()" (click)="decreaseGuests()" [attr.aria-label]="german()?'Eine Person weniger':'Remove one person'">−</button>
+              <output aria-live="polite">{{guestCount()}}</output>
+              <button type="button" [disabled]="authorizingExtra()" (click)="increaseGuests()" [attr.aria-label]="german()?'Eine Person mehr':'Add one person'">+</button>
+              <span class="tag">{{reservation.guests}} {{t().booked}}</span>
+            </div>
+          </div>
+          @if(guestCount()>reservation.guests){<p class="notice">+{{guestCount()-reservation.guests}} {{extraText('extra')}}</p>}
+          @if(authorizingExtra()){<p role="status" class="notice">{{extraText('authorizing')}}</p>}
+          @if(extraError()){<p role="alert" class="notice">{{extraText('approval')}}</p>}
+          <div class="board-foot">
+            <div class="steps tag"><b>01</b>Crew<i></i><b>02</b>{{german()?'Daten':'Details'}}</div>
+            <button type="button" class="action" (click)="startDetails()" [disabled]="authorizingExtra()">{{t().confirm}}
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h19m-8-8 8 8-8 8"/></svg>
+            </button>
+          </div>
+        </article>
+      }@else{
       <div class="card guests-card"><div class="card-number">02</div><div class="selected"><span>{{reservation.time}}</span><div><strong>{{reservation.room}}</strong><small>{{reservation.name}} · {{reservation.guests}} {{t().booked}}</small></div></div><h2>{{t().guests}}</h2><div class="counter"><button type="button" (click)="decreaseGuests()">−</button><strong>{{guestCount()}}</strong><button type="button" (click)="increaseGuests()" [disabled]="authorizingExtra()">＋</button></div>@if(guestCount()>reservation.guests){<p class="extra-badge">+{{guestCount()-reservation.guests}} {{extraText('extra')}}</p>}@if(authorizingExtra()){<p class="extra-note">{{extraText('authorizing')}}</p>}@if(extraError()){<p class="extra-warning">{{extraText('approval')}}</p>}<button class="confirm" type="button" (click)="startDetails()">{{t().confirm}}</button></div>
+      }
     }
     @if(step()==='details'&&selected();as reservation){
       <div class="details-layout">
-        <form class="card participant-form" (ngSubmit)="submitParticipant()"><div class="card-number">03</div><div class="form-heading"><div><span>{{t().participant}} {{participantIndex()+1}} / {{guestCount()}}</span><h2>{{t().details}}</h2></div><strong>{{reservation.time}} · {{reservation.room}}</strong></div>
+        <form class="card participant-form" #form="ngForm" (ngSubmit)="submitParticipant(form,firstName)">@if(!isKrampus()){<div class="card-number">03</div>}<div class="form-heading"><div><span>{{t().participant}} {{participantIndex()+1}} / {{guestCount()}}</span><h2>{{isKrampus()?(german()?'Deine Daten':'Your details'):t().details}}</h2></div><strong>{{reservation.time}} · {{reservation.room}}</strong></div>
           <div class="form-grid">
-            <label><span>{{t().firstName}} *</span><input required autofocus name="firstName" [ngModel]="draft().firstName" (ngModelChange)="updateDraft({firstName:$event})" autocomplete="given-name"></label>
+            <label><span>{{t().firstName}} *</span><input #firstName required autofocus name="firstName" [ngModel]="draft().firstName" (ngModelChange)="updateDraft({firstName:$event})" autocomplete="given-name"></label>
             <label><span>{{t().lastName}} *</span><input required name="lastName" [ngModel]="draft().lastName" (ngModelChange)="updateDraft({lastName:$event})" autocomplete="family-name"></label>
-            <label><span>{{t().email}} *</span><input required type="email" name="email" [ngModel]="draft().email" (ngModelChange)="updateDraft({email:$event})" autocomplete="email"></label>
+            <label><span>{{t().email}} *</span><input required type="email" [email]="isKrampus()" name="email" [ngModel]="draft().email" (ngModelChange)="updateDraft({email:$event})" autocomplete="email"></label>
             <label><span>{{t().phone}}</span><input type="tel" name="phone" [ngModel]="draft().phone" (ngModelChange)="updateDraft({phone:$event})" autocomplete="tel"></label>
             <label class="birth"><span>{{t().birthDate}} *</span><input required type="date" name="birthDate" [max]="maxBirthDate" [ngModel]="draft().birthDate" (ngModelChange)="updateDraft({birthDate:$event})"><small>{{birthDateError()?t().birthDateError:t().birthdayHint}}</small></label>
             <label><span>{{t().gender}} *</span><select required name="gender" [ngModel]="draft().gender" (ngModelChange)="updateDraft({gender:$event})"><option value="">—</option><option value="female">{{t().female}}</option><option value="male">{{t().male}}</option><option value="non-binary">{{t().diverse}}</option></select></label>
           </div>
           <label class="consent optional"><input type="checkbox" name="marketing" [ngModel]="draft().allowMarketingMaterials" (ngModelChange)="updateDraft({allowMarketingMaterials:$event})"><span class="toggle"></span><span>{{t().marketing}}</span></label>
-          <div class="consent"><label class="consent-choice" for="waiver"><input id="waiver" required type="checkbox" name="waiver" [ngModel]="draft().waiver" (ngModelChange)="updateDraft({waiver:$event})"><span class="toggle"></span></label><span>{{t().waiver}} @if(waiverUrl()){<a [href]="waiverUrl()" target="_blank" rel="noopener noreferrer">{{t().waiverLabel}} ↗</a>}@else{<b>{{t().waiverLabel}}</b>} *</span></div>
-          <div class="consent"><label class="consent-choice" for="privacy"><input id="privacy" required type="checkbox" name="privacy" [ngModel]="draft().privacy" (ngModelChange)="updateDraft({privacy:$event})"><span class="toggle"></span></label><span>{{t().privacy}} @if(privacyUrl()){<a [href]="privacyUrl()" target="_blank" rel="noopener noreferrer">{{t().privacyLabel}} ↗</a>}@else{<b>{{t().privacyLabel}}</b>} *</span></div>
-          <div class="medical"><strong>△</strong><span>{{t().medical}}</span></div>@if(submitError()){<p class="submit-error">{{t().submitError}}</p>}<button class="confirm" type="submit" [disabled]="submitting()">{{submitLabel()}}</button>
+          <div class="consent"><label class="consent-choice" for="waiver"><input id="waiver" required type="checkbox" name="waiver" [attr.aria-label]="t().waiverLabel" [ngModel]="draft().waiver" (ngModelChange)="updateDraft({waiver:$event})"><span class="toggle"></span></label><span>{{t().waiver}} @if(waiverUrl()){<a [href]="waiverUrl()" target="_blank" rel="noopener noreferrer">{{t().waiverLabel}} ↗</a>}@else{<b>{{t().waiverLabel}}</b>} *</span></div>
+          <div class="consent"><label class="consent-choice" for="privacy"><input id="privacy" required type="checkbox" name="privacy" [attr.aria-label]="t().privacyLabel" [ngModel]="draft().privacy" (ngModelChange)="updateDraft({privacy:$event})"><span class="toggle"></span></label><span>{{t().privacy}} @if(privacyUrl()){<a [href]="privacyUrl()" target="_blank" rel="noopener noreferrer">{{t().privacyLabel}} ↗</a>}@else{<b>{{t().privacyLabel}}</b>} *</span></div>
+          @if(!isKrampus()){<div class="medical"><strong>△</strong><span>{{t().medical}}</span></div>}@if(isKrampus() && form.submitted && form.invalid){
+            <p class="submit-error" role="alert">{{german()?'Prüfe die mit * markierten Felder und deine E-Mail-Adresse.':'Check the required fields (*) and your email address.'}}</p>
+          }
+          @if(submitError()){<p class="submit-error">{{t().submitError}}</p>}<button class="confirm" [class.action]="isKrampus()" type="submit" [disabled]="submitting()">{{submitLabel()}}</button>
         </form>
         <aside class="details-side"><div class="online"><span>{{t().online}}</span>@if(qrDataUrl()){<div class="qr"><img [src]="qrDataUrl()" alt="Online check-in QR code"></div>}<p>{{t().scan}}</p></div><div class="group"><h3>{{t().group}}</h3>@for(participant of participants();track $index){<div class="person" [class.active]="$index===participantIndex()"><span>{{participant.submitted?'✓':$index+1}}</span><div><strong>{{participant.firstName||t().participant+' '+($index+1)}}</strong><small>{{participant.submitted?t().progress:($index+1)+' / '+guestCount()}}</small></div></div>}</div></aside>
       </div>
     }
-    @if(step()==='done'){<div class="card success"><div class="card-number">04</div><div class="success-mark">✓</div><h2>{{t().success}}</h2><p>{{submittedCount()}} {{t().participant.toLowerCase()}} · {{hasQueuedParticipants()?t().queuedNote:t().successNote}}</p></div>}
+    @if(step()==='done'){<div class="card success">@if(!isKrampus()){<div class="card-number">04</div>}<div class="success-mark">✓</div><h2>{{t().success}}</h2><p>{{submittedCount()}} {{t().participant.toLowerCase()}} · {{hasQueuedParticipants()?t().queuedNote:t().successNote}}</p></div>}
   </section>
+  @if(isKrampus()){<div class="ident">Escapers / {{locationName()}}</div>}
 </main>

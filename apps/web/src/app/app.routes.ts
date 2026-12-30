@@ -25,6 +25,8 @@ export const routes: Routes = [
   { path: "reception/checkin", component: ReceptionCheckinComponent },
   { path: "", component: OverviewComponent, canActivate: [authGuard] },
   { path: "krampus-radio", loadComponent:()=>import("./pages/krampus/radio-phone.component").then(m=>m.RadioPhoneComponent) },
+  { path: "krampus/history", loadComponent:()=>import("./pages/krampus/history/replay.component").then(m=>m.ReplayComponent), canActivate: [authGuard,workTimeGuard] },
+  { path: "krampus-team", title:"Krampus House · Escapers", loadComponent:()=>import("./pages/krampus/history/guest.component").then(m=>m.GuestComponent) },
   { path: "krampus/power", loadComponent:()=>import("./pages/krampus/power.component").then(m=>m.KrampusPowerComponent), canActivate: [authGuard] },
   { path: "krampus", component: KrampusComponent, canActivate: [authGuard] },
   { path: "users", component: UsersComponent, canActivate: [authGuard] },

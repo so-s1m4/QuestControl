@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="230" viewBox="0 0 360 230">
+  <defs>
+    <linearGradient id="gold" x2="0.15" y2="1">
+      <stop stop-color="#ffeac1"/><stop offset="1" stop-color="#c88143"/>
+    </linearGradient>
+    <g id="half">
+      <path d="M151 93Q108 84 90 40Q85 22 107 4Q68 13 67 44Q68 82 128 117L146 125" fill="#260e14" stroke="url(#gold)" stroke-width="3"/>
+      <path d="M100 9Q56 43 124 98L137 98Q66 40 100 9" fill="#dca872"/>
+      <path d="M71 32L88 26M68 45L90 39M72 59L94 51M81 72L101 61M92 84L110 70M104 95L119 79M116 105L131 86" stroke="#dca872" stroke-width="2" fill="none"/>
+      <path d="M142 111L99 97L113 124L137 134L126 150L157 181L180 219V73L162 86L150 68Z" fill="#2b1017"/>
+      <path d="M180 73L163 89L149 69L141 107L96 95L111 124L134 134L125 152L151 180L180 219" fill="none" stroke="url(#gold)" stroke-width="3"/>
+      <path d="M147 105L151 78L156 100L177 122L162 111L143 115L112 104L132 119L120 119L146 137L134 151L163 173L156 178L179 210L167 179L179 184L178 172L165 165L163 158L171 161L175 150L170 131L157 117Z" fill="url(#gold)"/>
+      <path d="M145 118L163 128L169 142L150 135L137 122Z" fill="#290e12"/>
+      <path d="M146 124L162 132L163 136L152 132Z" fill="#ffdd83"/>
+      <path d="M154 144L165 151L149 153M162 169L149 165L145 151" fill="#351319"/>
+      <path d="M179 159L168 155L179 149M154 158L156 174L161 162M163 164L165 173L169 165M172 166L175 175L178 167" fill="#ffe1a4"/>
+      <path d="M166 93L177 82L177 111ZM91 145L35 145M87 152L55 152M76 138L52 138" stroke="#cc8b52" stroke-width="1.5" fill="none"/>
+      <path d="M43 106L47 121L56 124L47 126L43 140L39 126L30 124L39 121ZM25 140L30 145L25 150L20 145ZM90 171L92 179L98 181L92 183L90 191L88 183L82 181L88 179Z" fill="#edbd83"/>
+    </g>
+  </defs>
+  <circle cx="180" cy="127" r="87" fill="#691c23" stroke="#bb744b" stroke-width="1.5"/>
+  <circle cx="180" cy="127" r="79" fill="none" stroke="#c37751" stroke-dasharray="1 5" stroke-width="5"/>
+  <path d="M180 5L184 22L200 26L184 30L180 55L176 30L160 26L176 22Z" fill="#ffd7a1"/>
+  <use href="#half"/><use href="#half" transform="translate(360) scale(-1 1)"/>
+  <path d="M180 81L176 94L180 119L184 94ZM180 126L176 146L180 143L184 146Z" fill="#ffe2a1"/>
+</svg>

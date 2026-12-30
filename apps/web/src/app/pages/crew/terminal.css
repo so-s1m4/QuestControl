@@ -1,0 +1,33 @@
+@font-face{font-family:"Escapers Display";font-weight:800;src:url(/crew/barlow-condensed.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"Escapers Mono";font-weight:500;src:url(/crew/ibm-plex-mono.woff2) format("woff2");font-display:swap}
+.terminal{
+  --display:"Escapers Display","Arial Narrow",sans-serif;
+  --label:500 12px/1.35 "Escapers Mono",monospace;
+  --yellow:#ffc524;--orange:#ff781e;--line:#393c40;--soft:#b6bcc3;
+  --pad:clamp(22px,4vw,48px);
+  --tape:repeating-linear-gradient(-55deg,#101113 0 13px,var(--yellow) 13px 26px);
+  color-scheme:dark;color:#f4f4f2;min-height:100svh;
+  background:linear-gradient(90deg,#ffffff03 1px,transparent 1px) center top / 48px 48px,
+    linear-gradient(#ffffff03 1px,transparent 1px) center top / 48px 48px,#101113;
+  font:16px/1.45 Arial,sans-serif;
+  padding:0 max(24px,env(safe-area-inset-left)) max(42px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-right));
+}
+.terminal>*{width:100%;max-width:1040px;margin-inline:auto}
+.terminal .plate{background:linear-gradient(120deg,#24272a,#191b1e 74%);border:1px solid var(--line);border-top:0;box-shadow:0 18px 48px #0003}
+.terminal .tag{font:var(--label);letter-spacing:1.5px;text-transform:uppercase;color:var(--soft)}
+.terminal .action{
+  display:inline-flex;align-items:center;justify-content:center;gap:24px;
+  height:56px;padding:0 28px;background:var(--yellow);color:#101113;border:0;
+  border-radius:0;clip-path:polygon(0 0,100% 0,100% calc(100% - 12px),calc(100% - 12px) 100%,0 100%);
+  font:800 21px/1 var(--display);letter-spacing:1.3px;text-transform:uppercase;cursor:pointer
+}
+.terminal .action:hover:not(:disabled){background:#ffd358;color:#101113;box-shadow:none}
+.terminal .action:focus-visible{box-shadow:inset 0 0 0 3px #fff}
+.terminal .ident{display:flex;align-items:center;gap:16px;margin-top:22px;color:#969ca3;font:var(--label);letter-spacing:1.5px;font-size:10px;text-transform:uppercase}
+.ident:before{content:"";flex:1;background:var(--line);height:1px}
+.ident:after{content:"";width:80px;height:18px;background:repeating-linear-gradient(90deg,currentColor 0 2px,transparent 2px 6px,currentColor 6px 7px,transparent 7px 9px,currentColor 9px 13px,transparent 13px 16px,currentColor 16px 17px,transparent 17px 19px)}
+@media(max-width:700px){
+  .terminal{padding-inline:14px;--pad:20px;--label:500 11px/1.4 "Escapers Mono",monospace}
+  .terminal .action{width:100%}
+}
+.terminal .action{--qc-control:var(--yellow);--qc-hover:#ffd358;--qc-ink:#101113}
